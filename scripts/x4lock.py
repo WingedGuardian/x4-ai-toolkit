@@ -71,6 +71,7 @@ is exactly what none of the four incidents did.
 USAGE
     python scripts/x4lock.py status            what is protected, and is it locked
     python scripts/x4lock.py lock              lock every file in the manifest
+    python scripts/x4lock.py lock <path>       re-lock ONE file from the manifest
     python scripts/x4lock.py unlock <path>     unlock ONE file (the choke point)
     python scripts/x4lock.py unlock --all      unlock everything
     python scripts/x4lock.py protected <path>  exit 0 if it is in the manifest (for the guards)
@@ -640,8 +641,14 @@ def _run(items: list[Path], locked: bool) -> int:
     return 1 if failed else 0
 
 
-def cmd_lock(_args) -> int:
+def cmd_lock(args) -> int:
     items = manifest()
+    if args.path is not None:
+        target = Path(args.path).resolve()
+        items = [path for path in items if path.resolve() == target]
+        if not items:
+            print("REFUSING: %s is not an existing protected file." % target, file=sys.stderr)
+            return 2
     if not items:
         print("REFUSING: the manifest is empty, so 'locked' would mean nothing.",
               file=sys.stderr)
@@ -696,7 +703,8 @@ def main(argv=None) -> int:
                     "process.")
     sub = ap.add_subparsers(dest="cmd")
     sub.add_parser("status", help="list protected files and whether each is locked")
-    sub.add_parser("lock", help="lock every file in the manifest")
+    lk = sub.add_parser("lock", help="lock one protected file, or every file when no path is given")
+    lk.add_argument("path", nargs="?")
     un = sub.add_parser("unlock", help="unlock ONE file (or --all)")
     un.add_argument("path", nargs="?")
     un.add_argument("--all", action="store_true")

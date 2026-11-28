@@ -20,6 +20,7 @@ import stat
 import subprocess
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -37,6 +38,23 @@ def _fresh(p: Path) -> Path:
 
 def _intact(p: Path) -> bool:
     return p.is_file() and p.read_text(encoding="utf-8") == "IRREPLACEABLE\n"
+
+
+def test_lock_can_restore_only_one_protected_file(tmp_path, monkeypatch):
+    reviewed = _fresh(tmp_path / "reviewed.md")
+    other = _fresh(tmp_path / "other.md")
+    unlisted = _fresh(tmp_path / "unlisted.md")
+    monkeypatch.setattr(x4lock, "manifest", lambda: [reviewed, other])
+    calls = []
+
+    def record(path, locked):
+        calls.append((path, locked))
+        return True, ""
+
+    monkeypatch.setattr(x4lock, "_apply", record)
+    assert x4lock.cmd_lock(SimpleNamespace(path=str(reviewed))) == 0
+    assert x4lock.cmd_lock(SimpleNamespace(path=str(unlisted))) == 2
+    assert calls == [(reviewed, True)]
 
 
 #: Primitives the attribute is expected to stop. Deliberately the ones that have

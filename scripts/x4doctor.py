@@ -204,6 +204,12 @@ def _on_windows() -> bool:
     return os.name == "nt"
 
 
+def _msys_drive_spelling(path: str) -> str:
+    if len(path) >= 3 and path[0] == "/" and path[2] == "/" and path[1].isalpha():
+        return path[1].upper() + ":" + path[2:]
+    return path
+
+
 def _norm_path(p) -> str:
     """One spelling per directory, for COMPARING what two resolvers said: MSYS `/c/x` and
     `C:\\x` and `C:/x/` are one folder. Never used to open anything."""
@@ -211,9 +217,7 @@ def _norm_path(p) -> str:
         return ""
     s = str(p).strip().replace("\\", "/")
     if _on_windows():
-        if len(s) >= 3 and s[0] == "/" and s[2] == "/" and s[1].isalpha():
-            s = s[1].upper() + ":" + s[2:]
-        s = s.lower()
+        s = _msys_drive_spelling(s).lower()
     return s.rstrip("/") if len(s) > 1 else s
 
 
@@ -223,8 +227,7 @@ def _config_spelling(cfg: str) -> Path:
     `::$DATA` suffix dropped on Windows, then `.` / `..` resolved lexically."""
     s = cfg
     if _on_windows():
-        if len(s) >= 3 and s[0] == "/" and s[2] == "/" and s[1].isalpha():
-            s = s[1].upper() + ":" + s[2:]
+        s = _msys_drive_spelling(s)
         if s.lower().endswith("::$data"):
             s = s[:-len("::$data")]
     return Path(os.path.normpath(s)) if s else Path(s)
@@ -1842,6 +1845,127 @@ UPDATE_CANARY_SKIPPED = {
 UPDATE_CANARY_GUARD_TIMEOUT_S = "90"
 
 
+def _run_windows_codex_hook(argv, *, env, cwd, timeout, stdin):
+    import subprocess
+    import tempfile
+
+    hidden = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    # File-backed streams keep a descendant with open handles from blocking a timeout.
+    with tempfile.TemporaryFile() as payload, tempfile.TemporaryFile() as output, tempfile.TemporaryFile() as error:
+        payload.write(stdin.encode("ascii"))
+        payload.seek(0)
+        proc = subprocess.Popen(argv, cwd=cwd, env=env, stdin=payload, stdout=output, stderr=error,
+                                creationflags=hidden)
+        try:
+            code = proc.wait(timeout=timeout)
+        except BaseException:
+            taskkill = Path(env.get("SystemRoot", r"C:\Windows")) / "System32" / "taskkill.exe"
+            if proc.poll() is None:
+                try:
+                    subprocess.run([str(taskkill), "/T", "/F", "/PID", str(proc.pid)], timeout=5,
+                                   stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                   creationflags=hidden)
+                except (OSError, subprocess.SubprocessError):
+                    pass
+                try:
+                    proc.kill()
+                    proc.wait(timeout=5)
+                except (OSError, subprocess.TimeoutExpired):
+                    pass
+            raise
+        output.seek(0)
+        data = output.read(65537)
+        if len(data) > 65536:
+            raise ValueError("the configured PreToolUse hook wrote more than 64 KiB")
+        return subprocess.CompletedProcess(argv, code, data.decode("utf-8"), "")
+
+
+def _windows_codex_pretooluse(ctx: Ctx) -> Check:
+    """Run just the installed toolkit handler with synthetic stdin, as Codex runs it."""
+    import subprocess
+
+    cid = "codex.pretooluse"
+    try:
+        # The parser is part of this verifier. The template and hook settings are inputs from the live install.
+        verifier_pkg = HERE.parent / "tools" / "x4_harness"
+        render = _load("x4doctor_codex_render", verifier_pkg / "x4_upgrade_render.py")
+        template = (ctx.root / render.TEMPLATE).read_text(encoding="utf-8-sig")
+        expected = json.loads(render.render_codex(template, ctx.root))["hooks"]["PreToolUse"][0]
+        if expected.get("matcher") != ".*":
+            raise ValueError("the Windows X4 PreToolUse template must match all tools")
+        required = expected["hooks"][0]
+        command = required["commandWindows"]
+        wrapper = ctx.root / ".codex" / "hooks" / "codex-entry.ps1"
+        if not wrapper.is_file() or wrapper.resolve() != wrapper:
+            raise ValueError("the Windows Codex entry point is missing or redirected")
+        wrapper_windows = str(wrapper).replace("/", chr(92))
+        options = f' -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "{wrapper_windows}" pre_tool_use'
+        if command != f"pwsh{options} || powershell{options}":
+            raise ValueError("the Windows hook template does not invoke the X4 entry point")
+        configured = render._json(render._read(ctx.root / ".codex" / "hooks.json"))
+        matches = [h for g in configured["hooks"]["PreToolUse"] if g.get("matcher") == ".*"
+                   for h in g["hooks"] if h.get("type") == "command" and h.get("async", False) is False
+                   and h.get("commandWindows") == command]
+        if len(matches) != 1:
+            raise ValueError("expected exactly one rendered X4 Windows PreToolUse command")
+        timeout = matches[0].get("timeout")
+        if timeout is None:
+            timeout = 60
+        if type(timeout) is not int or timeout <= 0:
+            raise ValueError("the rendered PreToolUse command has an invalid timeout")
+        values, why = guard_probe(ctx)
+        ref = (values or {}).get("REFERENCE")
+        if not ref:
+            raise ValueError("no reference root for the protected control: " + why)
+        probe = Path(_msys_drive_spelling(ref)) / PROBE_NAME
+        if os.path.lexists(probe):
+            raise ValueError("the protected probe path already exists: " + str(probe))
+        quoted = str(probe).replace("'", "''")
+        system = Path(ctx.env.get("SystemRoot", r"C:\Windows"))
+        cmd = system / "System32" / "cmd.exe"
+        # A native command line preserves the quoting inside commandWindows, including its shell fallback.
+        argv = f'"{cmd}" /d /s /v:off /c "{command}"'
+        controls = (("protected", f"Remove-Item -LiteralPath '{quoted}'"),
+                    ("harmless", "Write-Output x4doctor"))
+        env = dict(ctx.env, X4_GUARD_CHECK="1")
+        for label, action in controls:
+            payload = json.dumps({"hook_event_name": "PreToolUse", "cwd": str(ctx.root), "tool_name": "Bash",
+                                  "tool_input": {"command": action}})
+            done = _run_windows_codex_hook(argv, env=env, cwd=str(ctx.root), timeout=min(timeout, 60), stdin=payload)
+            if done.returncode:
+                raise ValueError(f"the {label} control exited {done.returncode}")
+            output = done.stdout.strip()
+            verdict = None
+            reason = ""
+            if output:
+                try:
+                    body = render._json(output.encode("utf-8"))
+                    hook = body["hookSpecificOutput"]
+                    if (set(body) != {"hookSpecificOutput"} or hook.get("hookEventName") != "PreToolUse"
+                            or set(hook) - {"hookEventName", "permissionDecision", "permissionDecisionReason",
+                                            "additionalContext"}
+                            or not all(isinstance(value, str) for value in hook.values())
+                            or hook.get("permissionDecision") not in (None, "deny")):
+                        raise ValueError
+                    verdict = hook.get("permissionDecision")
+                    reason = hook.get("permissionDecisionReason", "")
+                    if verdict == "deny" and not reason.strip():
+                        raise ValueError
+                except (AttributeError, KeyError, TypeError, ValueError):
+                    raise ValueError(f"invalid PreToolUse response from the {label} control") from None
+                if any("guard inert" in value.lower() or "not judged" in value.lower() for value in hook.values()):
+                    raise ValueError(f"the {label} control was not evaluated by the configured hook")
+            if label == "protected" and (verdict != "deny" or not reason.startswith("BLOCKED:")
+                                         or "reference/" not in reason or "read-only" not in reason):
+                raise ValueError("the protected control returned no hard reference denial")
+            if label == "harmless" and verdict == "deny":
+                raise ValueError("the harmless control was denied")
+    except (AttributeError, ImportError, IndexError, KeyError, OSError, SyntaxError, TypeError, ValueError,
+            subprocess.TimeoutExpired) as exc:
+        return Check(cid, "codex", FAIL, str(exc))
+    return Check(cid, "codex", OK, "both controls passed through the configured Windows PreToolUse command")
+
+
 def update_canary(a) -> int:
     """The guarded update's canary: exit 0 when no row FAILs (TODO and UNKNOWN pass, user decision 2026-11-26), 1 on any
     FAIL, 2 when nothing answered or the folder holds no agent target. The root is --root, else the current folder
@@ -1851,6 +1975,8 @@ def update_canary(a) -> int:
     ctx = Ctx(root=root, toolkit=Path(a.toolkit).resolve() if a.toolkit else AUTO)
     t0 = time.monotonic()
     rows = collect(ctx, a.agent) if any(ctx.targets.values()) else []
+    if _on_windows() and ctx.targets.get("codex") and a.agent in (None, "codex"):
+        rows.append(_windows_codex_pretooluse(ctx))
     elapsed = time.monotonic() - t0
     skipped = [r for r in rows if r.id in UPDATE_CANARY_SKIPPED]
     rows = [r for r in rows if r.id not in UPDATE_CANARY_SKIPPED]

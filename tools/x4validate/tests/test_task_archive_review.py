@@ -6,7 +6,6 @@ import os
 import time
 import tempfile
 import sys
-import re
 import subprocess
 import pytest
 from pathlib import Path
@@ -125,8 +124,8 @@ def test_backup_group_label_cannot_hide_custom_or_linked_protection(tmp_path):
     assert h.archive_protection(guard,p)=='linked evidence'
 
 
-def test_cross_game_save_and_profile_members_are_protected(tmp_path):
-    for relative in ('save/save_001.xml.gz','save/quicksave.xml','Egosoft/X4/123/content.xml','copy.ess','copy.skse'):
+def test_x4_save_and_profile_members_are_protected(tmp_path):
+    for relative in ('save/save_001.xml.gz','save/quicksave.xml','Egosoft/X4/123/content.xml'):
         task=tmp_path/relative.replace('/','_')
         p=task/relative; p.parent.mkdir(parents=True); p.write_bytes(b'fake save/profile data')
         with pytest.raises(ha.ArchiveError):
@@ -273,30 +272,23 @@ def test_configured_archive_scope_remains_eligible(tmp_path):
     assert h.check(a,cfg,h.Guard(cfg),time.time())==''
 
 
-@pytest.mark.skipif(os.name!='nt',reason='Windows recycler admission')
-@pytest.mark.parametrize('capacity,data',[(None,b'unique'),(0,b'')])
-def test_unproven_bin_route_never_starts_the_shell(tmp_path,monkeypatch,capacity,data):
-    h,cfg=entry_config(tmp_path); p=tmp_path/'payload.bin'; p.write_bytes(data)
-    monkeypatch.setattr(h,'bin_capacity',lambda path:capacity)
-    monkeypatch.setattr(h.subprocess,'run',lambda *a,**k:pytest.fail('unproven recycle route started a shell'))
-    result=h.recycle([str(p)])
-    assert result[str(p)] and p.read_bytes()==data
+@pytest.mark.skipif(os.name != "nt", reason="Windows recycler")
+def test_recycler_propagates_native_refusal_without_a_capacity_estimate(tmp_path, monkeypatch):
+    h, cfg = entry_config(tmp_path)
+    from modding_harness import windows_recycle
 
+    p = tmp_path / "payload.bin"
+    p.write_bytes(b"unique")
+    monkeypatch.setenv("HOUSEKEEP_REAL_BIN_IN_TESTS", "1")
+    seen = []
 
-@pytest.mark.skipif(os.name!='nt',reason='Windows shell contract')
-def test_recycler_requests_no_error_ui_and_retains_permanent_delete_warning(tmp_path,monkeypatch):
-    h,cfg=entry_config(tmp_path); p=tmp_path/'payload.bin'; p.write_bytes(b'unique')
-    monkeypatch.setattr(h,'bin_capacity',lambda path:1<<30)
-    def fake_shell(argv,**kwargs):
-        expression=re.search(r'fFlags\s*=\s*([^;}]+)',argv[-1]).group(1)
-        flags=0
-        for number in re.findall(r'0x[0-9a-fA-F]+',expression):flags|=int(number,16)
-        assert flags&0x400 and flags&0x4000 and flags&0x40
-        assert kwargs['creationflags']&0x08000000
-        return subprocess.CompletedProcess(argv,0,stdout='ERR\t'+str(p)+'\ttest refusal\n',stderr='')
-    monkeypatch.setattr(h.subprocess,'run',fake_shell)
-    assert h.recycle([str(p)])[str(p)]=='test refusal'
-    assert p.exists()
+    def refuse(paths):
+        seen.extend(paths)
+        return {path: "test refusal" for path in paths}
+
+    monkeypatch.setattr(windows_recycle, "recycle", refuse)
+    assert h.recycle([p]) == {str(p): "test refusal"}
+    assert seen == [str(p)] and p.read_bytes() == b"unique"
 
 
 @pytest.mark.skipif(os.name!='nt',reason='Windows child-process contract')

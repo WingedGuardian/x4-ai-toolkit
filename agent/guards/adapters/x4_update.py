@@ -112,7 +112,8 @@ EXTRA_GUARD = (".codex/hooks.json", ".opencode/opencode.jsonc", "agent/targets/"
                # run by session-canary.sh; it prints the failed/in-flight update warning (6c review F6)
                "scripts/x4update_session.py")
 #: What defines setup and the canary (and where the guard list comes from). Only the ones present on the install count.
-POLICY_FILES = ("setup.sh", "scripts/x4doctor.py", "scripts/gitbash.py", "tools/agent-harness.py",
+VERIFIER_FILES = ("scripts/x4doctor.py", "scripts/toolkit_layout.py", "tools/x4_harness/x4_upgrade_render.py")
+POLICY_FILES = ("setup.sh", *VERIFIER_FILES, "scripts/gitbash.py", "tools/agent-harness.py",
                 "tools/x4_harness/x4_update.py", "tools/x4_harness/x4guard.py", DEPLOYER, GENERATOR)
 #: The core's `stage_update` takes no `local_files`, only notes, so the per-machine path config (passed to the
 #: upgrade-* commands as local_files) is named here. As a notes file it is observed, never overwritten and never
@@ -322,7 +323,8 @@ def precheck(root, pol, run=None):
     detail = "; ".join(rows) if rows else (" | ".join(out[-5:]) or "(no output)")
     raise _refuse(
         "fix x4doctor first: this install fails its update canary as it is ({}): {}. Run "
-        "`python scripts/x4doctor.py` in {} and fix every FAIL row, then try again".format(status, detail, root))
+        "`python scripts/x4doctor.py --update-canary` in {} and fix every FAIL row, then try again".format(
+            status, detail, root))
 
 
 #: install.sh's own lists, read from the RELEASE's install.sh (what its installer would copy). install.ps1 holds the
@@ -586,6 +588,26 @@ def stage(root, *, candidate_preparer=None, http=None):
             "agents": agents, "not_installed": len(dropped), "review": note + "\n\n" + text}
 
 
+def _retained_verifier(installed, scratch):
+    """Keep the previous doctor and its sibling code while probing the live install."""
+    try:
+        for name in VERIFIER_FILES:
+            source = installed / name
+            if source.resolve(strict=True) != source or not source.is_file():
+                raise ValueError("not an ordinary installed verifier file: " + name)
+            target = scratch / name
+            target.parent.mkdir(parents=True, exist_ok=True)
+            original = source.read_bytes()
+            with target.open("xb") as output:
+                output.write(original)
+            if target.read_bytes() != original or source.read_bytes() != original:
+                raise ValueError("verifier bytes changed while retaining " + name)
+    except (OSError, ValueError) as exc:
+        raise _refuse("could not retain the installed verifier: " + str(exc)) from exc
+    return (sys.executable, "-I", str(scratch / CANARY[0]), *CANARY[1:],
+            "--root", str(installed), "--toolkit", str(installed))
+
+
 def guarded_handle(args, root, *, candidate_preparer=None, candidate_validator=None, run=None):
     """One parsed `update-stage` / `update-apply` / `update-clear-failed` (the harness entry's dispatch), through the
     core's `guarded_update.handle` with this install's policy, notes files and renderer, after the pre-check.
@@ -610,12 +632,17 @@ def guarded_handle(args, root, *, candidate_preparer=None, candidate_validator=N
         raise _refuse("the release the review was staged from is gone ({}); stage the update again".format(source))
     wanted, _skip, _agents = selection(installed, source)
     pol = review_policy(installed, source, wanted)
-    # new_policy: the candidate's setup and canary are the same commands at the same paths, which after apply run the
-    # NEW setup.sh and x4doctor.py. The core's "old canary" step after a policy-file change runs that same path, so it
-    # is a second run of the new canary, not of the old bytes; the old canary does run, on the restored files, after a
-    # rollback.
-    result = guarded.handle(args, root, PROFILE, pol, notes_files=NOTES_FILES, candidate_preparer=candidate_preparer,
-                            candidate_validator=candidate_validator, generated_paths=GENERATED_PATHS, new_policy=pol)
+    from dataclasses import replace
+    from tempfile import TemporaryDirectory
+    # The download directory belongs to this install and the core validates that it lies outside the install.
+    # Use a unique snapshot even when another attempt is refused while an update is in flight.
+    download_home = release.updates_home(installed).resolve()
+    download_home.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(prefix="installed-verifier-", dir=download_home, ignore_cleanup_errors=True) as scratch:
+        previous = replace(pol, canary=_retained_verifier(installed, Path(scratch)))
+        result = guarded.handle(args, root, PROFILE, previous, notes_files=NOTES_FILES,
+                                candidate_preparer=candidate_preparer, candidate_validator=candidate_validator,
+                                generated_paths=GENERATED_PATHS, new_policy=pol)
     if isinstance(result, dict) and result.get("ok") is True and isinstance(result.get("report"), str):
         result["report"] = CODEX_LINE + "\n" + result["report"]
     return result

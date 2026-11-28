@@ -76,7 +76,8 @@ def _parse_line(line: str) -> tuple[str, int, int, str] | None:
         # "Malformed catalog line in %s: %r" for every None, so the failure IS
         # reported — one level up, where the file name is known.
         return None
-    if size < 0 or mtime < 0 or not _MD5_RE.match(md5):
+    # Catalog timestamps are signed. Every valid payload contributes to subsequent offsets.
+    if size < 0 or not _MD5_RE.match(md5):
         return None
     normalized = raw_path.replace("\\", "/").lstrip("/")
     return normalized, size, mtime, md5

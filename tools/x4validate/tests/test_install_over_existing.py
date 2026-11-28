@@ -2473,6 +2473,7 @@ def test_a_different_MACHINE_value_is_REPORTED_and_no_user_value_is_written(inst
     assert r.returncode == 0, _ok(r)
     assert _reg_get(regkey) is None, "a SECOND, conflicting user value was written"
     assert r"D:\machine-wide" in r.stdout and "Left unchanged" in r.stdout, _ok(r)
+    assert "[WARNING] X4_TOOLKIT is set to " in r.stdout, _ok(r)
     assert "machine" in r.stdout.lower(), _ok(r)
 
 
@@ -2496,7 +2497,8 @@ def test_TWIN_a_MACHINE_value_naming_THIS_toolkit_is_already_set(installer, tmp_
     _reg_set(regkey + "\\Machine", str(dest.resolve()))
     r = _install(installer, tmp_path, dest, source=src, env_write=True, regkey=regkey)
     assert r.returncode == 0, _ok(r)
-    assert "already set" in r.stdout and "WARNING" not in r.stdout, _ok(r)
+    assert "X4_TOOLKIT already set to this toolkit" in r.stdout, _ok(r)
+    assert "[WARNING] X4_TOOLKIT is set to " not in r.stdout, _ok(r)
     assert _reg_get(regkey) is None, "a redundant user value was written over a matching machine one"
 
 
@@ -2522,8 +2524,8 @@ def test_TWIN_the_SAME_value_spelled_differently_is_not_different(installer, tmp
     _reg_set(regkey, spelled)
     r = _install(installer, tmp_path, dest, source=src, env_write=True, regkey=regkey)
     assert r.returncode == 0, _ok(r)
-    assert _reg_get(regkey) == spelled and "already set" in r.stdout, _ok(r)
-    assert "WARNING" not in r.stdout, _ok(r)
+    assert _reg_get(regkey) == spelled and "X4_TOOLKIT already set to this toolkit" in r.stdout, _ok(r)
+    assert "[WARNING] X4_TOOLKIT is set to " not in r.stdout, _ok(r)
 
 
 @pytest.mark.skipif(os.name != "nt", reason="user environment lives in the registry on Windows only")

@@ -270,7 +270,7 @@ combined and 400 I/O operations/s. Native calls and OS cache activity may burst 
 checkpoints. Linux uses an address-space limit and cooperative CPU and I/O pacing. Other
 POSIX hosts use cooperative CPU and metadata pacing with an address-space limit.
 
-On Windows, a volume without configured Recycle Bin capacity is unverified.
-Housekeep leaves those files in place.
+Windows decides whether to accept each item under its normal Recycle Bin retention policy.
+Housekeep verifies the returned payload and reports refusals individually.
 
 Restore a verified task archive under the same limits with `python scripts/x4housekeep.py restore STUB.md`.

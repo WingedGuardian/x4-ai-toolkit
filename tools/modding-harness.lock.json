@@ -1,7 +1,7 @@
 {
   "v": 1,
   "project": "modding-agent-harness",
-  "revision": "52c16c94af7eec2cef1e9f4e3ba9afb83816f1bb",
+  "revision": "e9281cd33305e55b5f37ede73a521e34116b4d5b",
   "api_version": 1,
   "files": {
     "tools/modding_harness/LICENSE": "07a5c5e4aac6c4eda67565a716c8f4967dc318abe03098e5dee6a8fa7672d619",
@@ -33,6 +33,7 @@
     "tools/modding_harness/transport.py": "fa01781cea531e16c26f66ec89ffeea0de023f2ccb5486e59e7a849be0393db5",
     "tools/modding_harness/update_review.py": "8ad16fdab6a40d9700e865bcb72bcf40ba1fb671d4cfaafd50201038b25ff77f",
     "tools/modding_harness/upgrade.py": "a7cf2b08fc27773b3b3f8881c7eeddb0c9a42f633c34eb526c2b95cb0a15f6b5",
+    "tools/modding_harness/windows_recycle.py": "dcec74ac1ef2058e23216f1602c8df63ff0fac3b1deee5f5e85cfcc28ee7a82d",
     "tools/modding_harness/workspace.py": "264d871f6eca26dd91d8616cdcc1424d0d101d436c3aec01f4d52d4b67ba7d64"
   }
 }
