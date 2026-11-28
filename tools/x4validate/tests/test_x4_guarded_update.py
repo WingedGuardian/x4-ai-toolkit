@@ -103,6 +103,8 @@ def _base_files(version=OLD):
         "setup.sh": SETUP_STUB,
         "install.sh": FAKE_INSTALL_SH,
         "scripts/x4doctor.py": _doctor_stub("4.3.1"),
+        "scripts/toolkit_layout.py": b"# verifier dependency fixture\n",
+        "tools/x4_harness/x4_upgrade_render.py": (HARNESS / "x4_upgrade_render.py").read_bytes(),
         DEPLOYER: (REPO / DEPLOYER).read_bytes(),
         GENERATOR: (REPO / GENERATOR).read_bytes(),
         "x4-paths.env.example": b"X4_GAME=\n",
@@ -247,6 +249,40 @@ def _apply(root, monkeypatch, staged, *extra, choices=None):
         path.write_text(json.dumps(choices), encoding="utf-8")
         args += ["--choices", str(path)]
     return _run_harness(args, monkeypatch)
+
+
+def test_apply_runs_the_previous_verifier_bytes_against_the_candidate(world, monkeypatch):
+    root, serve = world
+    doctor = "scripts/x4doctor.py"
+    dependency = "scripts/toolkit_layout.py"
+    previous = _doctor_stub(OLD).replace(
+        b"    if False or Path('.fail-canary').exists():",
+        b"    if (Path(__file__).with_name('toolkit_layout.py').read_text().startswith('# verifier')\n"
+        b"            and 'version=4.3.2' in Path('BUILD-INFO').read_text()):")
+    assert previous != _doctor_stub(OLD)
+    _write(root, {doctor: previous})
+    old_zip = _zip(dict(_base_files(), **{doctor: previous}), OLD, OLD_COMMIT)
+    serve(_new_files(**{doctor: _doctor_stub(NEW), dependency: b"# candidate dependency\n"}),
+          old_zip=old_zip)
+    staged = _staged_direct(root, monkeypatch)
+    before = _hashes(root)
+    code, result = _apply(root, monkeypatch, staged, "--quiescent", "--accept-guard-changes")
+    assert code == 1 and result["rolled_back"] is True, result
+    assert "FAILED at old canary" in result["report"]
+    assert "PASS (4.3.2)" in result["report"]
+    assert "PASS (4.3.1)" in result["report"]
+    assert _hashes(root) == before and guarded.session_note(root) is None
+
+
+def test_unavailable_previous_verifier_dependency_refuses_before_apply(world, monkeypatch):
+    root, serve = world
+    serve()
+    staged = _staged_direct(root, monkeypatch)
+    (root / "scripts/toolkit_layout.py").unlink()
+    before = _hashes(root)
+    code, result = _apply(root, monkeypatch, staged, "--quiescent", "--accept-guard-changes")
+    assert code == 2 and "retain the installed verifier" in result["error"], result
+    assert _hashes(root) == before and guarded.session_note(root) is None
 
 
 # =================================================================================================== the policy ==
@@ -984,6 +1020,89 @@ def test_the_canary_keeps_the_checks_the_brief_names():
                                               "opencode.userconfig", "opencode.cli"}
 
 
+def _configure_windows_codex(root, template=None):
+    template = template or (HARNESS / "codex-hooks.json.tmpl").read_text(encoding="utf-8-sig")
+    settings = render.render_codex(template, root)
+    _write(root, {"tools/x4_harness/codex-hooks.json.tmpl": template.encode("utf-8"),
+                  ".codex/hooks/codex-entry.ps1": b"# Rendered hook fixture\n",
+                  ".codex/hooks.json": settings.encode("utf-8")})
+    return json.loads(settings)["hooks"]["PreToolUse"][0]["hooks"][0]["commandWindows"]
+
+
+@pytest.mark.parametrize(("answers", "expected", "detail"), [
+    (("deny", ""), 0, "both controls"),
+    (("", ""), 1, "protected control"),
+    (("deny", "deny"), 1, "harmless control"),
+    (("malformed", ""), 1, "invalid PreToolUse"),
+    (("inert", ""), 1, "was not evaluated"),
+    (("ask", ""), 1, "no hard reference denial"),
+])
+def test_windows_update_canary_checks_the_configured_pretooluse(world, monkeypatch, answers, expected, detail):
+    root, _ = world
+    command = _configure_windows_codex(root)
+    monkeypatch.setattr(doc, "_on_windows", lambda: True)
+    monkeypatch.setattr(doc, "guard_probe", lambda ctx: ({"REFERENCE": str(root / "reference")}, ""))
+    requests = []
+
+    def run(argv, *, stdin, **kwargs):
+        assert command in str(argv)
+        assert kwargs["env"]["X4_GUARD_CHECK"] == "1"
+        request = json.loads(stdin)
+        answer = answers[len(requests)]
+        requests.append(request)
+        reasons = {"deny": "BLOCKED: reference/ is the read-only unpacked base game data",
+                   "inert": "X4 GUARD INERT: could not start",
+                   "ask": "NEEDS YOUR APPROVAL: deleting reference/ needs consent"}
+        if answer in reasons:
+            answer = json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse",
+                                                         "permissionDecision": "deny",
+                                                         "permissionDecisionReason": reasons[answer]}})
+        return subprocess.CompletedProcess(argv, 0, answer, "")
+
+    monkeypatch.setattr(doc, "_run_windows_codex_hook", run)
+    code, out, _ = _canary(monkeypatch, root, [_row("toolchain.bash", doc.OK)])
+    assert code == expected and detail in out and "codex.pretooluse" in out, out
+    assert requests and requests[0]["tool_name"] == "Bash"
+    assert "Remove-Item" in requests[0]["tool_input"]["command"]
+    if expected == 0:
+        assert len(requests) == 2 and "Write-Output" in requests[1]["tool_input"]["command"]
+
+
+def test_windows_update_canary_does_not_run_a_different_command_even_if_in_the_template(world, monkeypatch):
+    root, _ = world
+    template = json.loads((HARNESS / "codex-hooks.json.tmpl").read_text(encoding="utf-8-sig"))
+    template["hooks"]["PreToolUse"][0]["hooks"][0]["commandWindows"] = "echo altered"
+    _configure_windows_codex(root, json.dumps(template))
+    monkeypatch.setattr(doc, "_on_windows", lambda: True)
+    monkeypatch.setattr(doc, "_run_windows_codex_hook", lambda *a, **k: pytest.fail("executed an unrelated command"))
+    code, out, _ = _canary(monkeypatch, root, [_row("toolchain.bash", doc.OK)])
+    assert code == 1 and "does not invoke the X4 entry point" in out, out
+
+
+@pytest.mark.parametrize(("field", "value", "message"), [
+    ("matcher", "apply_patch", "must match all tools"),
+    ("async", None, "expected exactly one rendered"),
+    ("timeout", 0, "invalid timeout"),
+])
+def test_windows_update_canary_refuses_ineffective_hook_wiring(world, monkeypatch, field, value, message):
+    root, _ = world
+    template = json.loads((HARNESS / "codex-hooks.json.tmpl").read_text(encoding="utf-8-sig"))
+    group = template["hooks"]["PreToolUse"][0]
+    target = group if field == "matcher" else group["hooks"][0]
+    target[field] = value
+    _configure_windows_codex(root, json.dumps(template))
+    monkeypatch.setattr(doc, "_on_windows", lambda: True)
+    monkeypatch.setattr(doc, "_run_windows_codex_hook", lambda *a, **k: pytest.fail("used bad hook wiring"))
+    code, out, _ = _canary(monkeypatch, root, [_row("toolchain.bash", doc.OK)])
+    assert code == 1 and message in out, out
+
+
+def test_the_hook_probe_keeps_native_and_msys_drive_paths_equivalent():
+    expected = "C:/Users/Name With Spaces/reference"
+    assert doc._msys_drive_spelling("/c/Users/Name With Spaces/reference") == expected
+    assert doc._msys_drive_spelling(expected) == expected
+
+
 # ======================================================== 6c review: stage only what this install holds (F1, F2, F4) ==
 
 def test_the_install_selection_is_the_installers_own_lists():
@@ -1227,11 +1346,23 @@ def test_the_real_canary_passes_after_a_real_shaped_update(release_world, monkey
     rows = {row["path"] for row in review["plan"]["files"]}
     choices = {name: "merged_settings" for name in review.get("merged_settings_hashes", {}) if name in rows}
     assert ".claude/settings.json" in choices, "the core asks a settings choice of every install"
+    real_run = guarded._default_run
+    failed_health = []
+
+    def record_failed_health(argv, cwd, timeout):
+        done = real_run(argv, cwd, timeout)
+        if "--update-canary" in argv and done.returncode:
+            failed_health.append(done.stdout.decode("utf-8", "replace"))
+        return done
+
+    monkeypatch.setattr(guarded, "_default_run", record_failed_health)
     code, applied = _apply(root, monkeypatch, staged, "--quiescent", *accept, choices=choices)
-    assert code == 0 and applied["ok"] is True, applied.get("report", applied)
+    assert code == 0 and applied["ok"] is True, "\n".join(failed_health) or applied.get("report", applied)
     assert x4u.installed_version(root) == NEW
     code, out = _real_canary(root)
     assert code == 0, out
+    if os.name == "nt" and "codex" in agents:
+        assert "both controls passed through the configured Windows PreToolUse command" in out, out
     if agents == ("claude",):
         for name in (".opencode", ".codex", ".agents", "AGENTS.md", "agent", "docs", ".github"):
             assert not (root / name).exists(), name
