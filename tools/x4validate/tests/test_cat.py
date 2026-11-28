@@ -59,6 +59,26 @@ def test_xml_only_skips_non_xml_but_offsets_stay_correct(tmp_path):
     assert _cat.read_member(vfs["md/after.xml"]) == b"<ok/>"
 
 
+def test_negative_mtime_keeps_the_offset_of_the_following_xml_member(tmp_path):
+    audio = b"synthetic sound payload"
+    xml = b"<ok/>"
+    _write_cat(tmp_path, "ext_01.cat", [("sfx/before.wav", audio), ("md/after.xml", xml)])
+    catalog = tmp_path / "ext_01.cat"
+    line, remaining = catalog.read_text(encoding="utf-8").split("\n", 1)
+    path, size, _, digest = line.rsplit(" ", 3)
+    catalog.write_text(f"{path} {size} -1 {digest}\n{remaining}", encoding="utf-8")
+
+    xml_index = _cat.build_mod_vfs(tmp_path)
+    assert set(xml_index) == {"md/after.xml"}
+    later = xml_index["md/after.xml"]
+    assert _cat.read_member(later) == xml
+    assert later.dat_offset == len(audio)
+
+    earlier = _cat.build_mod_vfs(tmp_path, xml_only=False)["sfx/before.wav"]
+    assert earlier.mtime == -1
+    assert _cat.read_member(earlier) == audio
+
+
 def test_later_catalog_overrides_earlier(tmp_path):
     mod = tmp_path / "mymod"
     _write_cat(mod, "ext_01.cat", [("libraries/x.xml", b"<old/>")])
