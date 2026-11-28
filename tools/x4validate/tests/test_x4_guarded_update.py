@@ -268,6 +268,7 @@ def test_apply_runs_the_previous_verifier_bytes_against_the_candidate(world, mon
     before = _hashes(root)
     code, result = _apply(root, monkeypatch, staged, "--quiescent", "--accept-guard-changes")
     assert code == 1 and result["rolled_back"] is True, result
+    assert result["recovery_verified"] is True
     assert "FAILED at old canary" in result["report"]
     assert "PASS (4.3.2)" in result["report"]
     assert "PASS (4.3.1)" in result["report"]
@@ -598,6 +599,8 @@ def _link_member():
     ("C:/drive.txt", "unsafe entry name"),
     (_link_member(), "contains a link"),
     ("Other/second-root.txt", "exactly one folder"),
+    pytest.param("X4AI/ordinary.txt.", "Windows release ZIP name",
+                 marks=pytest.mark.skipif(os.name != "nt", reason="Windows filename rules")),
 ])
 def test_an_unsafe_zip_member_is_refused(world, monkeypatch, tmp_path, member, why):
     root, serve = world
@@ -816,6 +819,7 @@ def test_a_failing_new_canary_rolls_back_byte_exact_exit_one(world, monkeypatch)
     assert code == 0 and staged["requires_guard_accept"] is True
     code, applied = _apply(root, monkeypatch, staged, "--quiescent", "--accept-guard-changes")
     assert code == 1 and applied["ok"] is False and applied["rolled_back"] is True, applied
+    assert applied["recovery_verified"] is True
     assert "FAILED at canary" in applied["report"] and "rolled back" in applied["report"]
     assert not applied["report"].startswith("Codex users:")
     assert _hashes(root) == before, "the rollback is not byte-exact"
@@ -858,6 +862,7 @@ def test_a_failed_rollback_writes_the_marker_and_stage_refuses_until_it_is_clear
         return _ok(argv, cwd, timeout)
     applied = _apply_direct(root, staged, run)
     assert applied.ok is False and applied.rolled_back is False, applied.report
+    assert applied.recovery_verified is False
     assert guarded.exit_code(applied) == 1
     marker = json.loads((root / guarded.FAILED_MARKER).read_text(encoding="utf-8"))
     assert marker["failed_step"] == "rollback" and "FAIL CLOSED" in applied.report
