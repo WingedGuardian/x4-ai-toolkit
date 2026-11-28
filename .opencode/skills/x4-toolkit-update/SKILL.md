@@ -62,14 +62,28 @@ tell the user the update has to be done by hand from the release page -- never i
    answers as one JSON object (`{"README.md": "keep"}`) to the choices file the review's `next:` block names (beside
    the bundle, outside the install) and pass it as `--choices`. Never pick for them. `x4-paths.env` and `X4-NOTES.md`
    are always kept; an update never replaces them.
-7. **Ask them to close their other agent sessions** (and any editor writing into the install) before applying: the
-   update replaces files those sessions are using. Only when they say it is done, run `update-apply` with the reviewed
+7. **Ask them to close their other agent sessions** (and any editor writing into the install) before applying.
+   Wait for them to confirm that the install is quiescent.
+   Check `python "{{TOOLKIT}}/scripts/x4lock.py" status --toolkit "<install>"` in the install being updated.
+   Match the `locked` entries to the absolute paths of files the approved review and choices will write.
+   Include a locked `.opencode/opencode.jsonc` on an OpenCode install because setup may regenerate it.
+   If any match, show the exact list and get the user's permission to unlock it after the install is quiescent.
+   Record those paths before changing their permissions. Run
+   `python "{{TOOLKIT}}/scripts/x4lock.py" unlock "<path>" --toolkit "<install>"` for each approved path.
+   If an unlock fails, skip apply and restore and verify the locks for every recorded path before reporting the failure.
+
+   Run `update-apply` with the reviewed
    bundle, the review SHA-256, the choices file, the same `--installed-root` if used for staging, and `--accept-guard-changes` only
    if step 5 was answered yes, and `--quiescent` (it states that you asked; it does not stop anything). It runs this
    installed health check first and refuses (exit `2`, `fix x4doctor first`) if it fails. Once the review and choices
    pass verification, it replaces the files, runs the new setup and health check, and **rolls back by itself
-   if either fails** (exit `1`). Report its `report` text as it is: applied, rolled back, or failed. After a
-   successful apply, tell Codex users to review changed hook definitions in `/hooks`.
+   if either fails** (exit `1`). Once apply has stopped, including after a refusal or rollback, run
+   `python "{{TOOLKIT}}/scripts/x4lock.py" lock "<path>" --toolkit "<install>"` for each recorded path.
+   Use `x4lock status` on the same install to verify every recorded path is locked again. Report any missing path
+   or failed re-lock. If apply refused on another read-only target, report it after restoring the recorded locks so
+   the other file can be reviewed separately. If execution was interrupted, keep the list and restore the locks after confirming that
+   apply has stopped. Report the update's `report` text as returned. After a successful apply, tell Codex users to
+   review changed hook definitions in `/hooks`.
 8. **A failed update is loud, and stays loud.** If the result says `FAIL CLOSED` (it could not be rolled back and
    verified), if the command was interrupted, or if a later session start says `TOOLKIT UPDATE NEEDS THE USER`, the
    guards may be broken or missing. Stop. Tell the user, show them the marker file it names

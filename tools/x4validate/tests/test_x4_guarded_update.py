@@ -24,6 +24,7 @@ import subprocess
 import sys
 import zipfile
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -224,11 +225,12 @@ def _run_harness(args, monkeypatch):
     """`tools/agent-harness.py <args>` in-process; returns (exit code, parsed JSON or None)."""
     harness = _load("x4_agent_harness_guarded_under_test", REPO / "tools" / "agent-harness.py")
     out = io.BytesIO()
-    monkeypatch.setattr(harness.sys, "stdout", type("O", (), {"buffer": out})())
-    try:
-        code = harness.main(args)
-    except SystemExit as exc:                     # argparse refusing a command line
-        code = exc.code
+    with monkeypatch.context() as capture:
+        capture.setattr(harness.sys, "stdout", type("O", (), {"buffer": out})())
+        try:
+            code = harness.main(args)
+        except SystemExit as exc:                 # argparse refusing a command line
+            code = exc.code
     raw = out.getvalue().decode("ascii")
     return code, (json.loads(raw) if raw.strip() else None)
 
@@ -638,6 +640,61 @@ def test_a_checkout_is_refused_before_any_canary_or_request(world, monkeypatch):
 
 # ======================================================================================================= apply ==
 
+def test_a_locked_guard_can_be_updated_and_relocked_without_touching_other_locks(world, monkeypatch):
+    import x4lock
+
+    root, serve = world
+    name = ".claude/hooks/guard.sh"
+    target = root / name
+    sibling = root / "README.md"
+    updated = b"echo updated guard\n"
+    serve(_new_files(**{name: updated}))
+    monkeypatch.setattr(x4lock, "manifest", lambda: [target, sibling])
+    args = SimpleNamespace(path=str(target), all=False)
+    original_mode = stat.S_IMODE(target.stat().st_mode)
+    assert x4lock.cmd_lock(args) == 0
+    try:
+        code, staged = _stage(root, monkeypatch)
+        assert code == 0, staged
+        before = _hashes(root)
+        code, refused = _apply(root, monkeypatch, staged, "--quiescent", "--accept-guard-changes")
+        assert code == 2 and "read-only installed target" in refused["error"], refused
+        assert _hashes(root) == before and x4lock.state(target) == "locked"
+
+        assert x4lock.cmd_unlock(args) == 0
+        code, applied = _apply(root, monkeypatch, staged, "--quiescent", "--accept-guard-changes")
+        assert code == 0 and applied["ok"], applied
+        assert x4lock.cmd_lock(args) == 0
+        assert target.read_bytes() == updated and x4lock.state(target) == "locked"
+        assert x4lock.state(sibling) == "unlocked"
+    finally:
+        target.chmod(original_mode)
+
+
+def test_apply_preserves_an_executable_from_the_verified_release(world, monkeypatch):
+    root, serve = world
+    name = "bin/xrcat"
+    target = root / name
+    target.parent.mkdir()
+    target.write_bytes(b"old launcher")
+    target.chmod(0o755)
+    installer = FAKE_INSTALL_SH.replace(b'X4_COPY_ITEMS="tools', b'X4_COPY_ITEMS="bin tools')
+    (root / "install.sh").write_bytes(installer)
+    old = dict(_base_files(), **{"install.sh": installer, name: target.read_bytes()})
+    member = zipfile.ZipInfo("X4AI/" + name)
+    member.create_system = 3
+    member.external_attr = (stat.S_IFREG | 0o755) << 16
+    new = _zip(_new_files(**{"install.sh": installer}), NEW, COMMIT, extra=[(member, b"new launcher")])
+    serve(new_zip=new, old_zip=_zip(old, OLD, OLD_COMMIT))
+    code, staged = _stage(root, monkeypatch)
+    assert code == 0, staged
+    code, applied = _apply(root, monkeypatch, staged, "--quiescent")
+    assert code == 0 and applied["ok"], applied
+    assert target.read_bytes() == b"new launcher"
+    if os.name != "nt":
+        assert target.stat().st_mode & 0o111 == 0o111
+
+
 def test_apply_without_quiescent_is_refused(world, monkeypatch):
     root, serve = world
     serve()
@@ -828,7 +885,8 @@ def test_the_skill_describes_the_staged_flow_as_present():
     for needle in ("update-stage", "update-apply", "update-clear-failed", "verbatim", "--accept-guard-changes",
                    "--choices", "--quiescent", "close their other agent sessions", "fix x4doctor first",
                    "update-failed.json", "update-in-flight.json", "`2` when it failed for any reason",
-                   "nothing installed has changed"):
+                   "nothing installed has changed", 'unlock "<path>" --toolkit', 'lock "<path>" --toolkit',
+                   "including after a refusal or rollback"):
         assert needle in skill, needle
 
 
