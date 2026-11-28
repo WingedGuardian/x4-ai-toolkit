@@ -840,6 +840,14 @@ jobs:
         # the real decoder tests rather than silently omit their controls.
         run: uv run --frozen --extra geometry --extra capture python -m pytest -q -rs
 
+      - name: Closed-pipe CLI contract on Linux with Python 3.14
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' && matrix.os == 'ubuntu-latest' }}
+        working-directory: tools/x4validate
+        env:
+          PYTHONDONTWRITEBYTECODE: '1'
+          UV_PROJECT_ENVIRONMENT: ${{ runner.temp }}/x4-pipe-py314
+        run: uv run --frozen --python 3.14 python -m pytest -q -rs tests/test_closed_pipe_cli.py
+
       # The two COLD verifications (verify-cold.sh, plain and --archive) used to end this job on Linux: 47 and 61
       # minutes AFTER its 48-minute suite (run ci/v4.0.1-rc15), 156 of the job's 167 minutes in series. They are
       # their own jobs now (cold-clone, cold-archive below) and run beside this one: a run is as long as its
