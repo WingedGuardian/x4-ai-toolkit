@@ -78,8 +78,7 @@ STUB_RECORD_MAX_BYTES = 32 << 20  # a stub larger than this is not read to find 
 SHA256_HEX = re.compile(r"[0-9a-f]{64}")
 
 
-#: The shared archiver already protects X4 save names and paths, as well as .ess and .skse.
-#: X4 has no additional save extensions to register.
+#: The shared archiver protects X4 save names and paths. This caller adds no extensions.
 X4_SAVE_EXTS = ()
 
 
@@ -2160,7 +2159,7 @@ def cleanup_code_sha256():
     """All code that decides ordinary housekeep archive/retirement behavior."""
     d = hashlib.sha256()
     here = Path(__file__).resolve().parent
-    for name in ("x4housekeep.py", "housekeep_archive.py", "housekeep_backups.py"):
+    for name in ("x4housekeep.py", "housekeep_archive.py", "housekeep_archive_policy.py", "housekeep_backups.py"):
         d.update(name.encode()+b"\0"+(here/name).read_bytes())
     return d.hexdigest()
 

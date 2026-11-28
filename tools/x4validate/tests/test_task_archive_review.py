@@ -125,8 +125,8 @@ def test_backup_group_label_cannot_hide_custom_or_linked_protection(tmp_path):
     assert h.archive_protection(guard,p)=='linked evidence'
 
 
-def test_cross_game_save_and_profile_members_are_protected(tmp_path):
-    for relative in ('save/save_001.xml.gz','save/quicksave.xml','Egosoft/X4/123/content.xml','copy.ess','copy.skse'):
+def test_x4_save_and_profile_members_are_protected(tmp_path):
+    for relative in ('save/save_001.xml.gz','save/quicksave.xml','Egosoft/X4/123/content.xml'):
         task=tmp_path/relative.replace('/','_')
         p=task/relative; p.parent.mkdir(parents=True); p.write_bytes(b'fake save/profile data')
         with pytest.raises(ha.ArchiveError):

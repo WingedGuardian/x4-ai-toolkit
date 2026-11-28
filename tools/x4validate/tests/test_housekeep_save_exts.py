@@ -1,7 +1,9 @@
-"""The shared archiver always protects built-in save names, extensions and profile paths."""
+"""The shared archiver uses trusted toolkit extensions and additive receipt extensions."""
 import importlib.util
 import json
 import os
+import subprocess
+import sys
 import zipfile
 from pathlib import Path
 from types import SimpleNamespace
@@ -22,6 +24,16 @@ def _load(name, path):
 ha = _load("housekeep_archive_save_exts", HELPER)
 
 
+@pytest.fixture
+def skyrim_archiver(tmp_path):
+    toolkit = tmp_path / "skyrim-toolkit"
+    toolkit.mkdir()
+    helper = toolkit / HELPER.name
+    helper.write_bytes(HELPER.read_bytes())
+    (toolkit / "housekeep_archive_policy.py").write_text('SAVE_EXTS = (".ess", ".skse")\n', encoding="utf-8")
+    return _load("skyrim_archive_save_exts", helper)
+
+
 def _task(tmp_path, name):
     task = tmp_path / "tasks" / "t1"
     task.mkdir(parents=True)
@@ -31,25 +43,29 @@ def _task(tmp_path, name):
 
 
 @pytest.mark.parametrize("name", ["fixture.ESS", "fixture.SkSe"])
-def test_empty_extensions_still_refuse_skyrim_saves(tmp_path, name):
+def test_empty_extensions_still_refuse_skyrim_saves(tmp_path, name, skyrim_archiver):
     task = _task(tmp_path, name)
-    with pytest.raises(ha.ArchiveError, match="holds a save"):
-        ha.archive_folder(task, tmp_path / "nas", None, save_exts=())
+    with pytest.raises(skyrim_archiver.ArchiveError, match="holds a save"):
+        skyrim_archiver.archive_folder(task, tmp_path / "nas", None, save_exts=())
     assert (task / name).read_bytes() == b"fixture"
     assert not (tmp_path / "nas").exists()
 
 
-def test_TWIN_the_default_still_refuses_a_skyrim_ess(tmp_path):
-    task = _task(tmp_path, "fixture.ess")
-    with pytest.raises(ha.ArchiveError, match="holds a save"):
-        ha.archive_folder(task, tmp_path / "nas", None)
+@pytest.mark.parametrize("name", ["fixture.ESS", "fixture.SkSe"])
+def test_x4_archives_and_restores_ordinary_files_with_skyrim_extensions(tmp_path, name):
+    task = _task(tmp_path, name)
+    rec = ha.archive_folder(task, tmp_path / "nas", None)
+    (task / name).unlink()
+    assert rec["save_exts"] == []
+    assert ha.restore_archive(task / ha.STUB) == task
+    assert (task / name).read_bytes() == b"fixture"
 
 
 def test_archive_refuses_protected_directory_members(tmp_path):
     task = _task(tmp_path, "ordinary.txt")
-    (task / "protected.SKSE").mkdir()
+    (task / "protected.sav").mkdir()
     with pytest.raises(ha.ArchiveError, match="protected save/profile path"):
-        ha.archive_folder(task, tmp_path / "nas", None, save_exts=())
+        ha.archive_folder(task, tmp_path / "nas", None, save_exts=(".sav",))
 
 
 @pytest.mark.parametrize("name", ["save_001.xml.gz", "quicksave.xml", "autosave_02.xml.gz"])
@@ -59,10 +75,11 @@ def test_x4_save_names_are_refused_whatever_the_extensions(tmp_path, name):
         ha.archive_folder(task, tmp_path / "nas", None, save_exts=())
 
 
-def test_is_save_adds_the_callers_extensions_to_the_built_ins():
-    assert ha.is_save("c:/x/a.ess")
-    assert ha.is_save("c:/x/a.ess", ())
-    assert ha.is_save("c:/x/a.skse", (".SAV",))
+def test_is_save_adds_the_callers_extensions_to_the_built_ins(skyrim_archiver):
+    assert not ha.is_save("c:/x/a.ess")
+    assert not ha.is_save("c:/x/a.skse", ())
+    assert skyrim_archiver.is_save("c:/x/a.ess", ())
+    assert skyrim_archiver.is_save("c:/x/a.skse", (".SAV",))
     assert ha.is_save("c:/x/a.sav", (".SAV",))
     assert ha.is_save("d:/profiles/documents/egosoft/x4/1/content.xml", ())
 
@@ -79,7 +96,7 @@ def test_restore_and_scope_take_the_extensions_too(tmp_path):
     ("fixture.CUSTOM", [".custom"], (".other",)),
     ("fixture.other", [".custom"], (".OTHER",)),
 ])
-def test_receipt_and_caller_extensions_preserve_the_restore_floor(tmp_path, name, recorded, caller):
+def test_receipt_and_caller_extensions_preserve_the_restore_floor(tmp_path, name, recorded, caller, skyrim_archiver):
     archive = tmp_path / "old.zip"
     with zipfile.ZipFile(archive, "w") as output:
         output.writestr("ordinary.txt", b"ordinary")
@@ -89,8 +106,8 @@ def test_receipt_and_caller_extensions_preserve_the_restore_floor(tmp_path, name
     stub = task / ha.STUB
     receipt = json.dumps({"zip": str(archive), "save_exts": recorded})
     stub.write_text(f"<!-- {receipt} -->", encoding="utf-8")
-    with pytest.raises(ha.ArchiveError, match="protected save"):
-        ha.restore_archive(stub, caller)
+    with pytest.raises(skyrim_archiver.ArchiveError, match="protected save"):
+        skyrim_archiver.restore_archive(stub, caller)
     assert list(task.iterdir()) == [stub]
 
 
@@ -111,16 +128,19 @@ def test_restore_refuses_names_rewritten_by_windows(tmp_path, monkeypatch, name)
     assert list(task.iterdir()) == [stub]
 
 
-def test_a_record_without_save_exts_restores_with_the_default(tmp_path):
-    task = _task(tmp_path, "notes.txt")
-    rec = ha.archive_folder(task, tmp_path / "nas", None)
+def test_legacy_x4_receipt_restores_with_the_existing_cli(tmp_path):
+    archive = tmp_path / "old.zip"
+    with zipfile.ZipFile(archive, "w") as output:
+        output.writestr("fixture.ess", b"ordinary data")
+    task = tmp_path / "task"
+    task.mkdir()
     stub = task / ha.STUB
-    text = stub.read_text(encoding="utf-8")
-    assert '"save_exts": [".ess", ".skse"]' in text
-    stub.write_text(text.replace(', "save_exts": [".ess", ".skse"]', ""), encoding="utf-8")   # a pre-4.3.1 stub
-    for victim in rec["victims"]:
-        victim.unlink()
-    assert ha.restore_archive(stub) == task and (task / "notes.txt").read_bytes() == b"fixture"
+    stub.write_text(f'<!-- {json.dumps({"zip": str(archive)})} -->', encoding="utf-8")
+    result = subprocess.run([sys.executable, "-B", str(HELPER), "restore", str(stub)],
+                            capture_output=True, text=True, timeout=15,
+                            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    assert result.returncode == 0, result.stderr
+    assert (task / "fixture.ess").read_bytes() == b"ordinary data"
 
 
 def test_x4housekeep_passes_x4_extensions_on_every_archiver_call():
