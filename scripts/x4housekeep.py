@@ -14,6 +14,7 @@ that repeat the one before. The policy this tool implements is RETENTION.md; rea
     python scripts/x4housekeep.py apply plan.json     re-check each action, then do exactly those
             [--only CLASS[,CLASS]]                   (recreatable, build, link, gzip, launch, snapshot, scratch, archive, expire)
     python scripts/x4housekeep.py sweep-temp          delete/recycle the toolkit's own stale temp dirs ("temp sweep")
+    python scripts/x4housekeep.py restore STUB.md   restore a verified task archive
     python scripts/x4housekeep.py session STATE.txt   sweep-temp, then write the session-start disk note to STATE.txt
     --config FILE   default <toolkit>/x4-housekeep.json (x4-housekeep.json.example ships)
 
@@ -124,7 +125,6 @@ DEFAULTS = {
     'budget_gib': 0,
     'pin_warn_gib': 1,
     'approved_sha256': '',
-    "recycle_bin_warn_gib": 10,       # read-only Windows aggregate; 0 disables warning
     "obsolete_items": {},            # exact bytes + explicit reason/evidence; never age alone
     "backup_archive": {},            # opt-in cold backups; docs/BACKUP-ARCHIVE.md
     # Optional: a resource-job ledger ({"entries": [{"cwd": ...}]}) naming folders a running job works in. "" = none.
@@ -174,6 +174,7 @@ def load_config(path: Path | None) -> dict:
     p = Path(path) if path else DEFAULT_CONFIG
     if p.is_file():
         data = json.loads(p.read_text(encoding="utf-8"))
+        data.pop("recycle_bin_warn_gib", None)  # Configs predating removal can still load.
         unknown = sorted(set(data) - set(DEFAULTS) - {"root", "_comment"})
         if unknown:
             raise ValueError("unknown config key(s) in {}: {}".format(p, ", ".join(unknown)))
@@ -953,7 +954,7 @@ def bin_capacity(path: str):
         try:
             k = winreg.OpenKey(winreg.HKEY_CURRENT_USER, key)
         except FileNotFoundError:
-            return _unconfigured_capacity(os.path.splitdrive(path)[0] + "\\")
+            return None  # Without configured capacity the recycle route is unverified.
         with k:
             try:
                 if winreg.QueryValueEx(k, "NukeOnDelete")[0]:
@@ -962,28 +963,6 @@ def bin_capacity(path: str):
                 pass  # silent-ok: no NukeOnDelete value: fall through to MaxCapacity
             return int(winreg.QueryValueEx(k, "MaxCapacity")[0]) * 1024 * 1024
     except (OSError, ValueError, AttributeError, ImportError):
-        return None  # silent-ok: None = capacity unverified, which bin_refusal() treats as a refusal
-
-
-def _unconfigured_capacity(root: str):
-    """A volume with no BitBucket registry key has never had its bin configured (a hosted CI runner's D:, a new drive).
-    A fixed drive whose bin answers a query may recycle up to a deliberately small assumed limit, far below Windows'
-    unpublished default; anything larger stays in place. Other drive types and a failed query stay unverified (None)."""
-    DRIVE_FIXED = 3
-    if _drive_type(root) != DRIVE_FIXED:
-        return None
-    try:
-        import ctypes
-        info_type = certainty._recycle_bin_info_type(ctypes.sizeof(ctypes.c_void_p))
-        info = info_type()
-        info.cbSize = ctypes.sizeof(info)
-        query = ctypes.WinDLL("shell32").SHQueryRecycleBinW
-        query.argtypes = [ctypes.c_wchar_p, ctypes.POINTER(info_type)]
-        query.restype = ctypes.c_int32
-        if query(root, ctypes.byref(info)) != 0:
-            return None
-        return min(GIB, shutil.disk_usage(root).total // 100)
-    except (OSError, ValueError, AttributeError):
         return None  # silent-ok: None = capacity unverified, which bin_refusal() treats as a refusal
 
 
@@ -1966,9 +1945,6 @@ def session(cfg, state: Path) -> int:
     except OSError:
         notes.append("disk inventory unavailable")
         r["failed"] += 1
-    bin_note = certainty.recycle_bin_note(cfg)
-    if bin_note:
-        notes.append(bin_note)
     state.parent.mkdir(parents=True, exist_ok=True)
     state.write_bytes(format_note(notes).encode("utf-8"))
     return 1 if r["failed"] else 0
@@ -2071,9 +2047,9 @@ def report(cfg) -> int:
     return 0
 
 
-def main(argv) -> int:
+def main(argv, *, cli=False) -> int:
     try:
-        return _main(argv)
+        return _main(argv, cli=cli)
     except Exception as exc:
         if not _expected_refusal(exc):
             raise
@@ -2081,7 +2057,7 @@ def main(argv) -> int:
         return 1
 
 
-def _main(argv) -> int:
+def _main(argv, *, cli=False) -> int:
     args = list(argv)
     cfg_path = None
     if "--config" in args:
@@ -2097,6 +2073,14 @@ def _main(argv) -> int:
         print("housekeep: {}".format(e), file=sys.stderr)
         return 2
     cmd = args.pop(0) if args else "report"
+    if cli and cmd != "version":
+        sys.path.insert(0, str(TOOLKIT_ROOT / "tools"))
+        from modding_harness.housekeep_budget import run
+        return run(cfg["root"], lambda: _run(cmd, args, cfg), busy_code=0 if cmd == "session" else 1)
+    return _run(cmd, args, cfg)
+
+
+def _run(cmd, args, cfg):
     if cmd == "version" and not args:
         print(cleanup_code_sha256())
         return 0
@@ -2114,6 +2098,9 @@ def _main(argv) -> int:
             why = guard.why_protected(path)
             return "" if why in {"backup folder", "known-good baseline"} else why
         return housekeep_backups.main(args, cfg, recycle, protect_backup)
+    if cmd == "restore" and len(args) == 1:
+        print("restored into", _archive_module().restore_archive(Path(args[0])))
+        return 0
     if cmd == "report" and not args:
         return report(cfg)
     if cmd == "sweep-temp" and not args:
@@ -2160,10 +2147,11 @@ def cleanup_code_sha256():
     """All code that decides ordinary housekeep archive/retirement behavior."""
     d = hashlib.sha256()
     here = Path(__file__).resolve().parent
-    for name in ("x4housekeep.py", "housekeep_archive.py", "housekeep_backups.py"):
+    for name in ("x4housekeep.py", "housekeep_archive.py", "housekeep_backups.py",
+                 "../tools/modding_harness/housekeep_budget.py"):
         d.update(name.encode()+b"\0"+(here/name).read_bytes())
     return d.hexdigest()
 
 
 if __name__ == "__main__":
-    sys.exit(main(sys.argv[1:]))
+    sys.exit(main(sys.argv[1:], cli=True))

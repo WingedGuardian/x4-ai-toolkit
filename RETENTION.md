@@ -34,10 +34,7 @@ permanent eligibility from a folder name, ownership marker or file extension.
 NAS backup payloads also use the recycler after exact-plan approval; without a
 working recycle route they stay in place. No automatic Bin purge is provided.
 
-The Windows session-start report warns at `recycle_bin_warn_gib` (default 10 GiB;
-0 disables the warning). It reads aggregate contents only and reports unavailable
-queries separately. The size is logical contents, not guaranteed reclaimable
-physical allocation. Report permanent deletions, recycling and failures separately.
+Housekeep does not inventory Recycle Bin contents. Report permanent deletions, recycling and failures separately.
 
 ### Classes
 
@@ -263,3 +260,17 @@ Use top-level `obsolete_items` for unique ordinary cleanup candidates. Each key 
 ```
 
 Files use BLAKE2b-128; directory generations use the SHA256 manifest digest returned by `housekeep_backups.content_hash(path)`. Record the decision only after review, never generate declarations merely to clear a report. Changed content invalidates it. Saves, tracked/linked evidence, pins and active work remain protected.
+
+## Resource limits
+
+Housekeep admits one command per toolkit root for foreground and background work. Windows
+enforces a 0.75% machine CPU cap and a 384 MiB committed-memory cap for the process tree.
+The worker runs at background priority and paces its own reads and writes toward 4 MiB/s
+combined and 400 I/O operations/s. Native calls and OS cache activity may burst between
+checkpoints. Linux uses an address-space limit and cooperative CPU and I/O pacing. Other
+POSIX hosts use cooperative CPU and metadata pacing with an address-space limit.
+
+On Windows, a volume without configured Recycle Bin capacity is unverified.
+Housekeep leaves those files in place.
+
+Restore a verified task archive under the same limits with `python scripts/x4housekeep.py restore STUB.md`.
