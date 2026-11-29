@@ -92,6 +92,49 @@ def test_no_splat_or_mutation_spelling_reads_as_a_wrong_known_target(translate, 
         assert "./*" not in sh and "Path/" not in sh and OTHER not in sh, sh
 
 
+REF = "C:" + chr(92) + "x" + chr(92) + "reference" + chr(92) + "libraries" + chr(92) + "wares.xml"
+
+
+@pytest.mark.parametrize("command", [
+    # round 2 B2: a write target that is a CHANGED variable (was judged like an undefined name: allowed)
+    "$t='" + REF + "'; $t+=''; Copy-Item 'C:" + chr(92) + "tmp" + chr(92) + "a' $t",
+    "$t='" + REF + "'; $t+=''; Set-Content $t 'x'",
+    "$t='" + REF + "'; $t+=''; Add-Content -Path $t -Value 'x'",
+    "$t='" + REF + "'; $t+=''; Out-File -FilePath $t",
+    "$t='" + REF + "'; $t+=''; 'x' > $t",
+    "$t='" + REF + "'; $t+=''; Move-Item 'C:" + chr(92) + "tmp" + chr(92) + "a' -Destination $t",
+    # round 2 N1: shapes the mutation pass did not see
+    "$p=@{Path='" + OTHER + "'}; $q=$p; $q.Path='" + FILE + "'; Remove-Item @p",
+    "$script:p=@{Path='" + OTHER + "'}; $script:p.Path='" + FILE + "'; Remove-Item @p",
+    "$t='" + OTHER + "'; $script:t='" + FILE + "'; Remove-Item $t",
+    "$t='" + OTHER + "'; Set-Variable t '" + FILE + "'; Remove-Item $t",
+    "$t='" + OTHER + "'; New-Variable -Name t -Value '" + FILE + "' -Force; Remove-Item $t",
+    "[string]$t='" + OTHER + "'; [string]$t='" + FILE + "'; Remove-Item $t",
+    "$t, $u = '" + FILE + "', 'x'; Remove-Item $t",
+    "$t='" + OTHER + "'; Get-Item '" + FILE + "' -OutVariable t; Remove-Item $t",
+    "$t='" + OTHER + "'; $t+='x'; $t | Remove-Item",          # a pipeline item: only Resolve-Target sees it
+])
+def test_a_changed_or_aliased_variable_is_never_a_stale_known_target(translate, command):
+    """Unknown (the guard asks), or the real target in the DESTRUCTIVE line itself: a variable assigned twice lists the
+    UNION of its values, so the stale one may appear beside the real one, never instead of it. Only the write lines
+    count, since a `Set-Variable t '<save>'` line names the save without deleting it."""
+    sh, unknown = translate(command)
+    writes = [ln for ln in sh.splitlines() if ln.startswith(("rm ", "mv ", "cp ", ": >")) or " > " in ln]
+    real = any(FILE in ln or REF in ln for ln in writes)
+    assert unknown or real, (sh, unknown)
+
+
+@pytest.mark.parametrize("cmdlet,want", [
+    ("Microsoft.PowerShell.Management" + chr(92) + "Remove-Item", "rm -rf"),
+    ("Microsoft.PowerShell.Management" + chr(92) + "Set-Content", ": >"),
+    ("Microsoft.PowerShell.Utility" + chr(92) + "Out-File", ": >"),
+])
+def test_a_module_qualified_cmdlet_is_still_recognised(translate, cmdlet, want):
+    """round 2 B1: LeafName must split on a backslash too, or a module-qualified cmdlet is opaque (deny -> allow)."""
+    sh, unknown = translate(cmdlet + " '" + REF + "'" + (" -Value x" if "Content" in cmdlet else ""))
+    assert want in sh and REF in sh, (sh, unknown)
+
+
 def test_a_named_value_after_a_splat_is_still_named(translate):
     """The positional rule must not swallow a NAMED value: -Destination's value stays the destination."""
     sh, unknown = translate("$p=@{Path='" + FILE + "'}; Move-Item @p -Destination 'C:" + chr(92) + "y'")

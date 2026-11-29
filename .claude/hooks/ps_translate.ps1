@@ -209,14 +209,20 @@ function Flatten($ast) {
     return @(($bits -join '/'))
 }
 
+# A variable's key: lower case, without a script:/global:/local:/private: scope prefix (`$script:p` is `$p`).
+function VarKey([string]$userPath) {
+    $k = $userPath.ToLowerInvariant()
+    if ($k -match '^(script|global|local|private):(.+)$') { return $Matches[2] }
+    return $k
+}
 function VarValue([VariableExpressionAst]$v) {
     $name = $v.VariablePath.UserPath
     # `@p` is a parameter set, never a value: opaque, so the guard asks. Defence in depth: the review measured no case
     # that reaches it once Bind-Static strips splat bindings (66 cases, both PowerShell versions).
     if ($v.Splatted) { return @(UVar $name) }
     # Changed after its assignment (+=, a member or index write, Add/Remove): no static value is the current one.
-    if ($null -ne $script:Mutated -and $script:Mutated.ContainsKey($name.ToLowerInvariant())) { return @(UVar $name) }
-    $key = $name.ToLowerInvariant()
+    if ($null -ne $script:Mutated -and $script:Mutated.ContainsKey((VarKey $name))) { return @(UVar $name) }
+    $key = VarKey $name
     if ($key -eq 'home') { return @(UVar 'HOME' $false) }
     if ($key -like 'env:*') { return @(UVar $name $false) }
     if ($key -eq 'pwd') { return @('.') }
@@ -291,7 +297,7 @@ $ALIASES = @{
 # asked, where pwsh 7 (.NET Core) accepts them (MEASURED 2026-11-29: 13 hook tests failed under 5.1 on 4.3.0's code).
 function LeafName([string]$s) {
     if (-not $s) { return '' }
-    $t = $s -replace '[\/]', '/'
+    $t = $s.Replace([string][char]92, '/')
     $i = $t.LastIndexOf('/')
     if ($i -ge 0) { return $t.Substring($i + 1) }
     return $t
@@ -406,7 +412,7 @@ function Resolve-Target1($e) {
     if ($e -is [ConvertExpressionAst]) { return (Resolve-Target $e.Child) }
     if ($e -is [VariableExpressionAst]) {
         $name = $e.VariablePath.UserPath
-        $k = $name.ToLowerInvariant()
+        $k = VarKey $name
         if ($k -like 'env:*' -or $k -eq 'home' -or $k -eq 'pwd' -or $k -eq 'null') { return (RT $true @(VarValue $e)) }
         if ($k -eq '_' -or $k -eq 'psitem') {
             $up = ItemSource $e
@@ -415,7 +421,10 @@ function Resolve-Target1($e) {
         }
         # Changed after its assignment (+=, a member or index write, Add/Remove): neither its first value nor its
         # assignments' union is the current one (issue #35 review: `$t='..sav'; $t+='e'` read as '..sav').
-        if ($null -ne $script:Mutated -and $script:Mutated.ContainsKey($k)) { return (RT $false @(UVar $name)) }
+        if ($null -ne $script:Mutated -and $script:Mutated.ContainsKey($k)) {
+            Unknown "`$${name}: changed after its assignment, so its current value is unknown"
+            return (RT $false @(UVar $name))
+        }
         if ($script:Assign.ContainsKey($k) -and $null -ne $script:Assign[$k]) {
             $v = @($script:Assign[$k]); return (RT (-not (AnyOpaque $v)) $v)
         }
@@ -731,6 +740,16 @@ function Redirs([CommandBaseAst]$c) {
         if ($x -isnot [FileRedirectionAst]) { continue }
         $loc = $x.Location
         if ($loc -is [VariableExpressionAst] -and $loc.VariablePath.UserPath -eq 'null') { continue }
+        # A redirection to a variable changed after its assignment (`$t += ''; 'x' > $t`): its target is unknown, for
+        # an expression statement as much as for a command (issue #35 round 2).
+        if ($null -ne $script:Mutated -and $script:Mutated.Count) {
+            foreach ($rv in $loc.FindAll({ param($v) $v -is [VariableExpressionAst] }, $true)) {
+                if ($script:Mutated.ContainsKey((VarKey $rv.VariablePath.UserPath))) {
+                    Unknown "a redirection to `$$($rv.VariablePath.UserPath), changed after its assignment: the target is unknown"
+                    break
+                }
+            }
+        }
         $t = @(Vals $loc) | Select-Object -First 1
         $op = if ($x.Append) { '>>' } else { '>' }
         $r += " $op " + (Q $t)
@@ -782,7 +801,7 @@ function Translate-Command([CommandAst]$c) {
     $splatUnknown = ''
     foreach ($e in $c.CommandElements) {
         if ($e -is [VariableExpressionAst] -and $e.Splatted) {
-            $key = $e.VariablePath.UserPath.ToLowerInvariant()
+            $key = (VarKey $e.VariablePath.UserPath)
             if ($script:Tables.ContainsKey($key) -and $null -ne $script:Tables[$key]) {
                 foreach ($k in $script:Tables[$key].Keys) { $script:SplatNow[$k] = $script:Tables[$key][$k] }
             } else { $splatUnknown = $e.VariablePath.UserPath }
@@ -813,6 +832,14 @@ function Translate-Command([CommandAst]$c) {
     if ($WRITERS -contains $name) {
         if ($splatUnknown) { Unknown "$raw @${splatUnknown}: splatted parameters that cannot be resolved" }
         if ($splatPositional) { Unknown "${raw}: a splat with a positional argument, whose parameter depends on the splat" }
+    }
+    if (($WRITERS -contains $name -or @($c.Redirections).Count -gt 0) -and $null -ne $script:Mutated -and $script:Mutated.Count) {
+        foreach ($rv in $c.FindAll({ param($x) $x -is [VariableExpressionAst] }, $true)) {
+            if ($script:Mutated.ContainsKey((VarKey $rv.VariablePath.UserPath))) {
+                Unknown "${raw}: `$$($rv.VariablePath.UserPath) was changed after its assignment, so the target is unknown"
+                break
+            }
+        }
     }
     switch ($name) {
         'remove-item' {
@@ -1135,7 +1162,7 @@ function Resolve-FileObject($e, [int]$depth = 0) {
         return @{ kind = 'unknown' }
     }
     if ($e -is [VariableExpressionAst]) {
-        $n = $e.VariablePath.UserPath.ToLowerInvariant()
+        $n = (VarKey $e.VariablePath.UserPath)
         if ($n -eq '_' -or $n -eq 'psitem') {
             # The pipeline item of the ForEach-Object/Where-Object this sits in.
             $outer = $e.Parent
@@ -1392,7 +1419,7 @@ function FileModeOp($mode, $access) {
 function IsStreamValue($ast) {
     $src = $ast
     if ($ast -is [VariableExpressionAst]) {
-        $k = $ast.VariablePath.UserPath.ToLowerInvariant()
+        $k = (VarKey $ast.VariablePath.UserPath)
         if ($script:AssignAst.ContainsKey($k) -and $null -ne $script:AssignAst[$k]) { $src = $script:AssignAst[$k] }
     }
     if ($null -eq $src -or $src -is [StringConstantExpressionAst] -or $src -is [ExpandableStringExpressionAst]) { return $false }
@@ -1511,7 +1538,7 @@ function Collect-Assignments($ast) {
     # assignment's value is read eagerly below: `$cfg = "$SP\$eng-x"` inside
     # `foreach ($eng in 'a','b')` must see $eng's collection (measured in the replay).
     foreach ($fe in $ast.FindAll({ param($x) $x -is [ForEachStatementAst] }, $true)) {
-        $key = $fe.Variable.VariablePath.UserPath.ToLowerInvariant()
+        $key = (VarKey $fe.Variable.VariablePath.UserPath)
         if ($script:AssignAst.ContainsKey($key)) { $script:AssignAst[$key] = $null }
         else { $script:AssignAst[$key] = $fe.Condition }
         if (-not $script:AssignAll.ContainsKey($key)) { $script:AssignAll[$key] = New-Object Collections.ArrayList }
@@ -1529,19 +1556,59 @@ function Collect-Assignments($ast) {
             $left = if ($left -is [IndexExpressionAst]) { $left.Target } else { $left.Expression }
         }
         if ($left -is [VariableExpressionAst] -and ($as.Left -isnot [VariableExpressionAst] -or $as.Operator -ne [TokenKind]::Equals)) {
-            $script:Mutated[$left.VariablePath.UserPath.ToLowerInvariant()] = $true
+            $script:Mutated[(VarKey $left.VariablePath.UserPath)] = $true
+        }
+        # `[string]$t = ...` and `$t, $u = ...`: the variables are assigned in a shape this pass does not model.
+        # Defence in depth: such a variable already has no static value here (MEASURED: reverting this changes no test).
+        if ($as.Left -is [ConvertExpressionAst] -or $as.Left -is [ArrayLiteralAst]) {
+            foreach ($v in $as.Left.FindAll({ param($x) $x -is [VariableExpressionAst] }, $true)) {
+                $script:Mutated[(VarKey $v.VariablePath.UserPath)] = $true
+            }
         }
     }
+    foreach ($cm in $ast.FindAll({ param($x) $x -is [CommandAst] }, $true)) {
+        $cn = Canon $cm.GetCommandName()
+        $els = @($cm.CommandElements)
+        if (@('set-variable', 'new-variable', 'sv', 'nv') -contains $cn) {
+            foreach ($el in $els[1..($els.Count - 1)]) {
+                if ($el -is [StringConstantExpressionAst]) { $script:Mutated[(VarKey $el.Value)] = $true }
+            }
+        }
+        for ($i = 1; $i -lt $els.Count; $i++) {
+            $pa = $els[$i]
+            if ($pa -isnot [CommandParameterAst]) { continue }
+            if (@('outvariable', 'ov', 'pipelinevariable', 'pv', 'errorvariable', 'ev', 'warningvariable', 'wv',
+                  'informationvariable', 'iv') -notcontains $pa.ParameterName.ToLowerInvariant()) { continue }
+            $arg = if ($null -ne $pa.Argument) { $pa.Argument } elseif ($i + 1 -lt $els.Count) { $els[$i + 1] } else { $null }
+            if ($arg -is [StringConstantExpressionAst]) { $script:Mutated[(VarKey ($arg.Value.TrimStart('+')))] = $true }
+        }
+    }
+    # An alias shares the object: `$q = $p; $q.Path = ...` changes $p too. Spread marks both ways to a fixed point.
+    $links = New-Object Collections.ArrayList
+    foreach ($as in $ast.FindAll({ param($x) $x -is [AssignmentStatementAst] }, $true)) {
+        if ($as.Left -is [VariableExpressionAst] -and $as.Right -is [CommandExpressionAst] -and
+            $as.Right.Expression -is [VariableExpressionAst]) {
+            [void]$links.Add(@((VarKey $as.Left.VariablePath.UserPath), (VarKey $as.Right.Expression.VariablePath.UserPath)))
+        }
+    }
+    do {
+        $grew = $false
+        foreach ($l in $links) {
+            if ($script:Mutated.ContainsKey($l[0]) -xor $script:Mutated.ContainsKey($l[1])) {
+                $script:Mutated[$l[0]] = $true; $script:Mutated[$l[1]] = $true; $grew = $true
+            }
+        }
+    } while ($grew)
     foreach ($im in $ast.FindAll({ param($x) $x -is [InvokeMemberExpressionAst] }, $true)) {
         $mn = if ($im.Member -is [StringConstantExpressionAst]) { $im.Member.Value.ToLowerInvariant() } else { '' }
         if ($im.Expression -is [VariableExpressionAst] -and
-            @('add', 'remove', 'clear', 'set_item', 'insert', 'append', 'appendline', 'replace') -contains $mn) {
-            $script:Mutated[$im.Expression.VariablePath.UserPath.ToLowerInvariant()] = $true
+            @('add', 'remove', 'clear', 'set_item', 'insert', 'append', 'appendline') -contains $mn) {
+            $script:Mutated[(VarKey $im.Expression.VariablePath.UserPath)] = $true
         }
     }
     foreach ($as in $ast.FindAll({ param($x) $x -is [AssignmentStatementAst] }, $true)) {
         if ($as.Left -isnot [VariableExpressionAst] -or $as.Operator -ne [TokenKind]::Equals) { continue }
-        $key = $as.Left.VariablePath.UserPath.ToLowerInvariant()
+        $key = (VarKey $as.Left.VariablePath.UserPath)
         $val = $null
         # A hashtable is never a path: its flattened keys and values read as `Path/<target>` (issue #35 follow-up).
         if ($as.Right -is [CommandExpressionAst] -and $as.Right.Expression -isnot [HashtableAst]) {
