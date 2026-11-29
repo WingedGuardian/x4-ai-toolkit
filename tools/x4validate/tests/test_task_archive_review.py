@@ -279,7 +279,6 @@ def test_recycler_propagates_native_refusal_without_a_capacity_estimate(tmp_path
 
     p = tmp_path / "payload.bin"
     p.write_bytes(b"unique")
-    monkeypatch.setenv("HOUSEKEEP_REAL_BIN_IN_TESTS", "1")
     seen = []
 
     def refuse(paths):

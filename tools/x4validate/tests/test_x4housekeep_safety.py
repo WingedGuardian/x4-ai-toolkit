@@ -206,11 +206,15 @@ def test_recycle_never_hands_a_linked_path_to_the_shell(tmp_path, bin_ok, monkey
     link = junction(tmp_path / "via", tmp_path / "real")
     target = str(link / "f.bin")
 
+    from modding_harness import windows_recycle
+
     def shell(*_a, **_k):
-        raise AssertionError("the shell was called")
-    monkeypatch.setattr(hk.subprocess, "run", shell)
+        raise AssertionError("the native recycler was called")
+    # bin_refusal must refuse the junction BEFORE the native recycler sees it: the core's own check also says
+    # "link", so blocking anything else (it used subprocess.run) could not go red.
+    monkeypatch.setattr(windows_recycle, "recycle", shell)
     result = _REAL_RECYCLE([target])
-    assert "link" in result[target]
+    assert result[target].startswith("left in place:") and "link" in result[target]
     assert Path(target).read_bytes() == b"x"              # no fallback: the bytes stay
 
 
@@ -536,14 +540,15 @@ def test_the_unknown_key_check_accepts_job_ledger(tmp_path):
 # ---------------------------------------------------------------- saves: "every copy"
 
 @pytest.mark.parametrize("name", ["save_001.xml.gz", "quicksave.xml.gz", "autosave_01.xml.gz", "save_012.xml",
-                                  "QUICKSAVE.XML.GZ"])
+                                  "QUICKSAVE.XML.GZ", "save_001.xml.gz.txt", "save_001.xml.gz.bak",
+                                  "quicksave.xml.tmp"])
 def test_a_save_copy_outside_save_is_recognised_by_its_name(name):
     low = "c:/out/task/" + name.lower()
     assert hk.is_save(low)
     assert hk._archive_module().is_save("C:/out/task/" + name)
 
 
-@pytest.mark.parametrize("name", ["library.xml.gz", "wares.xml", "save_notes.xml", "save_001.xml.gz.txt",
+@pytest.mark.parametrize("name", ["library.xml.gz", "wares.xml", "save_notes.xml", "save_001.xmlx",
                                   "my_quicksave.xml.gz", "autosave.xml", "save.json"])
 def test_ordinary_names_are_not_saves(name):
     low = "c:/out/task/" + name

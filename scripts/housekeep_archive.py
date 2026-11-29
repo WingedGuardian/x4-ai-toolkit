@@ -10,6 +10,7 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import sys
 import time
 import tempfile
@@ -21,7 +22,7 @@ STUB = "ARCHIVED.md"
 # The toolkit supplies its packaged policy next to this shared helper. A missing policy stops the operation.
 SAVE_EXTS = run_path(str(Path(__file__).resolve().with_name("housekeep_archive_policy.py")))["SAVE_EXTS"]
 # X4's own save names: the policy's Forever class is "saves and every copy", and a copy is usually not under save/.
-SAVE_NAME = re.compile(r"^(?:save_\d+|quicksave|autosave_\d+)\.xml(?:\.gz)?$")
+SAVE_NAME = re.compile(r"^(?:save_\d+|quicksave|autosave_\d+)\.xml(?:\.gz)?(?:\.[^/]+)?$")
 # The policy's Evidence class. Top-level only, and only under KEEP_MAX_BYTES; everything stays in the zip regardless.
 KEEP_PATTERNS = ("README*", "*.md", "*.json", "*.jsonl", "*.log")
 KEEP_MAX_BYTES = 1 << 20
@@ -32,11 +33,16 @@ class ArchiveError(Exception):
 
 
 def is_save(path, exts=()):
-    """A save by built-in or additional extension, X4 save name, or protected X4 profile path."""
+    """A save by built-in or additional extension, X4 save name, or protected X4 profile path. A save extension
+    followed by another suffix is a save too: a copy such as `Save3.ess.bak` or `failed-checkpoint.ess.tmp` may be
+    the only one left."""
     low = str(path).replace('\\','/').lower()
-    return (low.endswith(SAVE_EXTS + tuple(ext.lower() for ext in exts)) or '/egosoft/x4/' in low.rstrip('/')+'/'
+    name = low.rsplit('/',1)[-1]
+    saves = SAVE_EXTS + tuple(ext.lower() for ext in exts)
+    return (name.endswith(saves) or any(ext + '.' in name for ext in saves)
+            or '/egosoft/x4/' in low.rstrip('/')+'/'
             or '/save/' in low and low.endswith(('.xml','.xml.gz'))
-            or bool(SAVE_NAME.match(low.rsplit('/',1)[-1])))
+            or bool(SAVE_NAME.match(name)))
 
 
 def _plain(path):
@@ -75,11 +81,21 @@ def _walk(src: Path, save_exts=()):
         failed(exc)
 
 
+def windows_rewrites(part):
+    """Would Windows store this name differently (a trailing space or dot, or a character it does not allow)? An
+    archive holding one could never be restored there, so it is refused when archiving and when restoring."""
+    return part.endswith((" ", ".")) or any(char in part for char in '"<>|?*:')
+
+
 def _members(src: Path, save_exts=()):
     out = []
     for dp, dirs, files in _walk(src, save_exts):
         if ".git" in dirs or ".git" in files:
             raise ArchiveError("contains a .git entry: a repository is never archived")
+        for name in dirs + files:
+            if windows_rewrites(name):
+                raise ArchiveError("holds a name Windows would change, so the archive could not be restored there: "
+                                   "{}".format(Path(dp) / name))
         for d in dirs:
             p = Path(dp) / d
             if is_save(p, save_exts):
@@ -120,7 +136,8 @@ def verify_source(src, record, save_exts=()):
 
 
 def keep_local(src: Path, extra=()) -> set:
-    """Top-level README/markdown under 1 MiB, the stub, and any path in `extra` (git-tracked, linked evidence)."""
+    """Top-level KEEP_PATTERNS files (README, markdown, json/jsonl/log evidence) under 1 MiB, the stub, and any path in
+    `extra` (git-tracked, linked evidence)."""
     keep = {os.path.normcase(str(p)) for p in extra}
     for e in os.scandir(src):
         if e.is_file() and e.stat().st_size <= KEEP_MAX_BYTES and any(
@@ -450,6 +467,10 @@ def restore_archive(stub: Path, save_exts=None) -> Path:
         raise ArchiveError('invalid save extensions in archive receipt')
     save_exts = tuple(save_exts or ()) + tuple(recorded_exts)
     dest = stub.parent
+    # Files that stayed local beside the stub (README, notes, small logs) may have been changed since: never a reason
+    # to refuse the rest. The archived copy of such a file is restored beside it as `<name>.from-archive`.
+    kept = {os.path.normcase(str(k)).replace('\\', '/') for k in record.get('kept_local', []) if isinstance(k, str)}
+    beside = {}
     if record.get('zip_sha256') and _hash(record['zip']) != record['zip_sha256']:
         raise ArchiveError('archive hash no longer matches its receipt')
     with zipfile.ZipFile(record["zip"]) as z:
@@ -460,10 +481,7 @@ def restore_archive(stub: Path, save_exts=None) -> Path:
             if (relative.is_absolute() or '..' in relative.parts or '\\' in i.filename
                     or ':' in i.filename):
                 raise ArchiveError('unsafe archive member path')
-            if os.name == "nt" and any(
-                part.endswith((" ", ".")) or any(char in part for char in '"<>|?*')
-                for part in relative.parts
-            ):
+            if os.name == "nt" and any(windows_rewrites(part) for part in relative.parts):
                 raise ArchiveError("archive member name changes during Windows extraction")
             p = dest/i.filename
             if is_save(p, save_exts):
@@ -481,9 +499,17 @@ def restore_archive(stub: Path, save_exts=None) -> Path:
                         for block in iter(lambda:stream.read(1024*1024), b''):
                             d.update(block)
                     if not p.is_file() or _hash(p) != d.hexdigest():
+                        side = dest / (i.filename + '.from-archive')
+                        if p.is_file() and os.path.normcase(i.filename).replace('\\', '/') in kept and not (
+                                side.exists() or side.is_symlink()):
+                            beside[i.filename] = side
+                            continue
                         raise ArchiveError('refusing to overwrite existing different bytes: '+i.filename)
         for i in z.infolist():
-            if not (dest / i.filename).exists():
+            if i.filename in beside:
+                with z.open(i) as stream, open(beside[i.filename], 'xb') as out:
+                    shutil.copyfileobj(stream, out)
+            elif not (dest / i.filename).exists():
                 z.extract(i, dest)
     return dest
 

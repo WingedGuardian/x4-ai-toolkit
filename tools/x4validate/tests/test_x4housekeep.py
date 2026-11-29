@@ -272,10 +272,12 @@ def test_session_preflight_failure_never_claims_a_recycle_attempt(tmp_path, monk
     assert "moved 0 leftover" not in note
 
 
-def test_removed_bin_warning_is_accepted_in_older_configs(tmp_path):
+def test_the_bin_warning_threshold_is_a_setting_again(tmp_path):
+    """PR #33 dropped the key; the user kept the warning (2026-11-29), so a config's value is honoured."""
     config = tmp_path / "x4-housekeep.json"
-    config.write_text('{"recycle_bin_warn_gib": 10}', encoding="utf-8")
-    assert "recycle_bin_warn_gib" not in hk.load_config(config)
+    config.write_text('{"recycle_bin_warn_gib": 25}', encoding="utf-8")
+    assert hk.load_config(config)["recycle_bin_warn_gib"] == 25
+    assert hk.DEFAULTS["recycle_bin_warn_gib"] == 10
 
 
 @pytest.mark.parametrize("kind", ["scratch", "launch", "build"])

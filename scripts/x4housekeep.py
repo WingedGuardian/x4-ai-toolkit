@@ -70,7 +70,7 @@ DEFAULT_CONFIG = TOOLKIT_ROOT / "x4-housekeep.json"
 
 #: The names the game gives a save. RETENTION.md's Forever class is "saves and every copy of them", and a copy is usually
 #: not under a folder called save/. Exact stems only: "save_notes.xml" and "my_quicksave.xml.gz" are not saves by name.
-SAVE_NAME = re.compile(r"^(?:save_\d+|quicksave|autosave_\d+)\.xml(?:\.gz)?$")
+SAVE_NAME = re.compile(r"^(?:save_\d+|quicksave|autosave_\d+)\.xml(?:\.gz)?(?:\.[^/]+)?$")  # a .bak/.tmp copy too
 #: The ROOT element, not the word: optional BOM, XML declaration and comments, then <savegame. "<savegame-like/>" or a
 #: mention deeper in some other document is not a save.
 SAVE_ROOT = re.compile(rb"(?:\xef\xbb\xbf)?\s*(?:<\?xml[^>]*\?>\s*)?(?:<!--.*?-->\s*)*<savegame[\s>/]", re.S)
@@ -159,6 +159,7 @@ DEFAULTS = {
     "temp_after_hours": 24,           # nothing in the dir or its direct children newer than this
     "sweep_every_hours": 6,           # session start launches a sweep at most this often
     "codex_sessions_warn_gib": 5,     # session note when ~/.codex/sessions passes this
+    "recycle_bin_warn_gib": 10,       # session note when the Recycle Bin passes this; queried once a day; 0 = off
     "worktrees_warn": 10,             # session note when the toolkit repo has more worktrees than this
 }
 LAUNCH_RE = re.compile(r"^launch-(\d{8})-(\d{6})$")
@@ -174,7 +175,6 @@ def load_config(path: Path | None) -> dict:
     p = Path(path) if path else DEFAULT_CONFIG
     if p.is_file():
         data = json.loads(p.read_text(encoding="utf-8"))
-        data.pop("recycle_bin_warn_gib", None)  # Configs predating removal can still load.
         unknown = sorted(set(data) - set(DEFAULTS) - {"root", "_comment"})
         if unknown:
             raise ValueError("unknown config key(s) in {}: {}".format(p, ", ".join(unknown)))
@@ -1838,6 +1838,9 @@ def session(cfg, state: Path) -> int:
     except OSError:
         notes.append("disk inventory unavailable")
         r["failed"] += 1
+    bin_note = certainty.recycle_bin_note(cfg)
+    if bin_note:
+        notes.append(bin_note)
     state.parent.mkdir(parents=True, exist_ok=True)
     state.write_bytes(format_note(notes).encode("utf-8"))
     return 1 if r["failed"] else 0
@@ -1968,7 +1971,12 @@ def _main(argv, *, cli=False) -> int:
     cmd = args.pop(0) if args else "report"
     if cli and cmd != "version":
         from modding_harness.housekeep_budget import run
-        return run(cfg["root"], lambda: _run(cmd, args, cfg), busy_code=0 if cmd == "session" else 1)
+        # User ruling 2026-11-29: only the automatic session run, which nobody asked for, runs under the resource caps
+        # (and skips quietly when another worker is active). A command the user runs waits for that worker, then runs
+        # at below-normal priority with no caps.
+        if cmd == "session":
+            return run(cfg["root"], lambda: _run(cmd, args, cfg), busy_code=0)
+        return run(cfg["root"], lambda: _run(cmd, args, cfg), directed=True)
     return _run(cmd, args, cfg)
 
 

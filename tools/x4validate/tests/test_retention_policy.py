@@ -12,7 +12,7 @@ import re
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[3]
-PINNED = "f5e91f483e5ef67d76a3acc9b9b7d0a2a55db2df28168e652d10f06e33729c08"
+PINNED = "11448d39ae4eda39e20852a9af2cee357cd97f1dd18ab8d0c87c8148b3602fdd"
 DOC = REPO / "RETENTION.md"
 
 

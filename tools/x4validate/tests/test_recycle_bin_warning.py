@@ -1,0 +1,136 @@
+"""The session-start Recycle Bin warning: one Windows total, queried at most once a day (user ruling 2026-11-29).
+
+PR #33 removed the warning with the Bin inventory; the user's deletion rule asks for it so the Bin is emptied
+deliberately. Windows computes the total from the Bin's own records (slow with tens of thousands of items), so the
+answer is cached for 24 hours. No test here touches the real Bin: every query is injected.
+"""
+import ast
+import importlib.util
+import json
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+REPO = Path(__file__).resolve().parents[3]
+_spec = importlib.util.spec_from_file_location("housekeep_backups_bin", REPO / "scripts" / "housekeep_backups.py")
+b = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(b)
+
+GIB = 1024 ** 3
+DAY = 24 * 3600
+
+
+def cfg(tmp_path, **extra):
+    return dict(root=str(tmp_path), **extra)
+
+
+class Counting:
+    def __init__(self, result):
+        self.result, self.calls = result, 0
+
+    def __call__(self):
+        self.calls += 1
+        if isinstance(self.result, Exception):
+            raise self.result
+        return self.result
+
+
+def test_recycle_bin_uses_windows_packed_64bit_abi():
+    import ctypes
+
+    class Query:
+        def __call__(self, root, pointer):
+            info = pointer._obj
+            assert root is None
+            expected = 24 if ctypes.sizeof(ctypes.c_void_p) == 8 else 20
+            assert ctypes.sizeof(info) == info.cbSize == expected
+            info.bytes = 12 * GIB
+            info.items = 12345
+            return 0
+    assert b.recycle_bin_usage(shell32=SimpleNamespace(SHQueryRecycleBinW=Query())) == dict(bytes=12 * GIB, items=12345)
+
+
+@pytest.mark.parametrize("width,size,offsets", [(4, 20, (4, 12)), (8, 24, (8, 16))])
+def test_recycle_bin_layout_matches_both_windows_header_branches(width, size, offsets):
+    import ctypes
+    info = b._recycle_bin_info_type(width)
+    assert ctypes.sizeof(info) == size
+    assert (info.bytes.offset, info.items.offset) == offsets
+
+
+def test_a_large_bin_warns_and_a_small_one_does_not(tmp_path):
+    assert "12.0 GiB" in b.recycle_bin_note(cfg(tmp_path), query=Counting(dict(bytes=12 * GIB, items=7)), now=1e9)
+    assert b.recycle_bin_note(cfg(tmp_path / "other"), query=Counting(dict(bytes=GIB, items=7)), now=1e9) == ""
+
+
+def test_zero_disables_the_query(tmp_path):
+    query = Counting(AssertionError("disabled query"))
+    assert b.recycle_bin_note(cfg(tmp_path, recycle_bin_warn_gib=0), query=query, now=1e9) == ""
+    assert query.calls == 0
+
+
+def test_the_bin_is_queried_at_most_once_a_day(tmp_path):
+    query = Counting(dict(bytes=12 * GIB, items=7))
+    first = b.recycle_bin_note(cfg(tmp_path), query=query, now=1e9)
+    again = b.recycle_bin_note(cfg(tmp_path), query=query, now=1e9 + DAY - 1)
+    assert query.calls == 1 and first == again and "12.0 GiB" in again
+
+
+def test_a_day_old_answer_is_queried_again(tmp_path):
+    query = Counting(dict(bytes=12 * GIB, items=7))
+    b.recycle_bin_note(cfg(tmp_path), query=query, now=1e9)
+    query.result = dict(bytes=GIB, items=1)
+    assert b.recycle_bin_note(cfg(tmp_path), query=query, now=1e9 + DAY) == ""
+    assert query.calls == 2
+
+
+def test_a_cache_dated_in_the_future_is_not_trusted(tmp_path):
+    query = Counting(dict(bytes=12 * GIB, items=7))
+    b.recycle_bin_note(cfg(tmp_path), query=query, now=1e9 + DAY)
+    b.recycle_bin_note(cfg(tmp_path), query=query, now=1e9)      # the clock went back a day
+    assert query.calls == 2
+
+
+def test_a_failure_is_reported_and_also_cached_for_a_day(tmp_path):
+    query = Counting(OSError("probe failed"))
+    assert "unavailable: probe failed" in b.recycle_bin_note(cfg(tmp_path), query=query, now=1e9)
+    assert "unavailable: probe failed" in b.recycle_bin_note(cfg(tmp_path), query=query, now=1e9 + 60)
+    assert query.calls == 1
+
+
+def test_an_unavailable_answer_is_never_an_empty_bin(tmp_path):
+    assert b.recycle_bin_note(cfg(tmp_path), query=Counting(None), now=1e9) == ""   # non-Windows: nothing to say
+    cache = tmp_path / ".claude/diag/housekeep/recycle-bin.json"
+    cache.write_text(json.dumps({"checked": 1e9, "usage": {"bytes": 12 * GIB}}), encoding="utf-8")
+    assert "malformed cache" in b.recycle_bin_note(cfg(tmp_path), query=Counting(None), now=1e9 + 1)
+
+
+def test_a_cache_that_cannot_be_written_says_so(tmp_path):
+    (tmp_path / ".claude").write_text("a file where the folder should be", encoding="utf-8")
+    note = b.recycle_bin_note(cfg(tmp_path), query=Counting(dict(bytes=GIB, items=1)), now=1e9)
+    assert "cache not written" in note
+
+
+def test_the_session_job_appends_the_bin_note():
+    tree = ast.parse((REPO / "scripts" / "x4housekeep.py").read_text(encoding="utf-8"))
+    session = next(n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == "session")
+    calls = [n for n in ast.walk(session) if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
+             and n.func.attr == "recycle_bin_note"]
+    assert len(calls) == 1
+
+
+def test_only_the_session_command_runs_under_the_caps():
+    """User ruling 2026-11-29: the caps bound the automatic run only; every other command is directed."""
+    tree = ast.parse((REPO / "scripts" / "x4housekeep.py").read_text(encoding="utf-8"))
+    main = next(n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == "_main")
+    runs = [n for n in ast.walk(main) if isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id == "run"]
+    directed = sorted(any(k.arg == "directed" and isinstance(k.value, ast.Constant) and k.value.value is True
+                          for k in n.keywords) for n in runs)
+    assert directed == [False, True], ast.dump(main)[:400]
+    guard = next(n for n in ast.walk(main) if isinstance(n, ast.If) and isinstance(n.test, ast.Compare)
+                 and isinstance(n.test.left, ast.Name) and n.test.left.id == "cmd"
+                 and any(isinstance(c, ast.Constant) and c.value == "session" for c in n.test.comparators))
+    capped = [n for n in ast.walk(guard) if isinstance(n, ast.Call) and isinstance(n.func, ast.Name)
+              and n.func.id == "run"]
+    assert len(capped) == 1 and not any(k.arg == "directed" for k in capped[0].keywords)

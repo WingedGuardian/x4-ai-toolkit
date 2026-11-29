@@ -71,9 +71,12 @@ again. So:
 1. **Report, plan, apply -- never one step.** The plan records each file's hash; apply re-checks it and refuses
    anything that changed.
 2. **Recycle Bin (or Trash) by default.** Permanent eligibility requires both gates above, except same-run scratch.
-   An item too big for the Bin, a network item without a recycling route, or unknown/disabled Bin capacity stays
-   in place and is reported in-session. Any exact-item permanent-deletion decision belongs to the user; cleanup
-   never silently falls back to it. Recycling frees no disk space until the Bin is deliberately emptied.
+   Each item is recycled on its own and the move is checked. An item the Bin refuses, a network item without a
+   recycling route, a volume or policy that disables recycling, or a move that cannot be confirmed stays in place
+   and is reported in-session. The Bin keeps itself within its size limit by permanently emptying its OLDEST items,
+   so recycling a lot can push earlier items out; how large to let it grow is the user's setting. Any exact-item
+   permanent-deletion decision belongs to the user; cleanup never silently falls back to it. Recycling frees no disk
+   space until the Bin is deliberately emptied.
 3. **Leave active work alone.** Task archival checks whole-task write/read activity, pins, Live state,
    resource-job ownership, ownership receipts and repository/save protections. Recent reads independently veto
    archival. If read recording cannot be proven with same-run owned scratch on the same volume, only an explicitly
@@ -263,14 +266,24 @@ Files use BLAKE2b-128; directory generations use the SHA256 manifest digest retu
 
 ## Resource limits
 
-Housekeep admits one command per toolkit root for foreground and background work. Windows
-enforces a 0.75% machine CPU cap and a 384 MiB committed-memory cap for the process tree.
-The worker runs at background priority and paces its own reads and writes toward 4 MiB/s
-combined and 400 I/O operations/s. Native calls and OS cache activity may burst between
-checkpoints. Linux uses an address-space limit and cooperative CPU and I/O pacing. Other
-POSIX hosts use cooperative CPU and metadata pacing with an address-space limit.
+Housekeep admits one command per toolkit root. The caps below bound only the automatic
+session-start run, which nobody asked for, and that run skips quietly when another worker is
+active. A command you run waits for a background run to finish (up to 2 hours, saying so),
+then runs at below-normal priority with no caps.
+
+For the session-start run, Windows enforces a 10% machine CPU cap and a 384 MiB committed-memory
+cap for the process tree. The worker runs at background priority and paces its own reads and
+writes toward 4 MiB/s combined and 400 I/O operations/s. Native calls and OS cache activity may
+burst between checkpoints. Linux uses an address-space limit and cooperative CPU and I/O pacing.
+Other POSIX hosts use cooperative CPU and metadata pacing with an address-space limit.
+
+The session-start note warns when the Recycle Bin passes `recycle_bin_warn_gib` (default 10 GiB;
+0 disables it), so it gets emptied deliberately. Windows computes that total from the Bin's own
+records, which is slow with many items, so it is queried at most once every 24 hours and the
+answer (or the failure) is kept in `.claude/diag/housekeep/recycle-bin.json`. The size is logical
+contents, not guaranteed reclaimable space. Housekeep never lists or opens the Bin's items.
 
 Windows decides whether to accept each item under its normal Recycle Bin retention policy.
 Housekeep verifies the returned payload and reports refusals individually.
 
-Restore a verified task archive under the same limits with `python scripts/x4housekeep.py restore STUB.md`.
+Restore a verified task archive with `python scripts/x4housekeep.py restore STUB.md`.

@@ -23,7 +23,7 @@ DEFAULTS = dict(enabled=False, destination="", sources=[], min_age_days=30,
                 keep_local=2, review_days=30, review_seconds=15, obsolete={})
 INTERMEDIATES = {'.obj', '.pch', '.ilk', '.iobj', '.ipdb', '.idb', '.tlog', '.pyc'}
 # X4's own save names: the policy's Forever class is "saves and every copy", and a copy is usually not under save/.
-SAVE_NAME = re.compile(r"^(?:save_\d+|quicksave|autosave_\d+)\.xml(?:\.gz)?$")
+SAVE_NAME = re.compile(r"^(?:save_\d+|quicksave|autosave_\d+)\.xml(?:\.gz)?(?:\.[^/]+)?$")  # a .bak/.tmp copy too
 
 
 def _is_save_path(low):
@@ -541,6 +541,91 @@ def restore(receipt, destination):
                 while block := stream.read(1024 * 1024):
                     out.write(block)
     return str(dest)
+
+
+def _recycle_bin_info_type(pointer_bytes):
+    import ctypes
+    if pointer_bytes not in (4, 8):
+        raise ValueError('unsupported Windows pointer width')
+    class Info(ctypes.Structure):
+        _pack_ = 1
+        # shellapi.h packs x86 only. x64 has four padding bytes after DWORD.
+        _fields_ = [('cbSize', ctypes.c_uint32)] + (
+            [('_padding', ctypes.c_uint32)] if pointer_bytes == 8 else []) + [
+            ('bytes', ctypes.c_int64), ('items', ctypes.c_int64)]
+    return Info
+
+
+def recycle_bin_usage(*, shell32=None):
+    """Read-only Windows aggregate; unavailable is never reported as an empty bin.
+
+    SHQUERYRBINFO is 20 bytes on x86, 24 on x64 (shellapi.h's !_WIN64 packing).
+    https://learn.microsoft.com/windows/win32/api/shellapi/nf-shellapi-shqueryrecyclebinw
+    """
+    import ctypes
+    if shell32 is None:
+        if os.name != 'nt':
+            return None
+        shell32 = ctypes.WinDLL('shell32', use_last_error=True)
+    Info = _recycle_bin_info_type(ctypes.sizeof(ctypes.c_void_p))
+    info = Info()
+    info.cbSize = ctypes.sizeof(info)
+    query = shell32.SHQueryRecycleBinW
+    query.argtypes = [ctypes.c_wchar_p, ctypes.POINTER(Info)]
+    query.restype = ctypes.c_int32
+    result = query(None, ctypes.byref(info))
+    if result != 0:
+        raise OSError('SHQueryRecycleBinW failed: HRESULT 0x{:08x}'.format(result & 0xffffffff))
+    if info.bytes < 0 or info.items < 0:
+        raise OSError('Recycle Bin returned invalid size/item count')
+    return dict(bytes=info.bytes, items=info.items)
+
+
+RECYCLE_BIN_CHECK_SECONDS = 24 * 3600
+
+
+def recycle_bin_note(cfg, *, query=None, now=None):
+    """The session-start warning when the Recycle Bin is large (the user's rule: it is emptied deliberately).
+
+    Windows computes the total by reading the Bin's own records, which costs a lot with tens of thousands of items, so
+    the query runs at most once every 24 hours (user ruling 2026-11-29) and its answer, or its failure, is cached in
+    .claude/diag/housekeep/recycle-bin.json. Housekeep never lists or opens the Bin's contents."""
+    threshold = cfg.get('recycle_bin_warn_gib', 10)
+    if not threshold:
+        return ''
+    now = time.time() if now is None else now
+    cache = Path(cfg['root']) / '.claude/diag/housekeep/recycle-bin.json'
+    record = None
+    try:
+        record = json.loads(cache.read_text(encoding='utf-8'))
+        if not (0 <= now - float(record['checked']) < RECYCLE_BIN_CHECK_SECONDS):
+            record = None
+    except (OSError, ValueError, KeyError, TypeError):
+        record = None  # silent-ok: no usable cache means query now
+    if record is None:
+        try:
+            usage = (query or recycle_bin_usage)()
+            record = {'checked': now, 'usage': usage}
+        except (OSError, ValueError, TypeError) as exc:
+            record = {'checked': now, 'error': str(exc)}
+        try:
+            cache.parent.mkdir(parents=True, exist_ok=True)
+            cache.write_bytes(json.dumps(record).encode('utf-8'))
+        except OSError as exc:
+            record['cache_error'] = str(exc)
+    if record.get('cache_error'):
+        return 'Recycle Bin check cache not written ({}); the Bin is queried every sweep until it is'.format(
+            record['cache_error'])
+    if record.get('error'):
+        return 'Recycle Bin usage unavailable: ' + record['error']
+    usage = record.get('usage')
+    try:
+        if usage is not None and usage['bytes'] >= threshold * 1024**3:
+            return 'Recycle Bin is {:.1f} GiB logical ({} items); review and empty deliberately'.format(
+                usage['bytes'] / 1024**3, usage['items'])
+    except (KeyError, TypeError) as exc:
+        return 'Recycle Bin usage unavailable: malformed cache ({})'.format(exc)
+    return ''
 
 
 def periodic_note(cfg):
