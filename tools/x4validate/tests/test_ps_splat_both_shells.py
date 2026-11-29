@@ -77,7 +77,10 @@ OTHER = "C:" + chr(92) + "g" + chr(92) + "other"
     "$p=@{Path='" + OTHER + "'}; $p['Path']='" + FILE + "'; Remove-Item @p",
     "$p=@{Path='" + OTHER + "'}; $p.Add('LiteralPath','" + FILE + "'); $p.Remove('Path'); Remove-Item @p",
     "$p=@{Path='" + OTHER + "'}; $p+=@{LiteralPath='" + FILE + "'}; Remove-Item @p",
-    "$t='C:" + chr(92) + "x" + chr(92) + "sav'; $t+='e'; Remove-Item $t -Recurse",
+    "$p=@{Path='" + OTHER + "'}; $q=$p; $q.Path='" + FILE + "'; Remove-Item @p",            # an alias of the table
+    "$p=@{Path='" + OTHER + "'}; $q=$p; [void]$q.Add('LiteralPath','" + FILE + "'); Remove-Item @p",
+    "$script:p=@{Path='" + OTHER + "'}; $script:p.Path='" + FILE + "'; Remove-Item @p",     # a scope prefix
+    "$p=@{Path='" + OTHER + "'}; Set-Variable p @{Path='" + FILE + "'}; Remove-Item @p",
     # the producer and hashtable-value pieces, which no test pinned
     "$p=@{Path='" + FILE + "'}; (Get-Item @p).Delete()",
     "$p=@{Path='" + SAVE + "'}; foreach ($f in Get-ChildItem @p) { $f.Delete() }",
@@ -96,32 +99,36 @@ REF = "C:" + chr(92) + "x" + chr(92) + "reference" + chr(92) + "libraries" + chr
 
 
 @pytest.mark.parametrize("command", [
-    # round 2 B2: a write target that is a CHANGED variable (was judged like an undefined name: allowed)
     "$t='" + REF + "'; $t+=''; Copy-Item 'C:" + chr(92) + "tmp" + chr(92) + "a' $t",
     "$t='" + REF + "'; $t+=''; Set-Content $t 'x'",
-    "$t='" + REF + "'; $t+=''; Add-Content -Path $t -Value 'x'",
-    "$t='" + REF + "'; $t+=''; Out-File -FilePath $t",
     "$t='" + REF + "'; $t+=''; 'x' > $t",
-    "$t='" + REF + "'; $t+=''; Move-Item 'C:" + chr(92) + "tmp" + chr(92) + "a' -Destination $t",
-    # round 2 N1: shapes the mutation pass did not see
-    "$p=@{Path='" + OTHER + "'}; $q=$p; $q.Path='" + FILE + "'; Remove-Item @p",
-    "$script:p=@{Path='" + OTHER + "'}; $script:p.Path='" + FILE + "'; Remove-Item @p",
-    "$t='" + OTHER + "'; $script:t='" + FILE + "'; Remove-Item $t",
-    "$t='" + OTHER + "'; Set-Variable t '" + FILE + "'; Remove-Item $t",
-    "$t='" + OTHER + "'; New-Variable -Name t -Value '" + FILE + "' -Force; Remove-Item $t",
-    "[string]$t='" + OTHER + "'; [string]$t='" + FILE + "'; Remove-Item $t",
-    "$t, $u = '" + FILE + "', 'x'; Remove-Item $t",
-    "$t='" + OTHER + "'; Get-Item '" + FILE + "' -OutVariable t; Remove-Item $t",
-    "$t='" + OTHER + "'; $t+='x'; $t | Remove-Item",          # a pipeline item: only Resolve-Target sees it
+    "$t='" + REF + "'; $t+=''; cmd /c del $t",
+    "$t='" + OTHER + "'; $script:t='" + REF + "'; Remove-Item $t",       # scope prefixes are one variable: the union
 ])
-def test_a_changed_or_aliased_variable_is_never_a_stale_known_target(translate, command):
-    """Unknown (the guard asks), or the real target in the DESTRUCTIVE line itself: a variable assigned twice lists the
-    UNION of its values, so the stale one may appear beside the real one, never instead of it. Only the write lines
-    count, since a `Set-Variable t '<save>'` line names the save without deleting it."""
+def test_a_plain_variable_reads_as_it_did_before_issue_35(translate, command):
+    """Round 3: changed-variable tracking applies to SPLAT TABLES only. A plain variable keeps its pre-#35 reading, so a
+    path the guard protected before is still named (making it opaque turned `cmd /c del $t` from deny into allow).
+    Stale plain-variable readings are a pre-existing gap tracked separately, not part of this fix."""
     sh, unknown = translate(command)
-    writes = [ln for ln in sh.splitlines() if ln.startswith(("rm ", "mv ", "cp ", ": >")) or " > " in ln]
-    real = any(FILE in ln or REF in ln for ln in writes)
-    assert unknown or real, (sh, unknown)
+    assert REF in sh, (sh, unknown)
+
+
+@pytest.mark.parametrize("command", [
+    "$out=''; foreach ($i in 1..3) { $out+=\"$i\" }; Out-File -FilePath 'C:" + chr(92) + "tmp" + chr(92) + "log.txt' -InputObject $out",
+    "$msg='a'; $msg+='b'; Add-Content 'C:" + chr(92) + "tmp" + chr(92) + "log.txt' $msg",
+    "$sb=New-Object System.Text.StringBuilder; [void]$sb.AppendLine('x'); Set-Content 'C:" + chr(92) + "tmp" + chr(92) + "o.txt' $sb.ToString()",
+])
+def test_an_ordinary_accumulating_script_does_not_newly_ask(translate, command):
+    """Round 3 measured 8 of 17 everyday shapes asking on every run under the plain-variable tracking; none may."""
+    sh, unknown = translate(command)
+    assert unknown == [], (sh, unknown)
+
+
+def test_a_drive_relative_executable_is_still_recognised(translate):
+    """LeafName splits on ':' like GetFileName: `C:rm.exe` is rm, so it is judged (named target or unknown: the guard
+    asks, as before #35), never an unrecognised command (round 3: it read as `C:rm.exe` and was allowed)."""
+    sh, unknown = translate("C:rm.exe -f '" + REF + "'")
+    assert REF in sh or any(u.startswith("C:rm.exe") for u in unknown), (sh, unknown)
 
 
 @pytest.mark.parametrize("cmdlet,want", [

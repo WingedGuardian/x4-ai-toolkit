@@ -220,8 +220,6 @@ function VarValue([VariableExpressionAst]$v) {
     # `@p` is a parameter set, never a value: opaque, so the guard asks. Defence in depth: the review measured no case
     # that reaches it once Bind-Static strips splat bindings (66 cases, both PowerShell versions).
     if ($v.Splatted) { return @(UVar $name) }
-    # Changed after its assignment (+=, a member or index write, Add/Remove): no static value is the current one.
-    if ($null -ne $script:Mutated -and $script:Mutated.ContainsKey((VarKey $name))) { return @(UVar $name) }
     $key = VarKey $name
     if ($key -eq 'home') { return @(UVar 'HOME' $false) }
     if ($key -like 'env:*') { return @(UVar $name $false) }
@@ -297,7 +295,7 @@ $ALIASES = @{
 # asked, where pwsh 7 (.NET Core) accepts them (MEASURED 2026-11-29: 13 hook tests failed under 5.1 on 4.3.0's code).
 function LeafName([string]$s) {
     if (-not $s) { return '' }
-    $t = $s.Replace([string][char]92, '/')
+    $t = $s.Replace([string][char]92, '/').Replace(':', '/')
     $i = $t.LastIndexOf('/')
     if ($i -ge 0) { return $t.Substring($i + 1) }
     return $t
@@ -418,12 +416,6 @@ function Resolve-Target1($e) {
             $up = ItemSource $e
             if ($null -ne $up -and $up.known) { return $up }
             return (RT $false @(UVar 'PS_PIPELINE_ITEM'))
-        }
-        # Changed after its assignment (+=, a member or index write, Add/Remove): neither its first value nor its
-        # assignments' union is the current one (issue #35 review: `$t='..sav'; $t+='e'` read as '..sav').
-        if ($null -ne $script:Mutated -and $script:Mutated.ContainsKey($k)) {
-            Unknown "`$${name}: changed after its assignment, so its current value is unknown"
-            return (RT $false @(UVar $name))
         }
         if ($script:Assign.ContainsKey($k) -and $null -ne $script:Assign[$k]) {
             $v = @($script:Assign[$k]); return (RT (-not (AnyOpaque $v)) $v)
@@ -740,16 +732,6 @@ function Redirs([CommandBaseAst]$c) {
         if ($x -isnot [FileRedirectionAst]) { continue }
         $loc = $x.Location
         if ($loc -is [VariableExpressionAst] -and $loc.VariablePath.UserPath -eq 'null') { continue }
-        # A redirection to a variable changed after its assignment (`$t += ''; 'x' > $t`): its target is unknown, for
-        # an expression statement as much as for a command (issue #35 round 2).
-        if ($null -ne $script:Mutated -and $script:Mutated.Count) {
-            foreach ($rv in $loc.FindAll({ param($v) $v -is [VariableExpressionAst] }, $true)) {
-                if ($script:Mutated.ContainsKey((VarKey $rv.VariablePath.UserPath))) {
-                    Unknown "a redirection to `$$($rv.VariablePath.UserPath), changed after its assignment: the target is unknown"
-                    break
-                }
-            }
-        }
         $t = @(Vals $loc) | Select-Object -First 1
         $op = if ($x.Append) { '>>' } else { '>' }
         $r += " $op " + (Q $t)
@@ -832,14 +814,6 @@ function Translate-Command([CommandAst]$c) {
     if ($WRITERS -contains $name) {
         if ($splatUnknown) { Unknown "$raw @${splatUnknown}: splatted parameters that cannot be resolved" }
         if ($splatPositional) { Unknown "${raw}: a splat with a positional argument, whose parameter depends on the splat" }
-    }
-    if (($WRITERS -contains $name -or @($c.Redirections).Count -gt 0) -and $null -ne $script:Mutated -and $script:Mutated.Count) {
-        foreach ($rv in $c.FindAll({ param($x) $x -is [VariableExpressionAst] }, $true)) {
-            if ($script:Mutated.ContainsKey((VarKey $rv.VariablePath.UserPath))) {
-                Unknown "${raw}: `$$($rv.VariablePath.UserPath) was changed after its assignment, so the target is unknown"
-                break
-            }
-        }
     }
     switch ($name) {
         'remove-item' {
@@ -1583,6 +1557,13 @@ function Collect-Assignments($ast) {
             if ($arg -is [StringConstantExpressionAst]) { $script:Mutated[(VarKey ($arg.Value.TrimStart('+')))] = $true }
         }
     }
+    foreach ($im in $ast.FindAll({ param($x) $x -is [InvokeMemberExpressionAst] }, $true)) {
+        $mn = if ($im.Member -is [StringConstantExpressionAst]) { $im.Member.Value.ToLowerInvariant() } else { '' }
+        if ($im.Expression -is [VariableExpressionAst] -and
+            @('add', 'remove', 'clear', 'set_item', 'insert', 'append', 'appendline') -contains $mn) {
+            $script:Mutated[(VarKey $im.Expression.VariablePath.UserPath)] = $true
+        }
+    }
     # An alias shares the object: `$q = $p; $q.Path = ...` changes $p too. Spread marks both ways to a fixed point.
     $links = New-Object Collections.ArrayList
     foreach ($as in $ast.FindAll({ param($x) $x -is [AssignmentStatementAst] }, $true)) {
@@ -1599,13 +1580,6 @@ function Collect-Assignments($ast) {
             }
         }
     } while ($grew)
-    foreach ($im in $ast.FindAll({ param($x) $x -is [InvokeMemberExpressionAst] }, $true)) {
-        $mn = if ($im.Member -is [StringConstantExpressionAst]) { $im.Member.Value.ToLowerInvariant() } else { '' }
-        if ($im.Expression -is [VariableExpressionAst] -and
-            @('add', 'remove', 'clear', 'set_item', 'insert', 'append', 'appendline') -contains $mn) {
-            $script:Mutated[(VarKey $im.Expression.VariablePath.UserPath)] = $true
-        }
-    }
     foreach ($as in $ast.FindAll({ param($x) $x -is [AssignmentStatementAst] }, $true)) {
         if ($as.Left -isnot [VariableExpressionAst] -or $as.Operator -ne [TokenKind]::Equals) { continue }
         $key = (VarKey $as.Left.VariablePath.UserPath)
@@ -1639,7 +1613,10 @@ function Collect-Assignments($ast) {
             if ($null -eq $old -or $null -eq $val -or (($old -join "`n") -ne ($val -join "`n"))) { $script:Assign[$key] = $null }
         } else { $script:Assign[$key] = $val }
     }
-    foreach ($key in $script:Mutated.Keys) { $script:Assign[$key] = $null; $script:Tables[$key] = $null; $script:AssignAst[$key] = $null }
+    # Round 3: only a SPLAT TABLE becomes ambiguous (a splat of it is then unresolved, and the guard asks). A plain
+    # variable keeps the reading it had before issue #35: marking it opaque turned some stale-but-protected
+    # readings from deny into allow (`$t+=''; cmd /c del $t`) and made ordinary `+=` scripts ask on every run.
+    foreach ($key in $script:Mutated.Keys) { $script:Tables[$key] = $null }
 }
 
 function Translate-Text([string]$src) {
