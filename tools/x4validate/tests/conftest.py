@@ -58,6 +58,7 @@ import x4pytest
 @pytest.hookimpl(tryfirst=True)
 def pytest_configure(config):
     x4pytest.configure(config, _TOOLKIT)
+    config.addinivalue_line("markers", "real_reads_probe: run the cold-backup read probe for real (no stub)")
 
 
 def pytest_sessionstart(session):
@@ -555,3 +556,30 @@ def _fresh_effective_index():
     _merge.EffectiveIndex.clear()
     yield
     _merge.EffectiveIndex.clear()
+
+
+# ---------------------------------------------------------------- the cold backup vault's read probe (4.3.1)
+@pytest.fixture(autouse=True)
+def _backup_sources_record_reads(request, monkeypatch):
+    """The cold-backup planner keeps every source on a drive that records no reads (shared housekeep_backups.py,
+    4.3.1). A CI runner may have last-access updates off, which would keep every fixture backup and test nothing; a
+    test that checks the probe itself or the refusal is marked `real_reads_probe`. '' = reads are recorded."""
+    if request.node.get_closest_marker("real_reads_probe"):
+        return
+    import types
+
+    def planner(value):
+        return isinstance(value, types.ModuleType) and hasattr(value, "source_reads_recorded") \
+            and hasattr(value, "inventory")
+    seen = set()
+    for name, module in list(sys.modules.items()):
+        leaf = name.rsplit(".", 1)[-1]
+        if not (leaf.startswith("test_") or "housekeep" in leaf):
+            continue
+        for value in [module, *vars(module).values()]:
+            if not isinstance(value, types.ModuleType):
+                continue
+            for candidate in [value, *vars(value).values()]:
+                if planner(candidate) and id(candidate) not in seen:
+                    seen.add(id(candidate))
+                    monkeypatch.setattr(candidate, "source_reads_recorded", lambda folder: "")
