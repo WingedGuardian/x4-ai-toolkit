@@ -27,8 +27,10 @@ SAVE_NAME = re.compile(r"^(?:save_\d+|quicksave|autosave_\d+)\.xml(?:\.gz)?(?:\.
 
 
 def _is_save_path(low):
-    return (low.endswith(('.ess', '.skse')) or '/egosoft/x4/' in low or ('/save/' in low and low.endswith(('.xml', '.xml.gz')))
-            or bool(SAVE_NAME.match(low.rsplit('/', 1)[-1])))
+    """A save, or a copy of one with a further suffix (Save3.ess.bak, failed-checkpoint.ess.tmp): as the archive helper."""
+    name = low.rsplit('/', 1)[-1]
+    return (low.endswith(('.ess', '.skse')) or '.ess.' in name or '.skse.' in name or '/egosoft/x4/' in low
+            or ('/save/' in low and low.endswith(('.xml', '.xml.gz'))) or bool(SAVE_NAME.match(name)))
 
 
 class Refused(ValueError):
@@ -364,7 +366,12 @@ def apply(doc, cfg, recycler, approved_sha256, protect=lambda p: '', result=None
         if not target.exists():
             partial = target.with_suffix('.partial')
             # Exclusive creation refuses an interrupted/competing writer.
-            with partial.open('xb') as stream:
+            try:
+                stream = partial.open('xb')
+            except FileExistsError:
+                raise Refused('{} is left from an earlier archive run, or another run is writing it; once none is, '
+                              'recycle it and run this again (the original backup was not touched)'.format(partial))
+            with stream:
                 with zipfile.ZipFile(stream, 'w', zipfile.ZIP_DEFLATED, compresslevel=6, allowZip64=True) as z:
                     for row in a['files']:
                         z.write(p / row['path'], row['path'])
@@ -494,8 +501,12 @@ def prune(doc, cfg, approved_sha256, recycler=None):
     # as a failed checksum for ever, and its "vault verification incomplete" then blocks every later prune plan.
     # Never invalidate restore receipts for an archive the recycler refused.
     # What the recycler reported but is really gone (its call failed after the move) counts as gone: only bytes still on
-    # disk may hold a tombstone back.
-    refused = {Path(p).stem for p in failures if os.path.lexists(p)}
+    # disk may hold a tombstone back. A path that cannot be checked (a share that dropped) counts as still there, and so
+    # does one the recycler called recycled that is still on disk.
+    for p in removed:
+        if p not in failures and _present(p):
+            failures[p] = 'reported recycled but still present'
+    refused = {Path(p).stem for p in failures if _present(p)}
     for row in doc['records']:
         if row['archive_stem'] in refused:
             continue
@@ -506,6 +517,17 @@ def prune(doc, cfg, approved_sha256, recycler=None):
         raise Refused('backup recycling incomplete: {} recycled, {} failed/left in place: {}'.format(
             len(removed)-len(failures), len(failures), failures))
     return removed
+
+
+def _present(path):
+    """Still on disk, or impossible to tell. Only "not found" is gone: os.path.lexists is False on any error."""
+    try:
+        os.lstat(path)
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return True
+    return True
 
 
 def restore(receipt, destination):
@@ -566,6 +588,10 @@ def recycle_bin_usage(*, shell32=None):
     if shell32 is None:
         if os.name != 'nt':
             return None
+        if (os.environ.get('PYTEST_CURRENT_TEST') or os.environ.get('HARNESS_FIXTURE_ROOT'))                 and not os.environ.get('HOUSEKEEP_REAL_BIN_IN_TESTS'):
+            # No test reaches the real Bin (Windows' total reads every Bin record: minutes with a large Bin). Said, not
+            # silent: the note reports it, so a real run that inherited a test marker shows why it has no answer.
+            raise OSError('Recycle Bin not queried: test environment (PYTEST_CURRENT_TEST/HARNESS_FIXTURE_ROOT set)')
         shell32 = ctypes.WinDLL('shell32', use_last_error=True)
     Info = _recycle_bin_info_type(ctypes.sizeof(ctypes.c_void_p))
     info = Info()
@@ -611,11 +637,12 @@ def recycle_bin_note(cfg, *, query=None, now=None):
             record = {'checked': now, 'usage': usage}
         except (OSError, ValueError, TypeError) as exc:
             record = {'checked': now, 'error': str(exc)}
-        try:
-            cache.parent.mkdir(parents=True, exist_ok=True)
-            cache.write_bytes(json.dumps(record).encode('utf-8'))
-        except OSError as exc:
-            record['cache_error'] = str(exc)
+        if record.get('usage', 0) is not None or 'error' in record:   # no Bin here (None) is not an answer to keep
+            try:
+                cache.parent.mkdir(parents=True, exist_ok=True)
+                cache.write_bytes(json.dumps(record).encode('utf-8'))
+            except OSError as exc:
+                record['cache_error'] = str(exc)
     notes = []
     try:
         when = time.strftime('%Y-%m-%d %H:%M', time.localtime(float(record['checked'])))

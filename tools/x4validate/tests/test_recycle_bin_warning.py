@@ -8,6 +8,7 @@ test_x4housekeep.py stubs the note for its in-process session runs).
 import ast
 import importlib.util
 import json
+import os
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -103,6 +104,8 @@ def test_a_failure_is_reported_and_also_cached_for_a_day(tmp_path):
 def test_an_unavailable_answer_is_never_an_empty_bin(tmp_path):
     assert b.recycle_bin_note(cfg(tmp_path), query=Counting(None), now=1e9) == ""   # non-Windows: nothing to say
     cache = tmp_path / ".claude/diag/housekeep/recycle-bin.json"
+    assert not cache.exists()                                   # no Bin here (None) is not an answer to keep
+    cache.parent.mkdir(parents=True)
     cache.write_text(json.dumps({"checked": 1e9, "usage": {"bytes": 12 * GIB}}), encoding="utf-8")
     assert "malformed cache" in b.recycle_bin_note(cfg(tmp_path), query=Counting(None), now=1e9 + 1)
 
@@ -134,12 +137,54 @@ def test_an_invalid_threshold_is_reported_and_never_queries(tmp_path, bad):
     assert "must be a number" in note and query.calls == 0
 
 
-def test_the_session_job_appends_the_bin_note():
+def _hk():
+    spec = importlib.util.spec_from_file_location("x4housekeep_bin", REPO / "scripts" / "x4housekeep.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def test_the_bin_note_is_added_after_the_capped_run_releases_the_lock():
+    """Review 2026-11-29: the query can take minutes, and a user command waits on the worker lock, so the note is added
+    in _main after run() returns, never inside session() (which runs holding the lock)."""
     tree = ast.parse((REPO / "scripts" / "x4housekeep.py").read_text(encoding="utf-8"))
-    session = next(n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == "session")
-    calls = [n for n in ast.walk(session) if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
-             and n.func.attr == "recycle_bin_note"]
-    assert len(calls) == 1
+    funcs = {n.name: n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef)}
+
+    def calls(node, name):
+        return [n for n in ast.walk(node) if isinstance(n, ast.Call) and getattr(n.func, "attr", getattr(n.func, "id", None)) == name]
+    assert not calls(funcs["session"], "recycle_bin_note") and not calls(funcs["session"], "add_bin_note")
+    assert len(calls(funcs["add_bin_note"], "recycle_bin_note")) == 1
+    adds = calls(funcs["_main"], "add_bin_note")
+    assert len(adds) == 1
+    for run in calls(funcs["_main"], "run"):               # never inside the lambda handed to the locked run()
+        assert not any(n is adds[0] for n in ast.walk(run))
+
+
+def test_add_bin_note_keeps_the_sweep_note_and_never_raises(tmp_path, monkeypatch):
+    hk = _hk()
+    state = tmp_path / "note.txt"
+    state.write_bytes(hk.format_note(["3 git worktrees (git worktree list)"]).encode("utf-8"))
+    monkeypatch.setattr(hk.certainty, "recycle_bin_note", lambda cfg: "Recycle Bin is 50.0 GiB logical")
+    hk.add_bin_note({"root": str(tmp_path)}, state)
+    text = state.read_text(encoding="utf-8")
+    assert text.startswith("[x4 disk] run") and text.count("[x4 disk]") == 1
+    assert "3 git worktrees" in text and "Recycle Bin is 50.0 GiB" in text
+
+    def boom(cfg):
+        raise RuntimeError("bad")
+    monkeypatch.setattr(hk.certainty, "recycle_bin_note", boom)
+    empty = tmp_path / "empty.txt"
+    empty.write_bytes(b"")
+    hk.add_bin_note({"root": str(tmp_path)}, empty)
+    assert "Recycle Bin check failed (RuntimeError: bad)" in empty.read_text(encoding="utf-8")
+
+
+def test_the_real_query_announces_it_is_skipped_under_tests(monkeypatch):
+    if os.name != "nt":
+        pytest.skip("the real query is Windows-only")
+    monkeypatch.delenv("HOUSEKEEP_REAL_BIN_IN_TESTS", raising=False)
+    with pytest.raises(OSError, match="not queried: test environment"):
+        b.recycle_bin_usage()
 
 
 def test_only_the_session_command_runs_under_the_caps():

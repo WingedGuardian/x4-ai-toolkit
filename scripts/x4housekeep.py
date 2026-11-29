@@ -1838,12 +1838,40 @@ def session(cfg, state: Path) -> int:
     except OSError:
         notes.append("disk inventory unavailable")
         r["failed"] += 1
-    bin_note = certainty.recycle_bin_note(cfg)
-    if bin_note:
-        notes.append(bin_note)
     state.parent.mkdir(parents=True, exist_ok=True)
     state.write_bytes(format_note(notes).encode("utf-8"))
     return 1 if r["failed"] else 0
+
+
+def _stamp(path):
+    try:
+        st = os.stat(path)
+        return st.st_mtime_ns, st.st_size
+    except OSError:
+        return None
+
+
+def add_bin_note(cfg, state: Path) -> None:
+    """The Recycle Bin warning, added to the note `session` just wrote, AFTER the worker lock is released: Windows'
+    total can take minutes with a large Bin (queried once a day, cached; user ruling 2026-11-29) and a command the user
+    runs waits on that lock. The process is still in the capped Windows Job, so the query stays capped. Never raises:
+    a failure is itself the note."""
+    try:
+        note = certainty.recycle_bin_note(cfg)
+    except Exception as exc:                          # the note says it; session start must still get its line
+        note = "Recycle Bin check failed ({}: {})".format(type(exc).__name__, str(exc)[:200])
+    if not note:
+        return
+    head = "[x4 disk] run `python scripts/x4housekeep.py report` -- "
+    try:
+        text = state.read_text(encoding="utf-8").rstrip("\n")
+    except OSError:
+        text = ""
+    body = text[len(head):] if text.startswith(head) else ""
+    try:
+        state.write_bytes(format_note([n for n in (body, note) if n]).encode("utf-8"))
+    except OSError:
+        pass  # silent-ok: the note is a convenience; the cached answer reaches the next session that can write it
 
 
 # --------------------------------------------------------------------------- report
@@ -1975,7 +2003,12 @@ def _main(argv, *, cli=False) -> int:
         # (and skips quietly when another worker is active). A command the user runs waits for that worker, then runs
         # at below-normal priority with no caps.
         if cmd == "session":
-            return run(cfg["root"], lambda: _run(cmd, args, cfg), busy_code=0)
+            state = Path(args[0]) if len(args) == 1 else None
+            before = _stamp(state) if state else None
+            rc = run(cfg["root"], lambda: _run(cmd, args, cfg), busy_code=0)
+            if state is not None and _stamp(state) not in (None, before):   # this run swept and wrote a fresh note
+                add_bin_note(cfg, state)
+            return rc
         return run(cfg["root"], lambda: _run(cmd, args, cfg), directed=True)
     return _run(cmd, args, cfg)
 
