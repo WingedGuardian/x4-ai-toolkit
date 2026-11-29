@@ -435,6 +435,8 @@ def test_the_configured_shell_is_PER_INSTANCE(oc):
     assert [s["message"] for s in out["steps"][2:]] == ["SHELL=powershell", "SHELL=bash"], out
 
 
+@pytest.mark.skipif(not shutil.which("pwsh"), reason="needs PowerShell 7: without pwsh the guard refuses the call as "
+                    "INERT (fail-closed, correct) instead of judging it (issue #35)")
 def test_a_POWERSHELL_delete_under_a_pwsh_config_THROWS_through_the_real_guards(oc):
     """The consequence, end to end. MEASURED with x4guard check: `Remove-Item -Recurse -Force
     <reference>/libraries` is allow under --shell bash and deny under --shell powershell -- so a

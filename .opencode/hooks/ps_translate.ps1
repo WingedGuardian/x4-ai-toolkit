@@ -211,6 +211,11 @@ function Flatten($ast) {
 
 function VarValue([VariableExpressionAst]$v) {
     $name = $v.VariablePath.UserPath
+    # `@p` is a parameter set, never a value: opaque, so the guard asks. Defence in depth: the review measured no case
+    # that reaches it once Bind-Static strips splat bindings (66 cases, both PowerShell versions).
+    if ($v.Splatted) { return @(UVar $name) }
+    # Changed after its assignment (+=, a member or index write, Add/Remove): no static value is the current one.
+    if ($null -ne $script:Mutated -and $script:Mutated.ContainsKey($name.ToLowerInvariant())) { return @(UVar $name) }
     $key = $name.ToLowerInvariant()
     if ($key -eq 'home') { return @(UVar 'HOME' $false) }
     if ($key -like 'env:*') { return @(UVar $name $false) }
@@ -281,9 +286,19 @@ $ALIASES = @{
     'foreach' = 'foreach-object'; 'select' = 'select-object'; 'sort' = 'sort-object'
 }
 
+# The last path component, as text. Never [IO.Path]::GetFileName: on Windows PowerShell 5.1 (.NET Framework) it
+# THROWS on characters like a double quote or `<` (a quoted `& "$exe"`), so every such command failed translation and
+# asked, where pwsh 7 (.NET Core) accepts them (MEASURED 2026-11-29: 13 hook tests failed under 5.1 on 4.3.0's code).
+function LeafName([string]$s) {
+    if (-not $s) { return '' }
+    $t = $s -replace '[\/]', '/'
+    $i = $t.LastIndexOf('/')
+    if ($i -ge 0) { return $t.Substring($i + 1) }
+    return $t
+}
 function Canon([string]$name) {
     if (-not $name) { return '' }
-    $n = [IO.Path]::GetFileName($name.Replace('\', '/')).ToLowerInvariant()
+    $n = (LeafName $name).ToLowerInvariant()
     if ($n -like '*.exe') { $n = $n.Substring(0, $n.Length - 4) }
     if ($ALIASES.ContainsKey($n)) { return $ALIASES[$n] }
     return $n
@@ -398,6 +413,9 @@ function Resolve-Target1($e) {
             if ($null -ne $up -and $up.known) { return $up }
             return (RT $false @(UVar 'PS_PIPELINE_ITEM'))
         }
+        # Changed after its assignment (+=, a member or index write, Add/Remove): neither its first value nor its
+        # assignments' union is the current one (issue #35 review: `$t='..sav'; $t+='e'` read as '..sav').
+        if ($null -ne $script:Mutated -and $script:Mutated.ContainsKey($k)) { return (RT $false @(UVar $name)) }
         if ($script:Assign.ContainsKey($k) -and $null -ne $script:Assign[$k]) {
             $v = @($script:Assign[$k]); return (RT (-not (AnyOpaque $v)) $v)
         }
@@ -506,10 +524,30 @@ function ParentOf([string]$p) {
     return '.'
 }
 # What ONE command at the end of a pipeline outputs, as paths.
+function Bind-Static([CommandAst]$cmd) {
+    # Windows PowerShell 5.1's StaticParameterBinder binds a splatted `@p` POSITIONALLY (as -Path), where
+    # PowerShell 7 binds nothing (issue #35, MEASURED 2026-11-29): the hashtable variable then read as a path, so on
+    # a PC without pwsh every splatted delete or move missed its real target. A splat is never a parameter VALUE:
+    # strip it here, and let the caller read the splat table or treat the command as unresolved.
+    $b = $null
+    try { $b = [StaticParameterBinder]::BindCommand($cmd, $true) } catch { return $null }
+    if ($null -ne $b) {
+        foreach ($k in @($b.BoundParameters.Keys)) {
+            $v = $b.BoundParameters[$k].Value
+            if ($v -is [VariableExpressionAst] -and $v.Splatted) { [void]$b.BoundParameters.Remove($k) }
+        }
+    }
+    return $b
+}
+function HasSplat([CommandAst]$cmd) {
+    return (@($cmd.CommandElements | Where-Object { $_ -is [VariableExpressionAst] -and $_.Splatted }).Count -gt 0)
+}
 function Resolve-Produced([CommandAst]$cmd, $pipe) {
     $cn = Canon $cmd.GetCommandName()
-    $b = $null
-    try { $b = [StaticParameterBinder]::BindCommand($cmd, $true) } catch { $b = $null }
+    $b = Bind-Static $cmd
+    # A splat on a PRODUCER is not read (its table is pinned to the consuming command): its output is unknown, never
+    # the current directory its unbound -Path would default to (issue #35 follow-up, both PowerShell versions).
+    if (HasSplat $cmd) { return (Unres $cmd) }
     $idx = if ($pipe -is [PipelineAst]) { [array]::IndexOf(@($pipe.PipelineElements), $cmd) } else { -1 }
     $fed = { if ($idx -gt 0) { Scan-Upstream $pipe $idx } else { $null } }
     if ($cn -eq 'join-path') {
@@ -735,7 +773,7 @@ function Translate-Command([CommandAst]$c) {
     }
     $name = Canon $raw
     $binding = $null
-    try { $binding = [StaticParameterBinder]::BindCommand($c, $true) } catch { $binding = $null }
+    $binding = Bind-Static $c
     if ($null -eq $binding) { $binding = [pscustomobject]@{ BoundParameters = @{} } }
     $red = Redirs $c
     # Splats on this command: a literal hashtable is resolved; anything else leaves the
@@ -750,8 +788,31 @@ function Translate-Command([CommandAst]$c) {
             } else { $splatUnknown = $e.VariablePath.UserPath }
         }
     }
+    # A splat plus a POSITIONAL argument: which parameter the positional binds depends on the splat's keys at run
+    # time (pwsh 7's static binder ignores the splat and puts it on -Path; 5.1 shifts it a slot). MEASURED in the
+    # issue #35 review: `Move-Item @p 'C:/x'` read as `mv 'C:/x' .`, the save never named. Such a target is UNKNOWN.
+    # A value counts as named only when the binder bound it to the parameter named right before it.
+    $splatPositional = $false
+    if (HasSplat $c) {
+        $boundBy = @{}
+        foreach ($k in $binding.BoundParameters.Keys) {
+            $bv = $binding.BoundParameters[$k].Value
+            if ($null -ne $bv) { $boundBy[$bv] = $k }
+        }
+        for ($i = 1; $i -lt $c.CommandElements.Count; $i++) {
+            $e = $c.CommandElements[$i]
+            if ($e -is [CommandParameterAst]) { continue }
+            if ($e -is [VariableExpressionAst] -and $e.Splatted) { continue }
+            $prev = $c.CommandElements[$i - 1]
+            $k = $boundBy[$e]
+            $named = ($null -ne $k -and $prev -is [CommandParameterAst] -and $null -eq $prev.Argument -and
+                      $k.ToLowerInvariant().StartsWith($prev.ParameterName.ToLowerInvariant()))
+            if (-not $named) { $splatPositional = $true }
+        }
+    }
     if ($WRITERS -contains $name) {
         if ($splatUnknown) { Unknown "$raw @${splatUnknown}: splatted parameters that cannot be resolved" }
+        if ($splatPositional) { Unknown "${raw}: a splat with a positional argument, whose parameter depends on the splat" }
     }
     switch ($name) {
         'remove-item' {
@@ -859,7 +920,7 @@ function Translate-Command([CommandAst]$c) {
             if ($paths.Count -eq 0) { $paths = @('.') }
             $nm = @(BVals $binding @('Name')) | Select-Object -First 1
             $type = (@(BVals $binding @('ItemType')) | Select-Object -First 1)
-            $isDir = ([IO.Path]::GetFileName($raw.Replace('\', '/')).ToLowerInvariant() -in 'md', 'mkdir') -or ($type -and $type.ToLowerInvariant() -eq 'directory')
+            $isDir = ((LeafName $raw).ToLowerInvariant() -in 'md', 'mkdir') -or ($type -and $type.ToLowerInvariant() -eq 'directory')
             # F331 follow-up: a LINK item carries a TARGET (-Value, alias -Target), and every later
             # write through the link lands there. It was emitted as an append to the link path
             # alone, so no rule saw the target: it now travels as `ln`, which the Bash half judges
@@ -980,7 +1041,7 @@ function Translate-Command([CommandAst]$c) {
     # An UNKNOWN cmdlet with a verb that may write: every argument goes to the hook under
     # a marker verb, and the hook -- which holds the roots -- asks if one names a
     # protected tree (see $SAFE_VERBS).
-    $vn = [IO.Path]::GetFileName($raw.Replace('\', '/'))
+    $vn = LeafName $raw
     if ($vn -match '^([A-Za-z]+)-[A-Za-z]' -and $vn -notmatch '[./\\]' -and
         $SAFE_VERBS -notcontains $Matches[1].ToLowerInvariant()) {
         $uw = @('x4-unknown-cmdlet', $vn)
@@ -1108,8 +1169,8 @@ function Resolve-FileObject($e, [int]$depth = 0) {
 # The objects a Get-Item/Get-ChildItem/New-Object at the end of a pipeline produce.
 function Resolve-Producer([CommandAst]$cmd, $pipe, [int]$depth) {
     $cn = Canon $cmd.GetCommandName()
-    $b = $null
-    try { $b = [StaticParameterBinder]::BindCommand($cmd, $true) } catch { $b = $null }
+    $b = Bind-Static $cmd
+    if (HasSplat $cmd) { return @{ kind = 'unknown' } }       # see Resolve-Produced: never the current directory
     if ($SOURCES -contains $cn) {
         if ($null -eq $b) { return @{ kind = 'unknown' } }
         $p = @(BVals $b @('Path', 'LiteralPath'))
@@ -1458,11 +1519,34 @@ function Collect-Assignments($ast) {
         $script:Assign[$key] = $null
         $script:Tables[$key] = $null
     }
+    # A variable CHANGED after its assignment (`$p.Path = ...`, `$p['Path'] = ...`, `$p += ...`, `$t += 'e'`,
+    # `$p.Add(...)`/`.Remove(...)`) no longer holds what that assignment said: its value and splat table are
+    # AMBIGUOUS, never the stale first value (issue #35 review, MEASURED: all of these read the old target).
+    $script:Mutated = @{}
+    foreach ($as in $ast.FindAll({ param($x) $x -is [AssignmentStatementAst] }, $true)) {
+        $left = $as.Left
+        while ($left -is [MemberExpressionAst] -or $left -is [IndexExpressionAst]) {
+            $left = if ($left -is [IndexExpressionAst]) { $left.Target } else { $left.Expression }
+        }
+        if ($left -is [VariableExpressionAst] -and ($as.Left -isnot [VariableExpressionAst] -or $as.Operator -ne [TokenKind]::Equals)) {
+            $script:Mutated[$left.VariablePath.UserPath.ToLowerInvariant()] = $true
+        }
+    }
+    foreach ($im in $ast.FindAll({ param($x) $x -is [InvokeMemberExpressionAst] }, $true)) {
+        $mn = if ($im.Member -is [StringConstantExpressionAst]) { $im.Member.Value.ToLowerInvariant() } else { '' }
+        if ($im.Expression -is [VariableExpressionAst] -and
+            @('add', 'remove', 'clear', 'set_item', 'insert', 'append', 'appendline', 'replace') -contains $mn) {
+            $script:Mutated[$im.Expression.VariablePath.UserPath.ToLowerInvariant()] = $true
+        }
+    }
     foreach ($as in $ast.FindAll({ param($x) $x -is [AssignmentStatementAst] }, $true)) {
         if ($as.Left -isnot [VariableExpressionAst] -or $as.Operator -ne [TokenKind]::Equals) { continue }
         $key = $as.Left.VariablePath.UserPath.ToLowerInvariant()
         $val = $null
-        if ($as.Right -is [CommandExpressionAst]) { $val = @(Vals $as.Right.Expression) }
+        # A hashtable is never a path: its flattened keys and values read as `Path/<target>` (issue #35 follow-up).
+        if ($as.Right -is [CommandExpressionAst] -and $as.Right.Expression -isnot [HashtableAst]) {
+            $val = @(Vals $as.Right.Expression)
+        }
         # A literal hashtable, for splatting: key -> value AST. Anything else assigned to
         # the same name makes it ambiguous ($null), never "the last one wins".
         $tbl = $null
@@ -1488,6 +1572,7 @@ function Collect-Assignments($ast) {
             if ($null -eq $old -or $null -eq $val -or (($old -join "`n") -ne ($val -join "`n"))) { $script:Assign[$key] = $null }
         } else { $script:Assign[$key] = $val }
     }
+    foreach ($key in $script:Mutated.Keys) { $script:Assign[$key] = $null; $script:Tables[$key] = $null; $script:AssignAst[$key] = $null }
 }
 
 function Translate-Text([string]$src) {

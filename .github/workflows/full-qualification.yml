@@ -170,6 +170,19 @@ jobs:
           X4_MAX_TRANSLATOR_SKIPS: ${{ matrix.os == 'windows-latest' && '0' || '3' }}
         run: python .claude/hooks/test_audit0924_hooks.py
 
+      # Issue #35: Windows PowerShell 5.1 (the only PowerShell on a stock Windows PC) binds splatted parameters
+      # differently from pwsh 7, which the hosted runner prefers, so every PowerShell verdict suite above ran on 7 only
+      # and a 5.1-only save-guard gap shipped. These run the same translator under 5.1 (X4_PWSH=powershell).
+      - name: Hook PowerShell verdicts under Windows PowerShell 5.1
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' && matrix.os == 'windows-latest' }}
+        shell: bash
+        env:
+          X4_PWSH: powershell
+          X4_MAX_TRANSLATOR_SKIPS: '0'
+        run: |
+          python .claude/hooks/test_hook_facts.py
+          uv run --frozen --project tools/x4validate python -m pytest -q -p no:cacheprovider tools/x4validate/tests/test_ps_splat_both_shells.py tools/x4validate/tests/test_shared_save_policy.py
+
       # The no-detached-launch guard: its tests and its mutation gate. pytest's `testpaths` is `tests`, which does
       # NOT reach .claude/hooks, so the file is named here (a test file left in that folder without a step runs
       # nowhere: test_python_durable_scope.py is one). `uv run --project` gives it the locked venv's pytest.
