@@ -14,6 +14,7 @@ that repeat the one before. The policy this tool implements is RETENTION.md; rea
     python scripts/x4housekeep.py apply plan.json     re-check each action, then do exactly those
             [--only CLASS[,CLASS]]                   (recreatable, build, link, gzip, launch, snapshot, scratch, archive, expire)
     python scripts/x4housekeep.py sweep-temp          delete/recycle the toolkit's own stale temp dirs ("temp sweep")
+    python scripts/x4housekeep.py restore STUB.md   restore a verified task archive
     python scripts/x4housekeep.py session STATE.txt   sweep-temp, then write the session-start disk note to STATE.txt
     --config FILE   default <toolkit>/x4-housekeep.json (x4-housekeep.json.example ships)
 
@@ -60,6 +61,7 @@ _BACKUP_SPEC.loader.exec_module(certainty)
 from urllib.parse import unquote
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 from x4temp import MARKER as TEMP_RECEIPT, identity as temp_identity, owns_temp
 
 TOOLKIT_ROOT = Path(__file__).resolve().parent.parent
@@ -123,7 +125,6 @@ DEFAULTS = {
     'budget_gib': 0,
     'pin_warn_gib': 1,
     'approved_sha256': '',
-    "recycle_bin_warn_gib": 10,       # read-only Windows aggregate; 0 disables warning
     "obsolete_items": {},            # exact bytes + explicit reason/evidence; never age alone
     "backup_archive": {},            # opt-in cold backups; docs/BACKUP-ARCHIVE.md
     # Optional: a resource-job ledger ({"entries": [{"cwd": ...}]}) naming folders a running job works in. "" = none.
@@ -173,6 +174,7 @@ def load_config(path: Path | None) -> dict:
     p = Path(path) if path else DEFAULT_CONFIG
     if p.is_file():
         data = json.loads(p.read_text(encoding="utf-8"))
+        data.pop("recycle_bin_warn_gib", None)  # Configs predating removal can still load.
         unknown = sorted(set(data) - set(DEFAULTS) - {"root", "_comment"})
         if unknown:
             raise ValueError("unknown config key(s) in {}: {}".format(p, ", ".join(unknown)))
@@ -467,7 +469,6 @@ _READS_RECORDED = {}
 _ARCHIVE_MODULE = None
 NO_WINDOW = {"creationflags": 0x08000000} if os.name=="nt" else {}
 RECYCLE_BATCH = 500
-MAX_BIN_PATH = 259
 
 
 def activity(folder: Path) -> tuple:
@@ -878,42 +879,25 @@ def landing_refusal(p, on_a_share="no Recycle Bin") -> str:
 
 
 def bin_refusal(p) -> str:
-    """'' when the Recycle Bin can take `p` without asking; otherwise why it would prompt or destroy it (left alone)."""
+    """Check where the path lands and protect folders containing reparse points."""
     why = landing_refusal(p)
     if why:
         return why
     s = os.path.abspath(str(p))
-    longest = len(s)
-    size = 0
+    if not os.path.isdir(s):
+        return ""
+
+    def failed(error):
+        raise error
+
     try:
-        if os.path.isdir(s):
-            def failed(error):
-                raise error
-            for dp, dirs, fn in os.walk(s, onerror=failed):
-                for name in dirs + fn:
-                    q = os.path.join(dp, name)
-                    longest = max(longest, len(q))
-                    if _is_link(q):
-                        return "left in place: {} inside it is a link or reparse point".format(q)
-                for f in fn:
-                    size += os.stat(os.path.join(dp, f)).st_size
-        else:
-            size = os.stat(s).st_size
-    except FileNotFoundError:
-        if os.path.lexists(s):      # something inside vanished or cannot be addressed: its size is not known
-            return "left in place: its size could not be measured (a name inside cannot be reached)"
+        for directory, folders, files in os.walk(s, onerror=failed):
+            for name in folders + files:
+                child = os.path.join(directory, name)
+                if _is_link(child):
+                    return "left in place: {} inside it is a link or reparse point".format(child)
     except OSError as exc:
-        return "left in place: its size could not be measured ({})".format(exc)
-    if longest > MAX_BIN_PATH:
-        return "left in place: a path is longer than {} characters (the bin would ask to delete it)".format(MAX_BIN_PATH)
-    cap = bin_capacity(s)
-    if cap is None:
-        return "left in place: Recycle Bin capacity could not be verified"
-    if cap <= 0:
-        return "left in place: this volume disables recycling"
-    if size > cap:
-        return "left in place: {:.1f} GiB is bigger than this drive's Recycle Bin ({:.1f} GiB)".format(
-            size / GIB, cap / GIB)
+        return "left in place: folder contents could not be verified ({})".format(exc)
     return ""
 
 
@@ -922,68 +906,7 @@ def _drive_type(path: str) -> int:
         import ctypes
         return ctypes.windll.kernel32.GetDriveTypeW(os.path.splitdrive(path)[0] + "\\")
     except (OSError, AttributeError):
-        return 0  # silent-ok: DRIVE_UNKNOWN: bin_capacity() then cannot verify and bin_refusal() refuses
-
-
-def bin_capacity(path: str):
-    """This volume's Recycle Bin size limit in bytes (0 if it deletes immediately); None when it cannot be read.
-
-    Two things outrank the per-volume key. The NoRecycleFiles policy makes every delete on the machine permanent. And
-    only a fixed volume has a bin to go to: Windows keeps BitBucket\\Volume\\{guid} for a USB stick it has seen, so the
-    key on a removable drive is stale evidence, not proof."""
-    DRIVE_FIXED = 3
-    try:
-        import ctypes
-        import winreg
-        for hive in (winreg.HKEY_CURRENT_USER, winreg.HKEY_LOCAL_MACHINE):
-            try:
-                with winreg.OpenKey(hive, r"Software\Microsoft\Windows\CurrentVersion\Policies\Explorer") as k:
-                    if winreg.QueryValueEx(k, "NoRecycleFiles")[0]:
-                        return 0
-            except FileNotFoundError:
-                continue  # silent-ok: no such policy key or value: this hive sets nothing
-        if _drive_type(os.path.splitdrive(path)[0] + "\\") != DRIVE_FIXED:
-            return None
-        buf = ctypes.create_unicode_buffer(64)
-        if not ctypes.windll.kernel32.GetVolumeNameForVolumeMountPointW(os.path.splitdrive(path)[0] + "\\", buf, 64):
-            return None
-        guid = buf.value[buf.value.index("{"):buf.value.index("}") + 1]
-        key = r"Software\Microsoft\Windows\CurrentVersion\Explorer\BitBucket\Volume" + "\\" + guid
-        try:
-            k = winreg.OpenKey(winreg.HKEY_CURRENT_USER, key)
-        except FileNotFoundError:
-            return _unconfigured_capacity(os.path.splitdrive(path)[0] + "\\")
-        with k:
-            try:
-                if winreg.QueryValueEx(k, "NukeOnDelete")[0]:
-                    return 0
-            except OSError:
-                pass  # silent-ok: no NukeOnDelete value: fall through to MaxCapacity
-            return int(winreg.QueryValueEx(k, "MaxCapacity")[0]) * 1024 * 1024
-    except (OSError, ValueError, AttributeError, ImportError):
-        return None  # silent-ok: None = capacity unverified, which bin_refusal() treats as a refusal
-
-
-def _unconfigured_capacity(root: str):
-    """A volume with no BitBucket registry key has never had its bin configured (a hosted CI runner's D:, a new drive).
-    A fixed drive whose bin answers a query may recycle up to a deliberately small assumed limit, far below Windows'
-    unpublished default; anything larger stays in place. Other drive types and a failed query stay unverified (None)."""
-    DRIVE_FIXED = 3
-    if _drive_type(root) != DRIVE_FIXED:
-        return None
-    try:
-        import ctypes
-        info_type = certainty._recycle_bin_info_type(ctypes.sizeof(ctypes.c_void_p))
-        info = info_type()
-        info.cbSize = ctypes.sizeof(info)
-        query = ctypes.WinDLL("shell32").SHQueryRecycleBinW
-        query.argtypes = [ctypes.c_wchar_p, ctypes.POINTER(info_type)]
-        query.restype = ctypes.c_int32
-        if query(root, ctypes.byref(info)) != 0:
-            return None
-        return min(GIB, shutil.disk_usage(root).total // 100)
-    except (OSError, ValueError, AttributeError):
-        return None  # silent-ok: None = capacity unverified, which bin_refusal() treats as a refusal
+        return 0  # silent-ok: DRIVE_UNKNOWN: the native recycler independently requires a fixed drive
 
 
 # --------------------------------------------------------------------------- planning
@@ -1296,69 +1219,19 @@ def print_rows(rows: dict, title: str):
 # --------------------------------------------------------------------------- applying
 
 def recycle(paths) -> dict:
-    """{path: None | error} -- one PowerShell process for the whole batch. Recycle Bin only, never a delete."""
+    """Send eligible paths directly to Windows recycling and verify each destination."""
     paths = [str(p) for p in paths]
     if not paths:
         return {}
     if os.name != "nt":
         raise RuntimeError("Recycle Bin removal is implemented for Windows only")
-    # 2026-10-29: items the bin cannot take made Windows pop "delete permanently?" dialogs on the user's desktop during
-    # an unattended run. Those items are never handed to the shell: they stay where they are and are reported.
-    refused = {p: bin_refusal(p) for p in paths}
-    refused = {p: why for p, why in refused.items() if why}
-    paths = [p for p in paths if p not in refused]
-    if not paths:
-        return refused
-    # The shell's own delete, NOT Microsoft.VisualBasic's DeleteDirectory(..., 'OnlyErrorDialogs', ...): that UI option
-    # suppresses confirmations, and the confirmation it suppresses is the one Windows shows when an item is too big for
-    # the bin and would be destroyed instead. FOF_WANTNUKEWARNING (0x4000) brings exactly that prompt back while
-    # FOF_NOCONFIRMATION (0x10) still skips "move to the Recycle Bin?". FOF_ALLOWUNDO (0x40) is the Recycle Bin.
-    # For a local item too big for its bin, the user's answer decides; "No" leaves the item in place.
-    # NOERRORUI suppresses error dialogs. WANTNUKEWARNING is NOT a guarantee: MEASURED 2026-10-31, a file on a
-    # network share was destroyed silently (rc 0, no dialog) with these flags AND without 0x400. bin_refusal() above
-    # is the only thing keeping no-bin locations out of this call; never loosen it on the strength of this flag.
-    # https://learn.microsoft.com/windows/win32/api/shellapi/ns-shellapi-shfileopstructw
-    script = (
-        "Add-Type -TypeDefinition @'\n"
-        "using System; using System.Runtime.InteropServices;\n"
-        "public static class HkBin {\n"
-        " [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]\n"
-        " struct Op { public IntPtr hwnd; public uint wFunc; public string pFrom; public string pTo; public ushort fFlags;\n"
-        "  public bool fAnyOperationsAborted; public IntPtr hNameMappings; public string lpszProgressTitle; }\n"
-        " [DllImport(\"shell32.dll\", CharSet = CharSet.Unicode)] static extern int SHFileOperationW(ref Op op);\n"
-        " public static string Recycle(string p) {\n"
-        "  var op = new Op { wFunc = 3, pFrom = p + \"\\0\\0\", fFlags = 0x4000 | 0x40 | 0x10 | 0x200 | 0x4 | 0x400 };\n"
-        "  int rc = SHFileOperationW(ref op);\n"
-        "  if (op.fAnyOperationsAborted) return \"declined: left in place\";\n"
-        "  return rc == 0 ? \"\" : \"shell error 0x\" + rc.ToString(\"X\"); } }\n"
-        "'@;"
-        "[Console]::InputEncoding = [Text.Encoding]::UTF8; [Console]::OutputEncoding = [Text.Encoding]::UTF8;"
-        "foreach ($p in [Console]::In.ReadToEnd().Split([char]10)) { $p = $p.TrimEnd([char]13); if ($p -eq '') { continue };"
-        " $e = [HkBin]::Recycle($p);"
-        " if ($e -eq '') { [Console]::Out.WriteLine('OK' + [char]9 + $p) }"
-        " else { [Console]::Out.WriteLine('ERR' + [char]9 + $p + [char]9 + $e) } }")
-    # The list goes on stdin: under -Command, trailing arguments are NOT $args -- PowerShell appends them to the
-    # command text and runs them (measured: $args.Count == 0). A list file would be one more thing to delete.
-    try:
-        out = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", script], input="\n".join(paths),
-                             capture_output=True, text=True, encoding="utf-8", timeout=3600, **NO_WINDOW)
-    except (OSError, subprocess.SubprocessError) as exc:
-        # Unknown outcome per path: report each one by what is on disk now, never as recycled.
-        why = "recycle call failed ({}: {})".format(type(exc).__name__, exc)
-        result = {p: (why if os.path.exists(p) else why + "; path is gone") for p in paths}
-        result.update(refused)
-        return result
-    silent = "no result reported" + (" (powershell: {})".format(out.stderr.strip()[:300]) if out.stderr.strip() else "")
-    result = {p: silent for p in paths}
-    for line in out.stdout.splitlines():
-        parts = line.split("\t")
-        if len(parts) >= 2 and parts[1] in result:
-            result[parts[1]] = None if parts[0] == "OK" else (parts[2] if len(parts) > 2 else "error")
-    for p in paths:                     # the bin's word is not the proof: the path must actually be gone
-        if result[p] is None and os.path.exists(p):
-            result[p] = "still present after a reported recycle"
-    result.update(refused)
-    return result
+    refused = {p: reason for p in paths if (reason := bin_refusal(p))}
+    eligible = [p for p in paths if p not in refused]
+    if eligible:
+        from modding_harness.windows_recycle import recycle as recycle_items
+
+        refused.update(recycle_items(eligible))
+    return refused
 
 
 def _set_readonly(path):
@@ -1965,9 +1838,6 @@ def session(cfg, state: Path) -> int:
     except OSError:
         notes.append("disk inventory unavailable")
         r["failed"] += 1
-    bin_note = certainty.recycle_bin_note(cfg)
-    if bin_note:
-        notes.append(bin_note)
     state.parent.mkdir(parents=True, exist_ok=True)
     state.write_bytes(format_note(notes).encode("utf-8"))
     return 1 if r["failed"] else 0
@@ -2070,9 +1940,9 @@ def report(cfg) -> int:
     return 0
 
 
-def main(argv) -> int:
+def main(argv, *, cli=False) -> int:
     try:
-        return _main(argv)
+        return _main(argv, cli=cli)
     except Exception as exc:
         if not _expected_refusal(exc):
             raise
@@ -2080,7 +1950,7 @@ def main(argv) -> int:
         return 1
 
 
-def _main(argv) -> int:
+def _main(argv, *, cli=False) -> int:
     args = list(argv)
     cfg_path = None
     if "--config" in args:
@@ -2096,6 +1966,13 @@ def _main(argv) -> int:
         print("housekeep: {}".format(e), file=sys.stderr)
         return 2
     cmd = args.pop(0) if args else "report"
+    if cli and cmd != "version":
+        from modding_harness.housekeep_budget import run
+        return run(cfg["root"], lambda: _run(cmd, args, cfg), busy_code=0 if cmd == "session" else 1)
+    return _run(cmd, args, cfg)
+
+
+def _run(cmd, args, cfg):
     if cmd == "version" and not args:
         print(cleanup_code_sha256())
         return 0
@@ -2113,6 +1990,9 @@ def _main(argv) -> int:
             why = guard.why_protected(path)
             return "" if why in {"backup folder", "known-good baseline"} else why
         return housekeep_backups.main(args, cfg, recycle, protect_backup)
+    if cmd == "restore" and len(args) == 1:
+        print("restored into", _archive_module().restore_archive(Path(args[0])))
+        return 0
     if cmd == "report" and not args:
         return report(cfg)
     if cmd == "sweep-temp" and not args:
@@ -2159,10 +2039,12 @@ def cleanup_code_sha256():
     """All code that decides ordinary housekeep archive/retirement behavior."""
     d = hashlib.sha256()
     here = Path(__file__).resolve().parent
-    for name in ("x4housekeep.py", "housekeep_archive.py", "housekeep_archive_policy.py", "housekeep_backups.py"):
+    for name in ("x4housekeep.py", "housekeep_archive.py", "housekeep_archive_policy.py",
+                 "housekeep_backups.py", "../tools/modding_harness/housekeep_budget.py",
+                 "../tools/modding_harness/windows_recycle.py"):
         d.update(name.encode()+b"\0"+(here/name).read_bytes())
     return d.hexdigest()
 
 
 if __name__ == "__main__":
-    sys.exit(main(sys.argv[1:]))
+    sys.exit(main(sys.argv[1:], cli=True))

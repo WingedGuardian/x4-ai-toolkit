@@ -27,7 +27,6 @@ sys.modules["x4housekeep_safety"] = hk
 _spec.loader.exec_module(hk)
 
 _REAL_RECYCLE = hk.recycle
-_REAL_CAPACITY = hk.bin_capacity
 MB = 1024 * 1024
 DAY = 86400
 GIB = 1024 ** 3
@@ -98,7 +97,6 @@ def junction(link, target):
 def bin_ok(monkeypatch):
     """A fixed local volume whose bin has room, so only the landing rules can refuse."""
     monkeypatch.setattr(hk, "_drive_type", lambda s: 3)
-    monkeypatch.setattr(hk, "bin_capacity", lambda s: 10 * GIB)
 
 
 # ---------------------------------------------------------------- I1: judge where the path really lands
@@ -135,7 +133,6 @@ def test_a_real_path_on_a_remote_drive_letter_is_refused(tmp_path, monkeypatch):
     remote = "Z:" if here != "Z:" else "Y:"
     monkeypatch.setattr(hk.os.path, "realpath", lambda p, **k: remote + "\\f.bin")
     monkeypatch.setattr(hk, "_drive_type", lambda s: 4 if s.upper().startswith(remote) else 3)
-    monkeypatch.setattr(hk, "bin_capacity", lambda s: 10 * GIB)
     assert hk.bin_refusal(f)
 
 
@@ -143,7 +140,6 @@ def test_a_real_path_on_a_remote_drive_letter_is_refused(tmp_path, monkeypatch):
 def test_a_mapped_network_drive_is_refused_by_its_own_letter(tmp_path, monkeypatch):
     f = write(tmp_path / "f.bin")
     monkeypatch.setattr(hk, "_drive_type", lambda s: 4)
-    monkeypatch.setattr(hk, "bin_capacity", lambda s: 10 * GIB)
     assert "network" in hk.bin_refusal(f)
 
 
@@ -186,17 +182,17 @@ def test_a_link_inside_a_folder_is_refused(tmp_path, bin_ok):
 
 
 @win
-def test_an_unmeasurable_size_is_kept(tmp_path, bin_ok, monkeypatch):
-    # Refusing is what keeps Windows' "too big, delete permanently?" prompt off an unattended desktop.
+def test_a_folder_with_unverified_children_is_kept(tmp_path, bin_ok, monkeypatch):
     folder = write(tmp_path / "d" / "a.bin").parent
-    real_stat = os.stat
+    original = hk._is_link
 
-    def stat(p, *a, **k):
+    def unreadable(p):
         if str(p).endswith("a.bin"):
-            raise PermissionError(13, "denied", str(p))
-        return real_stat(p, *a, **k)
-    monkeypatch.setattr(hk.os, "stat", stat)
-    assert "measured" in hk.bin_refusal(folder)
+            raise PermissionError("denied")
+        return original(p)
+
+    monkeypatch.setattr(hk, "_is_link", unreadable)
+    assert "could not be verified" in hk.bin_refusal(folder)
 
 
 @win
@@ -297,73 +293,6 @@ def test_an_agent_output_root_behind_a_junction_is_held_by_the_plan(tmp_path):
 
 
 # ---------------------------------------------------------------- M9: the bin's own settings
-
-class FakeRegistry:
-    """Replaces winreg's read path only: this suite never reads the machine's Recycle Bin settings."""
-    HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE = "HKCU", "HKLM"
-
-    def __init__(self, values):
-        self.values = values                                # {(hive, key-substring): {name: value}}
-
-    def OpenKey(self, hive, key):
-        for (h, part), vals in self.values.items():
-            if h == hive and part in key:
-                return _Key(vals)
-        raise FileNotFoundError(key)
-
-    @staticmethod
-    def QueryValueEx(k, name):
-        if name not in k.vals:
-            raise FileNotFoundError(name)
-        return k.vals[name], 4
-
-
-class _Key:
-    def __init__(self, vals):
-        self.vals = vals
-
-    def __enter__(self):
-        return self
-
-    def __exit__(self, *a):
-        return False
-
-
-BIT = "BitBucket"
-POL = "Policies\\Explorer"
-
-
-def _registry(monkeypatch, values, drive=3):
-    monkeypatch.setitem(sys.modules, "winreg", FakeRegistry(values))
-    monkeypatch.setattr(hk, "_drive_type", lambda s: drive)
-    monkeypatch.setattr(hk, "bin_capacity", _REAL_CAPACITY)
-
-
-@win
-@pytest.mark.parametrize("hive", ["HKCU", "HKLM"])
-def test_the_no_recycle_policy_means_no_bin(tmp_path, monkeypatch, hive):
-    _registry(monkeypatch, {("HKCU", BIT): {"MaxCapacity": 10000}, (hive, POL): {"NoRecycleFiles": 1}})
-    assert hk.bin_capacity(str(tmp_path)) == 0
-
-
-@win
-def test_the_no_recycle_policy_set_to_zero_leaves_the_bin_alone(tmp_path, monkeypatch):
-    _registry(monkeypatch, {("HKCU", BIT): {"MaxCapacity": 10000}, ("HKCU", POL): {"NoRecycleFiles": 0}})
-    assert hk.bin_capacity(str(tmp_path)) == 10000 * MB
-
-
-@win
-def test_a_stale_key_on_a_removable_volume_proves_nothing(tmp_path, monkeypatch):
-    # Windows keeps BitBucket\Volume\{guid} for a USB stick it has seen; a removable volume has no bin to go to.
-    _registry(monkeypatch, {("HKCU", BIT): {"MaxCapacity": 10000}}, drive=2)
-    assert hk.bin_capacity(str(tmp_path)) is None
-
-
-@win
-def test_a_fixed_volume_with_the_same_key_is_trusted(tmp_path, monkeypatch):
-    _registry(monkeypatch, {("HKCU", BIT): {"MaxCapacity": 10000}}, drive=3)
-    assert hk.bin_capacity(str(tmp_path)) == 10000 * MB
-
 
 # ---------------------------------------------------------------- I4: the Forever class holds for task folders
 

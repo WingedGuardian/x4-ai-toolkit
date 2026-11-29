@@ -245,7 +245,7 @@ def test_git_success_counts_tracked_paths_and_worktrees(tmp_path, monkeypatch):
 def test_session_preflight_failure_never_claims_a_recycle_attempt(tmp_path, monkeypatch):
     from types import SimpleNamespace
     cfg = cfg_for(tmp_path)
-    cfg.update(sweep_every_hours=0, daily_enabled=False, recycle_bin_warn_gib=0,
+    cfg.update(sweep_every_hours=0, daily_enabled=False,
                free_floor_gib=0)
     monkeypatch.delenv("X4_HOUSEKEEP_SWEEP", raising=False)
     temp = tmp_path / "temp"
@@ -272,24 +272,10 @@ def test_session_preflight_failure_never_claims_a_recycle_attempt(tmp_path, monk
     assert "moved 0 leftover" not in note
 
 
-def test_session_reports_large_recycle_bin_without_emptying_it(tmp_path,monkeypatch):
-    from types import SimpleNamespace
-    cfg = cfg_for(tmp_path)
-    cfg.update(recycle_bin_warn_gib=10,worktrees_warn=10**6,codex_sessions_warn_gib=10**6,
-               free_floor_gib=0,sweep_every_hours=0)
-    monkeypatch.delenv('X4_HOUSEKEEP_SWEEP',raising=False)
-    monkeypatch.setattr(hk,'sweep_temp',lambda cfg:dict(rows={'recycled':0,'failed':0,
-        'kept: no Recycle Bin on this OS':0},failed=[]))
-    monkeypatch.setattr(hk,'dir_size',lambda *args:0)
-    monkeypatch.setattr(hk,'worktree_count',lambda *args:0)
-    monkeypatch.setattr(hk.certainty,'recycle_bin_usage',lambda:dict(bytes=12*1024**3,items=7))
-    monkeypatch.setattr(hk,'recycle',lambda *args:(_ for _ in ()).throw(AssertionError('report must not empty bin')))
-    if hasattr(hk,'_daily_module'):
-        monkeypatch.setattr(hk,'_daily_module',lambda:SimpleNamespace(due=lambda cfg:'disabled'))
-    state=tmp_path/'session-note.txt'
-    assert hk.session(cfg,state)==0
-    assert 'Recycle Bin is 12.0 GiB logical (7 items)' in state.read_text(encoding='utf-8')
-    assert 'review and empty deliberately' in state.read_text(encoding='utf-8')
+def test_removed_bin_warning_is_accepted_in_older_configs(tmp_path):
+    config = tmp_path / "x4-housekeep.json"
+    config.write_text('{"recycle_bin_warn_gib": 10}', encoding="utf-8")
+    assert "recycle_bin_warn_gib" not in hk.load_config(config)
 
 
 @pytest.mark.parametrize("kind", ["scratch", "launch", "build"])
@@ -726,7 +712,6 @@ def tdir(temp, name, days=3, receipt="recycle"):
 
 def sweep_cfg(tmp_path):
     cfg = cfg_for(tmp_path)
-    cfg['recycle_bin_warn_gib'] = 0  # no real user-bin inventory in unit fixtures
     cfg["temp_prefixes"] = ["x4qa_", "x4-pytest-batch-"]
     return cfg
 
@@ -1019,7 +1004,6 @@ def test_the_tool_deletes_permanently_in_one_place_only():
     toolkit's producer declared disposable when it created it is DELETED (4.1.1). That is the one permanent delete:
     `delete_tree`, and `sweep_temp` is the one caller, only for what `deletable_temp` accepts. Everything else recycles."""
     import ast
-    import re
     src = (REPO / "scripts" / "x4housekeep.py").read_text(encoding="utf-8")
     tree = ast.parse(src)
     deleting = {"unlink", "remove", "rmtree", "rmdir", "removedirs"}
@@ -1031,26 +1015,23 @@ def test_the_tool_deletes_permanently_in_one_place_only():
                       for node in ast.walk(fn) if isinstance(node, ast.Name) and node.id == "delete_tree"})
     assert callers == ["sweep_temp"], callers
     assert "FileSystem]::Delete" not in src
-    flags = re.findall(r"fFlags = ([^}]+?) \}", src)
-    assert len(flags) == 1 and {"0x4000", "0x40"} <= set(re.findall(r"0x[0-9A-Fa-f]+", flags[0])), flags
+    assert "SHFileOperationW" not in src
+    assert "from modding_harness.windows_recycle import recycle" in src
 
 
 _REAL_RECYCLE = hk.recycle  # captured at import, before the autouse fixture replaces it
 
 
-@pytest.mark.skipif(os.name != "nt", reason="recycle() is Windows-only")
-@pytest.mark.parametrize("exc", [subprocess.TimeoutExpired("powershell", 3600), FileNotFoundError("powershell")])
-def test_a_failed_recycle_call_is_reported_per_path_not_raised(tmp_path, monkeypatch, exc):
-    item = tmp_path / "item.bin"
-    item.write_bytes(b"x")
+@pytest.mark.skipif(os.name != "nt", reason="Windows recycler")
+def test_recycle_reports_native_refusal_per_path(tmp_path, monkeypatch):
+    from modding_harness import windows_recycle
+
+    item = tmp_path / "owned-item"
+    item.write_bytes(b"fixture")
     monkeypatch.setattr(hk, "bin_refusal", lambda p: "")
-    def broken(*_a, **_k):
-        raise exc
-    monkeypatch.setattr(hk.subprocess, "run", broken)
-    result = _REAL_RECYCLE([item])
-    assert list(result) == [str(item)]
-    assert result[str(item)].startswith("recycle call failed (" + type(exc).__name__)
-    assert item.read_bytes() == b"x"
+    monkeypatch.setattr(windows_recycle, "recycle", lambda paths: dict.fromkeys(paths, "recycle refused"))
+    assert _REAL_RECYCLE([item]) == {str(item): "recycle refused"}
+    assert item.read_bytes() == b"fixture"
 
 
 @pytest.mark.skipif(os.name != "nt", reason="Windows Recycle Bin registry contract")
@@ -1065,35 +1046,10 @@ class TestVolumeWithNoBinRegistryKey:
             raise FileNotFoundError("no such key")
         monkeypatch.setattr(winreg, "OpenKey", missing)
 
-    def test_a_fixed_drive_gets_the_small_assumed_limit(self, tmp_path, no_key):
-        cap = hk.bin_capacity(str(tmp_path))
-        total = hk.shutil.disk_usage(tmp_path.anchor).total
-        assert cap == min(hk.GIB, total // 100) and cap > 0
+    def test_unconfigured_fixed_drive_can_use_native_recycling(self, tmp_path, no_key):
+        from modding_harness.windows_recycle import _Shell
 
-    def test_a_small_item_is_admitted_and_a_large_one_stays(self, tmp_path, no_key, monkeypatch):
-        item = tmp_path / "item.bin"
-        item.write_bytes(b"12345")
-        monkeypatch.setattr(hk, "_unconfigured_capacity", lambda root: 5)
-        assert hk.bin_refusal(item) == ""
-        item.write_bytes(b"123456")
-        assert "bigger than" in hk.bin_refusal(item)
-
-    @pytest.mark.parametrize("drive_type", [0, 2, 4, 5])  # unknown, removable, remote, optical
-    def test_any_other_drive_type_stays_unverified(self, tmp_path, no_key, monkeypatch, drive_type):
-        monkeypatch.setattr(hk, "_drive_type", lambda path: drive_type)
-        assert hk.bin_capacity(str(tmp_path)) is None
-
-    def test_a_bin_that_will_not_answer_stays_unverified(self, tmp_path, no_key, monkeypatch):
-        monkeypatch.setattr(hk, "_drive_type", lambda path: 3)
-        monkeypatch.setattr(hk.shutil, "disk_usage", lambda root: pytest.fail("no limit without a bin answer"))
-        assert hk._unconfigured_capacity("Q:\\") is None
-
-    def test_a_registry_error_other_than_absence_stays_unverified(self, tmp_path, monkeypatch):
-        import winreg
-        def denied(*_a, **_k):
-            raise PermissionError("denied")
-        monkeypatch.setattr(winreg, "OpenKey", denied)
-        assert hk.bin_capacity(str(tmp_path)) is None
+        _Shell().check_volume(tmp_path.anchor)
 
 
 def test_apply_refuses_actions_outside_the_configured_roots(tree):
