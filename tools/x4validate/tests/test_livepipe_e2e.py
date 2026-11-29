@@ -265,6 +265,16 @@ def test_a_reserved_sentinel_on_the_wire_is_not_mistaken_for_data():
 # the three liveness states, which must never collapse into one verdict
 # --------------------------------------------------------------------------- #
 
+@pytest.fixture(autouse=True)
+def _helper_deployment_is_not_read_from_this_machine(monkeypatch):
+    """wait_for_game() reads the REAL mod registry through helper_deployment() whenever `running` is not False. On a
+    machine whose X4 install does not have the helper in its active set it returned deployed=False, and that branch
+    won over the one these tests assert (issue #35, MEASURED by the reporter: test_the_retryable_states_SAY_they_are_
+    retryable failed on a configured Windows PC). Pin it to what a machine without X4 answers -- unknown -- so the
+    verdict is not a fact about the room; a test that needs another answer patches it itself."""
+    monkeypatch.setattr(lp, "helper_deployment", lambda: (None, None))
+
+
 @pytest.mark.parametrize("running,must_contain", [
     # The anchor moved from "MINIMIZED" to "X4 IS RUNNING" on 2026-08-29, when the
     # cause was pinned down: the game stops executing whenever it is not in the
