@@ -159,6 +159,23 @@ def _confirmed_move(source, prior, destination):
     raise OSError("The source path still exists after recycling")
 
 
+def _long_path(path):
+    """`path` with every 8.3 short name expanded and the stored case restored, following NO link or mount.
+
+    realpath expands short names too (GitHub's runner profile is RUNNER~1), so comparing it with the spelled path
+    refused every such item as linked. Against this spelling only a junction, symlink or mount can still differ."""
+    get = _api(c.WinDLL("kernel32", use_last_error=True), "GetLongPathNameW", _DWORD, c.c_wchar_p, c.c_wchar_p, _DWORD)
+    size = 260
+    while True:
+        buffer = c.create_unicode_buffer(size)
+        needed = get(str(path), buffer, size)
+        if not needed:
+            raise OSError("GetLongPathNameW failed for {} (error {})".format(path, c.get_last_error()))
+        if needed < size:
+            return buffer.value
+        size = needed + 1
+
+
 def _recycle_one(shell, original, bin_item):
     path = Path(os.path.abspath(original))
     if path.parent == path or path.parts[1].casefold() == "$recycle.bin":
@@ -167,7 +184,7 @@ def _recycle_one(shell, original, bin_item):
     info = path.lstat()
     if stat.S_ISLNK(info.st_mode) or getattr(info, "st_file_attributes", 0) & _REPARSE:
         raise OSError("Recycling a link or reparse point is unsupported")
-    if os.path.normcase(os.path.realpath(path)) != os.path.normcase(str(path)):
+    if os.path.normcase(os.path.realpath(path)) != os.path.normcase(_long_path(path)):
         raise OSError("The source resolves through a link or mount")
     _confirmed_move(path, info, shell.recycle_item(path, bin_item))
 

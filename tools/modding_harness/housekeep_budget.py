@@ -9,7 +9,7 @@ from pathlib import Path
 
 from .locking import exclusive
 
-CPU_RATE = 75  # Windows Job units are hundredths of total machine CPU.
+CPU_RATE = 1000  # 10% of total machine CPU: Windows Job CPU rates count cycles per 10,000.
 MEMORY_LIMIT = 384 * 1024**2
 BYTE_RATE = 4 * 1024**2
 OPERATION_RATE = 400
@@ -186,17 +186,62 @@ def windows_budget():
         close(job)
 
 
-def run(root, operation, *, busy_code=0):
-    """Run one Housekeep CLI command under the default budget."""
+def directed_priority():
+    """A command the user runs: below-normal priority, no hard caps and no pacing."""
+    if os.name == "nt":
+        kernel = c.WinDLL("kernel32", use_last_error=True)
+        current = kernel.GetCurrentProcess
+        current.restype = w.HANDLE
+        priority = kernel.SetPriorityClass
+        priority.restype, priority.argtypes = w.BOOL, (w.HANDLE, w.DWORD)
+        if not priority(current(), 0x00004000):  # BELOW_NORMAL_PRIORITY_CLASS
+            raise c.WinError(c.get_last_error())
+    else:
+        os.nice(5)
+
+
+DIRECTED_WAIT = 2 * 3600  # seconds a command the user runs waits for a background run to finish
+
+
+def _wait_for_slot(stack, root, wait, sleep=time.sleep, clock=time.monotonic):
+    """Take the worker slot, waiting up to `wait` seconds (polling once a second) and saying so."""
+    deadline = clock() + wait
+    announced = False
+    while True:
+        attempt = ExitStack()
+        if attempt.enter_context(worker_slot(root)):
+            stack.enter_context(attempt)
+            return True
+        attempt.close()
+        if not announced:
+            print("housekeep: a background run is active; waiting for it to finish (up to {} min)".format(
+                int(wait // 60)), file=sys.stderr, flush=True)
+            announced = True
+        if clock() >= deadline:
+            print("housekeep: the background run did not finish in time; nothing was done", file=sys.stderr)
+            return False
+        sleep(1)
+
+
+def run(root, operation, *, busy_code=0, directed=False, wait=DIRECTED_WAIT):
+    """Run one Housekeep CLI command.
+
+    The automatic background run (`directed=False`) gets the full budget and returns `busy_code` at once when another
+    worker holds the slot. A command the user runs (`directed=True`; user ruling 2026-11-29: only background work
+    nobody asked for follows the caps) waits up to `wait` seconds for the slot, then runs at below-normal priority
+    with no caps and no pacing; it returns 1 if the slot never frees."""
     with ExitStack() as stack:
         try:
-            acquired = stack.enter_context(worker_slot(root))
-            if not acquired:
-                if busy_code:
-                    print("housekeep: another worker is active", file=sys.stderr)
-                return busy_code
-            budget = windows_budget if os.name == "nt" else posix_budget
-            stack.enter_context(budget())
+            if directed:
+                if not _wait_for_slot(stack, root, wait):
+                    return 1
+                directed_priority()
+            else:
+                if not stack.enter_context(worker_slot(root)):
+                    if busy_code:
+                        print("housekeep: another worker is active", file=sys.stderr)
+                    return busy_code
+                stack.enter_context((windows_budget if os.name == "nt" else posix_budget)())
         except (OSError, ValueError) as exc:
             print(f"housekeep resource budget: {exc}", file=sys.stderr)
             return 1
