@@ -589,8 +589,11 @@ def recycle_bin_note(cfg, *, query=None, now=None):
 
     Windows computes the total by reading the Bin's own records, which costs a lot with tens of thousands of items, so
     the query runs at most once every 24 hours (user ruling 2026-11-29) and its answer, or its failure, is cached in
-    .claude/diag/housekeep/recycle-bin.json. Housekeep never lists or opens the Bin's contents."""
+    .claude/diag/housekeep/recycle-bin.json. Housekeep never lists or opens the Bin's contents. Every finding is
+    reported: a cache that cannot be written never hides the size or the failure."""
     threshold = cfg.get('recycle_bin_warn_gib', 10)
+    if isinstance(threshold, bool) or not isinstance(threshold, (int, float)) or threshold < 0:
+        return 'Recycle Bin warning off: recycle_bin_warn_gib must be a number >= 0, not {!r}'.format(threshold)
     if not threshold:
         return ''
     now = time.time() if now is None else now
@@ -613,19 +616,21 @@ def recycle_bin_note(cfg, *, query=None, now=None):
             cache.write_bytes(json.dumps(record).encode('utf-8'))
         except OSError as exc:
             record['cache_error'] = str(exc)
-    if record.get('cache_error'):
-        return 'Recycle Bin check cache not written ({}); the Bin is queried every sweep until it is'.format(
-            record['cache_error'])
-    if record.get('error'):
-        return 'Recycle Bin usage unavailable: ' + record['error']
-    usage = record.get('usage')
+    notes = []
     try:
+        when = time.strftime('%Y-%m-%d %H:%M', time.localtime(float(record['checked'])))
+        if record.get('error'):
+            notes.append('Recycle Bin usage unavailable (checked {}): {}'.format(when, record['error']))
+        usage = record.get('usage')
         if usage is not None and usage['bytes'] >= threshold * 1024**3:
-            return 'Recycle Bin is {:.1f} GiB logical ({} items); review and empty deliberately'.format(
-                usage['bytes'] / 1024**3, usage['items'])
-    except (KeyError, TypeError) as exc:
-        return 'Recycle Bin usage unavailable: malformed cache ({})'.format(exc)
-    return ''
+            notes.append('Recycle Bin is {:.1f} GiB logical ({} items, checked {}); review and empty deliberately'.format(
+                usage['bytes'] / 1024**3, usage['items'], when))
+    except (KeyError, TypeError, ValueError, OverflowError, OSError) as exc:
+        notes.append('Recycle Bin usage unavailable: malformed cache ({})'.format(exc))
+    if record.get('cache_error'):
+        notes.append('Recycle Bin check cache not written ({}); the Bin is queried every sweep until it is'.format(
+            record['cache_error']))
+    return '; '.join(notes)
 
 
 def periodic_note(cfg):

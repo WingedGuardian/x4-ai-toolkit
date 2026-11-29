@@ -320,6 +320,14 @@ hk = importlib.util.module_from_spec(_spec)
 sys.modules["x4housekeep"] = hk
 _spec.loader.exec_module(hk)
 
+
+@pytest.fixture(autouse=True)
+def _never_query_the_real_recycle_bin(monkeypatch):
+    """hk.session() appends the Recycle Bin note; in a test it must not query this machine's real Bin (slow with
+    many items, and the note would depend on the machine). test_recycle_bin_warning.py covers the note itself."""
+    monkeypatch.setattr(hk.certainty, "recycle_bin_note", lambda cfg: "")
+
+
 MB = 1024 * 1024
 DAY = 86400
 

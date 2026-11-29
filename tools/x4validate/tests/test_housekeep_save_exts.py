@@ -159,3 +159,60 @@ def test_x4housekeep_passes_x4_extensions_on_every_archiver_call():
     assert seen.get("archive_scope") == [True, True], seen
     for name in ("archive_folder", "verify_source", "review_archives"):
         assert seen.get(name) == [True], (name, seen)
+
+
+# ---------------------------------------------------------------- 4.3.1: the shared archiver's three new rules
+# (the X4 copy of Skyrim's tests for blob ab361fc2; X4's built-in SAVE_EXTS is empty, so the extension-suffix rule is
+# exercised through the Skyrim-policy copy of the same bytes)
+
+@pytest.mark.parametrize("name", ["save_001.xml.gz.bak", "quicksave.xml.tmp", "autosave_02.xml.gz.old"])
+def test_a_suffixed_x4_save_copy_is_never_archived(tmp_path, name):
+    task = _task(tmp_path, name)
+    assert ha.is_save(task / name)
+    with pytest.raises(ha.ArchiveError, match="holds a save"):
+        ha.archive_folder(task, tmp_path / "nas", None)
+    assert (task / name).read_bytes() == b"fixture"
+
+
+def test_an_extension_followed_by_a_suffix_is_a_save(skyrim_archiver):
+    for name in ("Save3.ess.bak", "failed-checkpoint.ess.tmp", "Save3.SKSE.old"):
+        assert skyrim_archiver.is_save("c:/out/task/" + name), name
+    for name in ("notes.essay.txt", "process.txt", "skse.log"):
+        assert not skyrim_archiver.is_save("c:/out/task/" + name), name
+    assert ha.is_save("c:/out/task/x.sav.bak", (".sav",)) and not ha.is_save("c:/out/task/x.sav.bak")
+
+
+def test_archiving_refuses_a_name_windows_would_change(tmp_path, monkeypatch):
+    task = _task(tmp_path, "ordinary.txt")
+    monkeypatch.setattr(ha, "_walk", lambda src, save_exts=(): iter([(str(task), [], ["ordinary.txt", "trailing."])]))
+    with pytest.raises(ha.ArchiveError, match="Windows would change"):
+        ha._members(task)
+    assert ha.windows_rewrites("trailing.") and ha.windows_rewrites("a ") and ha.windows_rewrites("q?")
+    assert not ha.windows_rewrites("ordinary.txt")
+
+
+def test_a_changed_kept_file_does_not_block_the_restore_and_is_never_overwritten(tmp_path):
+    task = tmp_path / "tasks" / "t1"
+    task.mkdir(parents=True)
+    (task / "README.md").write_bytes(b"# notes")
+    (task / "big.bin").write_bytes(b"payload " * 64)
+    ha.archive_folder(task, tmp_path / "nas", None)
+    assert (task / "README.md").exists()                                  # kept local (KEEP_PATTERNS)
+    (task / "big.bin").unlink()                                           # what the recycler would have taken
+    (task / "README.md").write_bytes(b"# notes, edited after archiving")
+    ha.restore_archive(task / ha.STUB)
+    assert (task / "README.md").read_bytes() == b"# notes, edited after archiving"
+    assert (task / "README.md.from-archive").read_bytes() == b"# notes"
+    assert (task / "big.bin").read_bytes() == b"payload " * 64
+
+
+def test_a_changed_file_that_was_not_kept_local_still_refuses_the_restore(tmp_path):
+    task = tmp_path / "tasks" / "t1"
+    task.mkdir(parents=True)
+    (task / "README.md").write_bytes(b"# notes")
+    (task / "big.bin").write_bytes(b"payload " * 64)
+    ha.archive_folder(task, tmp_path / "nas", None)
+    (task / "big.bin").write_bytes(b"someone else's bytes")
+    with pytest.raises(ha.ArchiveError):
+        ha.restore_archive(task / ha.STUB)
+    assert (task / "big.bin").read_bytes() == b"someone else's bytes"

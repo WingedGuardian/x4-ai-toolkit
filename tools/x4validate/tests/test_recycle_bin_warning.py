@@ -2,7 +2,8 @@
 
 PR #33 removed the warning with the Bin inventory; the user's deletion rule asks for it so the Bin is emptied
 deliberately. Windows computes the total from the Bin's own records (slow with tens of thousands of items), so the
-answer is cached for 24 hours. No test here touches the real Bin: every query is injected.
+answer is cached for 24 hours. No test here touches the real Bin: every query is injected (and
+test_x4housekeep.py stubs the note for its in-process session runs).
 """
 import ast
 import importlib.util
@@ -94,8 +95,8 @@ def test_a_cache_dated_in_the_future_is_not_trusted(tmp_path):
 
 def test_a_failure_is_reported_and_also_cached_for_a_day(tmp_path):
     query = Counting(OSError("probe failed"))
-    assert "unavailable: probe failed" in b.recycle_bin_note(cfg(tmp_path), query=query, now=1e9)
-    assert "unavailable: probe failed" in b.recycle_bin_note(cfg(tmp_path), query=query, now=1e9 + 60)
+    assert "probe failed" in b.recycle_bin_note(cfg(tmp_path), query=query, now=1e9)
+    assert "probe failed" in b.recycle_bin_note(cfg(tmp_path), query=query, now=1e9 + 60)
     assert query.calls == 1
 
 
@@ -110,6 +111,27 @@ def test_a_cache_that_cannot_be_written_says_so(tmp_path):
     (tmp_path / ".claude").write_text("a file where the folder should be", encoding="utf-8")
     note = b.recycle_bin_note(cfg(tmp_path), query=Counting(dict(bytes=GIB, items=1)), now=1e9)
     assert "cache not written" in note
+
+
+@pytest.mark.parametrize("result,expected", [(dict(bytes=50 * GIB, items=9), "50.0 GiB"),
+                                             (OSError("probe failed"), "unavailable (checked")])
+def test_an_unwritable_cache_never_hides_the_finding(tmp_path, result, expected):
+    (tmp_path / ".claude").write_text("a file where the folder should be", encoding="utf-8")
+    note = b.recycle_bin_note(cfg(tmp_path), query=Counting(result), now=1e9)
+    assert expected in note and "cache not written" in note
+
+
+def test_a_cached_warning_says_when_it_was_checked(tmp_path):
+    import time as clock
+    note = b.recycle_bin_note(cfg(tmp_path), query=Counting(dict(bytes=12 * GIB, items=7)), now=1e9)
+    assert "checked {}".format(clock.strftime("%Y-%m-%d %H:%M", clock.localtime(1e9))) in note
+
+
+@pytest.mark.parametrize("bad", ["10", -1, True, None])
+def test_an_invalid_threshold_is_reported_and_never_queries(tmp_path, bad):
+    query = Counting(AssertionError("queried"))
+    note = b.recycle_bin_note(cfg(tmp_path, recycle_bin_warn_gib=bad), query=query, now=1e9)
+    assert "must be a number" in note and query.calls == 0
 
 
 def test_the_session_job_appends_the_bin_note():
