@@ -45,6 +45,7 @@ def world(tmp_path_factory):
     exts.mkdir()
     db = base / "effective.db"
     env = {k: v for k, v in os.environ.items() if not k.startswith("X4_")}
+    env.pop("PYTHONUNBUFFERED", None)
     env.update(X4_REFERENCE=str(ref), X4_EXTENSIONS=str(exts), X4_EFFECTIVE_DB=str(db), X4_MODS=str(base / "mods"),
                PYTHONDONTWRITEBYTECODE="1")
     built = subprocess.run([sys.executable, "-m", "x4validate._effectivecli", "--db", str(db), "build",
@@ -59,9 +60,12 @@ def world(tmp_path_factory):
     big = base / "big.xml.gz"
     big.write_bytes(gzip.compress(head.encode()))
     small = base / "small.xml.gz"
-    small.write_bytes(gzip.compress(b'<savegame><info><save name="s"/><game time="1"/><player money="1"/></info>'
-                                    b'<universe><component macro="ship_1_macro"/></universe></savegame>'))
-    return dict(env=env, db=str(db), big=str(big), small=str(small))
+    small_xml = (b'<savegame><info><save name="s"/><game time="1"/><player money="1"/></info>'
+                 b'<universe><component macro="ship_1_macro"/></universe></savegame>')
+    small.write_bytes(gzip.compress(small_xml))
+    unresolved = base / "unresolved.xml.gz"
+    unresolved.write_bytes(gzip.compress(small_xml.replace(b"ship_1_macro", b"gone_macro")))
+    return dict(env=env, db=str(db), big=str(big), small=str(small), unresolved=str(unresolved))
 
 
 def _argv(world, tool, args):
@@ -72,7 +76,14 @@ def _argv(world, tool, args):
 
 
 def _with_a_reader_that_leaves(world, tool, args, when):
-    proc = subprocess.Popen(_argv(world, tool, args), stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=world["env"])
+    argv = _argv(world, tool, args)
+    mid_write = when == "after one line"
+    if mid_write:
+        argv.insert(1, "-u")  # force writes during the command, then read a single line without prefetching
+    proc = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=world["env"],
+                            bufsize=0 if mid_write else -1,
+                            pipesize=4096 if mid_write and sys.platform == "linux" else -1,
+                            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     got = b""
     if when == "after one line":
         got = proc.stdout.readline()
@@ -108,6 +119,7 @@ EXIT_FLUSH = [
     ("x4effective", ["--help"]),
     ("x4save", ["info", "@small"]),
     ("x4save", ["check", "@small"]),
+    ("x4save", ["check", "@unresolved"]),
 ]
 
 
@@ -122,7 +134,7 @@ def test_a_reader_that_leaves_while_it_prints_is_a_quiet_rc_0(world, tool, args)
 @pytest.mark.parametrize("tool,args", MID_WRITE, ids=lambda v: v if isinstance(v, str) else " ".join(v))
 def test_a_mid_write_case_prints_more_than_a_pipe_holds(world, tool, args):
     """A child that fits in the pipe can finish before the reader leaves, and then the case above tests only the exit.
-    Linux holds 64 KiB in a pipe by default. The twin of that test's name, so the fixture cannot shrink silently."""
+    Linux pins a small pipe in the mid-write case. This twin requires ample output on every platform."""
     _rc, _err, out = _with_a_reader_that_stays(world, tool, args)
     assert len(out) > PIPE_HOLDS * 2, f"{len(out)} bytes fit too easily"
 

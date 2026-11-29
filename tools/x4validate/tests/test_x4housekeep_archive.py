@@ -171,7 +171,7 @@ class ArchiveFolder(Base):
 
     def test_save_inside_refused(self):
         t = self.task()
-        touch(t / "fixtures" / "x.ess")
+        touch(t / "fixtures" / "save_001.xml.gz")
         with self.assertRaises(ha.ArchiveError):
             ha.archive_folder(t, self.nas, self.recycler)
         self.assertFalse(self.nas.exists() and any(self.nas.iterdir()))
@@ -267,7 +267,7 @@ class DoneTest(Base):
 
     def test_save_blocks(self):
         t = self.task()
-        touch(t / "a.skse")
+        touch(t / "save_001.xml.gz")
         self.assertIn("save", self.done(t))
 
     def test_protected_glob_blocks(self):
