@@ -320,3 +320,18 @@ def test_cli_version_is_read_only_and_names_the_current_cleanup_code(tmp_path,ca
     assert h.main(['--config',str(path),'version'])==0
     assert capsys.readouterr().out.strip()==h.cleanup_code_sha256()
     assert list(tmp_path.iterdir())==[path]
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows recycler")
+def test_an_empty_recycler_error_is_never_a_success(tmp_path, monkeypatch):
+    """None is the only success: an exception whose str() is "" must not read as recycled (core #26 re-review)."""
+    h, cfg = entry_config(tmp_path)
+    from modding_harness import windows_recycle
+
+    ok, bad = tmp_path / "ok.bin", tmp_path / "bad.bin"
+    ok.write_bytes(b"a")
+    bad.write_bytes(b"b")
+    monkeypatch.setattr(windows_recycle, "recycle", lambda paths: {str(ok): None, str(bad): ""})
+    result = h.recycle([ok, bad])
+    assert result[str(ok)] is None
+    assert result[str(bad)] and "without a message" in result[str(bad)]

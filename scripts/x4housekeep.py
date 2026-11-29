@@ -1231,7 +1231,10 @@ def recycle(paths) -> dict:
         from modding_harness.windows_recycle import recycle as recycle_items
 
         refused.update(recycle_items(eligible))
-    return refused
+    # None is the only success. An empty or non-string error (an exception whose str() is "") must never read as
+    # recycled to a caller that tests truthiness (review of core #26, 2026-11-29).
+    return {p: (e if e is None or (isinstance(e, str) and e) else
+                "the recycler reported a failure without a message ({!r})".format(e)) for p, e in refused.items()}
 
 
 def _set_readonly(path):
