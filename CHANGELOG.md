@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v4.3.1 — 2026-11-29
 
 - **Packed catalogs accept signed timestamps.** Entries with negative timestamps keep their place in the data stream, so readers use the correct offsets and checksums for later members. ([#29](https://github.com/WingedGuardian/x4-ai-toolkit/issues/29))
 
