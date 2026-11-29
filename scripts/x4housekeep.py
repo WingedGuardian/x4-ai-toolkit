@@ -1492,7 +1492,9 @@ def apply(plan_doc: dict, cfg, only=None, recycler=None, now: float | None = Non
                 left = {str(v): e for v, e in left.items() if e}
                 if left:
                     ha.note_leftovers(Path(a["path"]), left)
-                    print("  PARTIAL  {:<11} {}  ({} item(s) left in place: {}; zip is complete: {})".format(
+                    # An item whose outcome is unknown may already be gone (the recycler says "check the Recycle Bin"):
+                    # say "not confirmed recycled", never "left in place", which would be false for it.
+                    print("  PARTIAL  {:<11} {}  ({} item(s) not confirmed recycled: {}; zip is complete: {})".format(
                         cls, a["path"], len(left), next(iter(left.values())), rec["zip"]))
                     failed += 1
                 else:
