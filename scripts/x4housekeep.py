@@ -1853,7 +1853,7 @@ def _stamp(path):
         st = os.stat(path)
         return st.st_mtime_ns, st.st_size
     except OSError:
-        return None
+        return None  # silent-ok: no readable note file means "this run wrote none", so no Bin note is added
 
 
 def add_bin_note(cfg, state: Path) -> None:
