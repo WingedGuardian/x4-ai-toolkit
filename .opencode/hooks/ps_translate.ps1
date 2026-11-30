@@ -811,7 +811,10 @@ function Translate-Command([CommandAst]$c) {
             if (-not $named) { $splatPositional = $true }
         }
     }
-    if ($WRITERS -contains $name) {
+    # A LOCATION change through an unresolved splat (`Set-Location @p`, `cd @p`, `pushd @p`) leaves every later RELATIVE
+    # path judged in the wrong folder, so it is unknown like a writer's (issue #35 round 5, MEASURED: a denied relative
+    # delete of the reference tree read as advise after `$p | Out-Host; Set-Location @p`).
+    if ($WRITERS -contains $name -or @('set-location', 'push-location') -contains $name) {
         if ($splatUnknown) { Unknown "$raw @${splatUnknown}: splatted parameters that cannot be resolved" }
         if ($splatPositional) { Unknown "${raw}: a splat with a positional argument, whose parameter depends on the splat" }
     }
@@ -1543,7 +1546,9 @@ function Collect-Assignments($ast) {
     foreach ($cm in $ast.FindAll({ param($x) $x -is [CommandAst] }, $true)) {
         $cn = Canon $cm.GetCommandName()
         $els = @($cm.CommandElements)
-        if (@('set-variable', 'new-variable', 'sv', 'nv') -contains $cn) {
+        # Set-Variable/New-Variable (`set`, `sv`, `nv`) and Tee-Object (`tee -Variable p`) can rewrite a variable by
+        # NAME: every string argument they get is treated as a variable name (only splat tables are affected).
+        if (@('set-variable', 'new-variable', 'set', 'sv', 'nv', 'tee-object') -contains $cn) {
             foreach ($el in $els[1..($els.Count - 1)]) {
                 if ($el -is [StringConstantExpressionAst]) { $script:Mutated[(VarKey $el.Value)] = $true }
             }
@@ -1562,6 +1567,26 @@ function Collect-Assignments($ast) {
         if ($im.Expression -is [VariableExpressionAst] -and
             @('add', 'remove', 'clear', 'set_item', 'insert', 'append', 'appendline') -contains $mn) {
             $script:Mutated[(VarKey $im.Expression.VariablePath.UserPath)] = $true
+        }
+    }
+    # A common -...Variable parameter supplied through ANOTHER splat (`$q=@{OutVariable='p'}; Get-Item @q ...`).
+    foreach ($ht in $ast.FindAll({ param($x) $x -is [HashtableAst] }, $true)) {
+        foreach ($kv in $ht.KeyValuePairs) {
+            $kn = @(Vals $kv.Item1) | Select-Object -First 1
+            if (-not $kn) { continue }
+            $kn = $kn.ToLowerInvariant()
+            if (-not ($kn.EndsWith('variable') -or @('ov', 'pv', 'ev', 'wv', 'iv') -contains $kn)) { continue }
+            foreach ($sv in $kv.Item2.FindAll({ param($x) $x -is [StringConstantExpressionAst] }, $true)) {
+                $script:Mutated[(VarKey ($sv.Value.TrimStart('+')))] = $true
+            }
+        }
+    }
+    # A variable piped into a later stage (`$p | % { $_.Path = ... }`): the stage gets the object itself as $_.
+    foreach ($pl in $ast.FindAll({ param($x) $x -is [PipelineAst] }, $true)) {
+        $first = @($pl.PipelineElements)[0]
+        if (@($pl.PipelineElements).Count -gt 1 -and $first -is [CommandExpressionAst] -and
+            $first.Expression -is [VariableExpressionAst]) {
+            $script:Mutated[(VarKey $first.Expression.VariablePath.UserPath)] = $true
         }
     }
     # An alias shares the object: `$q = $p; $q.Path = ...` changes $p too. Spread marks both ways to a fixed point.

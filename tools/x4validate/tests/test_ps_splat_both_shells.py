@@ -81,6 +81,12 @@ OTHER = "C:" + chr(92) + "g" + chr(92) + "other"
     "$p=@{Path='" + OTHER + "'}; $q=$p; [void]$q.Add('LiteralPath','" + FILE + "'); Remove-Item @p",
     "$script:p=@{Path='" + OTHER + "'}; $script:p.Path='" + FILE + "'; Remove-Item @p",     # a scope prefix
     "$p=@{Path='" + OTHER + "'}; Set-Variable p @{Path='" + FILE + "'}; Remove-Item @p",
+    # round 5 (the Skyrim toolkit's shapes): more ways a splat table is rewritten
+    "$p=@{Path='" + OTHER + "'}; set p @{Path='" + FILE + "'}; Remove-Item @p",
+    "$p=@{Path='" + OTHER + "'}; @{Path='" + FILE + "'} | tee -Variable p; Remove-Item @p",
+    "$p=@{Path='" + OTHER + "'}; $q=@{OutVariable='p'}; Get-Item @q '" + FILE + "'; Remove-Item @p",
+    "$p=@{Path='" + OTHER + "'}; $p | % { $_.Path = '" + FILE + "' }; Remove-Item @p",
+    "$p=@{Path='" + OTHER + "'}\n$p | ForEach-Object { $_['Path'] = '" + FILE + "' }\nRemove-Item @p",
     # the producer and hashtable-value pieces, which no test pinned
     "$p=@{Path='" + FILE + "'}; (Get-Item @p).Delete()",
     "$p=@{Path='" + SAVE + "'}; foreach ($f in Get-ChildItem @p) { $f.Delete() }",
@@ -140,6 +146,26 @@ def test_a_module_qualified_cmdlet_is_still_recognised(translate, cmdlet, want):
     """round 2 B1: LeafName must split on a backslash too, or a module-qualified cmdlet is opaque (deny -> allow)."""
     sh, unknown = translate(cmdlet + " '" + REF + "'" + (" -Value x" if "Content" in cmdlet else ""))
     assert want in sh and REF in sh, (sh, unknown)
+
+
+@pytest.mark.parametrize("command", [
+    "$p=@{Path='" + SAVE + "'}; $p | Out-Host; Set-Location @p; Remove-Item 'a.xml.gz'",
+    "$p=@{Path='" + SAVE + "'}; set p 1; Set-Location @p; Remove-Item 'a.xml.gz'",
+    "$p=@{Path='" + SAVE + "'}; $p | Out-Host; Push-Location @p; Remove-Item 'a.xml.gz'",
+    "$p=@{LiteralPath='" + SAVE + "'}; $p | Out-Host; cd @p; Remove-Item 'a.xml.gz'",
+    "$p=@{Path='" + SAVE + "'}; $p.Path += ''; Set-Location @p; Remove-Item 'a.xml.gz'",
+])
+def test_an_unresolved_splat_on_a_location_change_is_unknown(translate, command):
+    """Round 5: a Set-Location/Push-Location/cd whose splat cannot be read must not be dropped silently -- the relative
+    delete after it would be judged in the wrong folder (deny -> advise, measured)."""
+    sh, unknown = translate(command)
+    assert unknown, sh
+
+
+def test_a_resolved_splat_on_a_location_change_still_moves_there(translate):
+    """The translator emits the `cd` and the relative delete; the guard resolves the second against the first."""
+    sh, unknown = translate("$p=@{Path='" + SAVE + "'}; Set-Location @p; Remove-Item 'a.xml.gz'")
+    assert "cd '" + SAVE + "'" in sh and unknown == [], (sh, unknown)
 
 
 def test_a_named_value_after_a_splat_is_still_named(translate):
