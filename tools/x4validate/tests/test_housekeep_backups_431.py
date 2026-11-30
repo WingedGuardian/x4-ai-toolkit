@@ -7,6 +7,8 @@ test_housekeep_backups.py; the Recycle Bin is faked throughout.
 import json
 import os
 from pathlib import Path
+import time
+import zipfile
 
 import pytest
 
@@ -47,9 +49,19 @@ def test_a_network_source_is_never_probed_and_says_it_could_not_measure(monkeypa
     assert b.source_reads_recorded(tmp_path) == b.NO_READ_PROBE and not made
 
 
-def test_a_retry_after_a_failed_apply_is_not_refused_for_housekeeps_own_reads(setup):  # noqa: F811
+def test_a_retry_after_a_failed_apply_is_not_refused_for_housekeeps_own_reads(setup, monkeypatch):  # noqa: F811
     """The zip reads each member without recording it, so a retry of the same plan is not "read since the plan"."""
     source, cfg, recycler = setup
+
+    def recorded_open(file, mode='r', *args, **kwargs):
+        # An ordinary read is recorded, as NTFS does with last-access updates on. Set here, not left to the volume:
+        # CI's Windows runners do not record reads, so `ZipFile.write`'s own read would go unnoticed there.
+        if 'r' in mode and not isinstance(file, int):
+            st = os.stat(file)
+            os.utime(file, ns=(time.time_ns(), st.st_mtime_ns))
+        return open(file, mode, *args, **kwargs)
+
+    monkeypatch.setattr(zipfile, 'open', recorded_open, raising=False)
     doc = b.plan(cfg)
 
     def refuses(paths):
@@ -59,19 +71,20 @@ def test_a_retry_after_a_failed_apply_is_not_refused_for_housekeeps_own_reads(se
     assert rows and all(r['recycled'] for r in rows)
 
 
-@pytest.mark.real_reads_probe
 def test_where_housekeeps_reads_cannot_be_hidden_the_generation_is_kept_and_says_why(setup, monkeypatch):  # noqa: F811
     """open_unrecorded falls back to an ordinary read (another owner's file, an ACL): a later read by someone else
     could not be told apart from housekeep's own (review round 3: carrying its own look forward hid real reads for
     NTFS's 1-hour, relatime's 24-hour window), so the generation is kept with a named reason."""
     source, cfg, recycler = setup
-    b._READS_RECORDED.clear()
-    if b.source_reads_recorded(source) != '':
-        # housekeep notices its own read only through the recorded read time; where the drive records none (a CI
-        # runner) the planner keeps every generation for that reason instead (tested above), so this cannot be shown
-        pytest.skip("this volume does not record reads, so housekeep's own read cannot be recorded here")
     helper = b._reads_helper()
-    monkeypatch.setattr(helper, 'open_unrecorded', lambda path: open(path, 'rb'))
+    def recorded_open(path):
+        # The fallback's read is recorded, as NTFS does with last-access updates on. Set here, not left to the
+        # volume: CI's Windows runners do not record reads, so a real read would leave atime unchanged.
+        st = os.stat(path)
+        os.utime(path, ns=(time.time_ns(), st.st_mtime_ns))
+        return open(path, 'rb')
+
+    monkeypatch.setattr(helper, 'open_unrecorded', recorded_open)
     for d in source.iterdir():
         for f in d.rglob('*'):
             if f.is_file():
