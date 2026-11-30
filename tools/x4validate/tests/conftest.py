@@ -560,12 +560,23 @@ def _fresh_effective_index():
 
 # ---------------------------------------------------------------- the cold backup vault's read probe (4.3.1)
 @pytest.fixture(autouse=True)
-def _backup_sources_record_reads(request, monkeypatch):
+def _backup_sources_record_reads(request):
     """The cold-backup planner keeps every source on a drive that records no reads (shared housekeep_backups.py,
     4.3.1). A CI runner may have last-access updates off, which would keep every fixture backup and test nothing; a
-    test that checks the probe itself or the refusal is marked `real_reads_probe`. '' = reads are recorded."""
+    test that checks the probe itself or the refusal is marked `real_reads_probe`. '' = reads are recorded.
+
+    Its own MonkeyPatch, never the `monkeypatch` fixture: requesting that here would create it before a test's
+    `tmp_path` and undo it after, so a test's Path patches would still be in force while its tmp_path is removed
+    (Skyrim toolkit CI, 29423ac)."""
     if request.node.get_closest_marker("real_reads_probe"):
+        yield
         return
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        _stub_read_probes(monkeypatch)
+        yield
+
+
+def _stub_read_probes(monkeypatch):
     import types
 
     def planner(value):
