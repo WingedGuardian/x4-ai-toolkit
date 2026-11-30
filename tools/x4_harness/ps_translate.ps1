@@ -1638,6 +1638,29 @@ function Collect-Assignments($ast) {
             if ($null -eq $old -or $null -eq $val -or (($old -join "`n") -ne ($val -join "`n"))) { $script:Assign[$key] = $null }
         } else { $script:Assign[$key] = $val }
     }
+    # 4.3.2: `$t += <value>` APPENDS to every value `$t` is known to hold, and the old values STAY (a union), in source
+    # order. MEASURED on 4.3.1: `$t='<..>\refer'; $t+='ence'; Remove-Item $t -Recurse` was ALLOWED on pwsh 7 and 5.1,
+    # because `+=` was skipped and `$t` kept a start that lies outside every root, while the literal spelling denies.
+    # Keeping the old values means a stale reading that protected still protects (round 3: `$t+=''; cmd /c del $t`).
+    # A start that is not known (ambiguous, or never assigned a literal) is left as it is; more than 64 values reads
+    # as ambiguous, so VarValue falls back to every assigned expression.
+    $appends = @($ast.FindAll({ param($x) $x -is [AssignmentStatementAst] -and $x.Operator -eq [TokenKind]::PlusEquals -and
+                                $x.Left -is [VariableExpressionAst] }, $true) | Sort-Object { $_.Extent.StartOffset })
+    foreach ($as in $appends) {
+        $key = (VarKey $as.Left.VariablePath.UserPath)
+        if (-not $script:Assign.ContainsKey($key) -or $null -eq $script:Assign[$key]) { continue }
+        if ($as.Right -isnot [CommandExpressionAst] -or $as.Right.Expression -is [HashtableAst]) { continue }
+        $suffix = @(Vals $as.Right.Expression)
+        if ($suffix.Count -ne 1) { continue }
+        $new = New-Object Collections.Generic.List[string]
+        foreach ($o in @($script:Assign[$key])) { if (-not $new.Contains([string]$o)) { $new.Add([string]$o) } }
+        foreach ($o in @($script:Assign[$key])) {
+            $v = [string]$o + [string]$suffix[0]
+            if (-not $new.Contains($v)) { $new.Add($v) }
+        }
+        if ($new.Count -gt 64) { $script:Assign[$key] = $null; continue }
+        $script:Assign[$key] = [string[]]$new.ToArray()
+    }
     # Round 3: only a SPLAT TABLE becomes ambiguous (a splat of it is then unresolved, and the guard asks). A plain
     # variable keeps the reading it had before issue #35: marking it opaque turned some stale-but-protected
     # readings from deny into allow (`$t+=''; cmd /c del $t`) and made ordinary `+=` scripts ask on every run.

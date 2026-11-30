@@ -7917,6 +7917,92 @@ def _extensions_spelled(text: str) -> str:
     return _EXTENSIONS_VAR.sub(lambda m: root if quote.get(m.start()) else _sh_quote(root), text)
 
 
+#: `NAME+=VALUE` (bash appends; `NAME+=(...)` appends array elements) and a value that names its own variable
+#: (`t="$t/save"`, `t=${t}x`). The assignment table keeps LAST-wins and never reads either.
+_APPEND_ASSIGN = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)\+=(.*)$", re.S)
+_BUILT_VALUES_MAX = 64
+
+
+def _self_ref(name: str):
+    return re.compile(r"\$\{" + name + r"\}|\$" + name + r"(?![A-Za-z0-9_])")
+
+
+def _built_values(segs: list) -> dict:
+    """NAME -> the value bash BUILDS for it, in order, where `+=` or a self-referencing assignment changed it.
+
+    4.3.2. MEASURED on 4.3.1: `t='<..>/refer'; t+='ence'; rm -rf "$t"` and `t='<parent>'; t="$t/reference"; rm -rf "$t"`
+    were ALLOWED (the table kept `<..>/refer`, a folder no rule protects, and a self-reference stays unresolved with no
+    root in its text), while the literal spelling of the same folder denies. Only names changed that way are returned;
+    an append to a name with no known value starts from `${NAME}`, so it stays unresolved exactly as before."""
+    cur: dict = {}
+    built: set = set()
+    for seg in segs:
+        for tok, _q in tokens(seg):
+            m = _APPEND_ASSIGN.match(tok)
+            if m:
+                name, value = m.group(1), m.group(2)
+                if value.startswith("("):
+                    continue                                     # an array append: read from the raw segment below
+                cur[name] = cur.get(name, "${" + name + "}") + value
+                built.add(name)
+                continue
+            m = re.match(r"^([A-Za-z_][A-Za-z0-9_]*)=(.*)$", tok, re.S)
+            if not m:
+                continue
+            name, value = m.group(1), m.group(2)
+            ref = _self_ref(name)
+            if name in cur and ref.search(value):
+                value = ref.sub(lambda _m, v=cur[name]: v, value)
+                built.add(name)
+            cur[name] = value
+        for m in re.finditer(r"(?:^|\s)([A-Za-z_][A-Za-z0-9_]*)(\+?)=\(", seg):
+            close = _match_paren(seg, m.end() - 1)
+            if close <= 0:
+                continue
+            name, items = m.group(1), seg[m.end():close].strip()
+            if m.group(2):
+                prev = cur.get(name, "")
+                inner = prev[1:-1].strip() if prev.startswith("(") and prev.endswith(")") else ""
+                cur[name] = "(" + (inner + " " if inner else "") + items + ")"
+                built.add(name)
+            else:
+                cur[name] = "(" + items + ")"
+    # A value that still names its own variable started from nothing known (`read t; t+=/x`): it stays unresolved
+    # exactly as before, and writing it out would only nest `${t}` inside itself on every further reading.
+    return {n: cur[n] for n in sorted(built)
+            if n in cur and len(cur[n]) < 4096 and not _self_ref(n).search(cur[n])}
+
+
+def _built_value_reading(cmd: str, segs: list) -> str:
+    """The command with each variable `_built_values` read written out as its built value. ADDITIVE like every reading:
+    the command as written is still judged as before, so a stale reading that protected keeps protecting
+    (`t=<ref>; false && t+=/x; rm -rf "$t"` still denies)."""
+    if "+=" not in cmd and not re.search(r"(?:^|[\s;&|(])([A-Za-z_][A-Za-z0-9_]*)=[^;&|\n]*\$\{?\1(?![A-Za-z0-9_])", cmd):
+        return cmd
+    built = _built_values(segs)
+    if not built or len(built) > _BUILT_VALUES_MAX:
+        return cmd
+    quote = {i: kind for i, _c, _inq, kind in _qwalk(cmd)}
+    text = cmd
+    for name, value in built.items():
+        elems = _array_elements(value)
+        def spell(m, value=value, elems=elems):
+            if quote.get(m.start()) in ("'", "$'"):
+                return m.group(0)                                # bash expands nothing inside single quotes
+            if elems:
+                # One word per element. Inside double quotes the quote is closed around them (`"" 'a' 'b' ""`), or
+                # the elements would join into one word naming no folder.
+                words = " ".join(_sh_quote(e) for e in elems)
+                return '" ' + words + ' "' if quote.get(m.start()) else words
+            return value if quote.get(m.start()) else _sh_quote(value)
+        arr = re.compile(r"\$\{" + name + r"\[[@*]\]\}")
+        quote = {i: kind for i, _c, _inq, kind in _qwalk(text)}
+        text = arr.sub(spell, text)
+        quote = {i: kind for i, _c, _inq, kind in _qwalk(text)}
+        text = _self_ref(name).sub(spell, text)
+    return text
+
+
 def _value_readings(cmd: str, segs: list) -> list:
     """The command again with `${P@X}` and zsh's flagged forms read as plain expansions and each
     `printf -v`/`read <<<` variable written out as its value. ADDITIVE, like every reading here: the command as written is still
@@ -7929,7 +8015,11 @@ def _value_readings(cmd: str, segs: list) -> list:
             for name, value in _builtin_assignment(seg).items():
                 text = re.sub(r"\$\{" + name + r"\}|\$" + name + r"(?![A-Za-z0-9_])",
                               lambda _m, v=value: v, text)
-    return [text] if text != cmd else []
+    out = [text] if text != cmd else []
+    built = _built_value_reading(cmd, segs)
+    if built != cmd and built not in out:
+        out.append(built)
+    return out
 
 
 def _program_carrier_readings(seg: str, v: str, vt: str, prev) -> list:

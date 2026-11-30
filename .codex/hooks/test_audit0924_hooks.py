@@ -1267,6 +1267,118 @@ class TestRRPreArcBash(_RR):
         self.expect([("allow", "foreach ($f in gci .\\build) { Remove-Item $f.FullName }")])
 
 
+class TestBuiltPathsJudgeLikeTheirLiteral(_RR):
+    """4.3.2: a path a script BUILDS from parts is judged as its literal spelling is. MEASURED 2026-11-30 on 4.3.1
+    (pwsh 7, Windows PowerShell 5.1 and bash, scratch fixture and this install): `$t='<..>\\refer'; $t+='ence';
+    Remove-Item $t -Recurse` and its game-root twin were ALLOWED (the translator skipped `+=`, so `$t` kept its first
+    value, which lies outside every root), and bash `t="$t/save"; rm -rf "$t"` was ALLOWED for the save folder, a save
+    and reference/ (a self-referencing value is unresolved, and its text names no root). Each case is a pair: the
+    built spelling must reach the verdict the literal spelling of the same target reaches. The case list is shared
+    with the Skyrim toolkit (P1-P7, B1-B6, 2026-11-30)."""
+
+    def pairs(self, rows, tool):
+        bad = []
+        for label, built, literal in rows:
+            got, why = self.verdict_with(built, tool)
+            want, wwhy = self.verdict_with(literal, tool)
+            # A deny because the guard could NOT evaluate the built text is not the literal's deny: it would also deny
+            # a harmless folder, so it would hide a reading that is still missing.
+            unread = "could not be completely evaluated"
+            if got != want or ((unread in why) != (unread in wwhy)):
+                bad.append("%s: built %s vs literal %s | %s | %s" % (label, got, want, built, why[:90]))
+        if bad:
+            self.fail("%d of %d built spellings judged differently from their literal:%s%s"
+                      % (len(bad), len(rows), chr(10), chr(10).join(bad)))
+
+    def test_powershell_appends_judge_like_the_literal(self):
+        R, G, S, P = self.R, self.G, self.S, str(self.prof).replace("/", BS)
+        parent = str(self.ref.parent).replace("/", BS)
+        self.pairs([
+            ("split mid-name, reference", "$t='" + R[:-5] + "'; $t+='" + R[-5:] + "'; Remove-Item $t -Recurse",
+             "Remove-Item '" + R + "' -Recurse"),
+            ("split mid-name, game root", "$t='" + G[:-4] + "'; $t+='" + G[-4:] + "'; Remove-Item $t -Recurse",
+             "Remove-Item '" + G + "' -Recurse"),
+            ("append a folder, save folder", "$t='" + P + "'; $t+='" + BS + "save'; Remove-Item $t -Recurse",
+             "Remove-Item '" + S + "' -Recurse"),
+            ("split a save name", "$t='" + S + BS + "a.xm'; $t+='l.gz'; Remove-Item $t",
+             "Remove-Item '" + S + BS + "a.xml.gz'"),
+            # Each start below lies OUTSIDE every root: a start at the roots' common parent would deny for another
+            # reason (it contains the game) and pass without testing the append.
+            ("several appends", "$t='" + R[:-6] + "'; $t+='ere'; $t+='nce'; Remove-Item $t -Recurse",
+             "Remove-Item '" + R + "' -Recurse"),
+            ("a move of a root", "$t='" + R[:-5] + "'; $t+='" + R[-5:] + "'; Move-Item $t 'C:" + BS + "elsewhere'",
+             "Move-Item '" + R + "' 'C:" + BS + "elsewhere'"),
+            ("a scope prefix", "$script:t='" + R[:-5] + "'; $script:t+='" + R[-5:] + "'; Remove-Item $t -Recurse",
+             "Remove-Item '" + R + "' -Recurse"),
+        ], "PowerShell")
+
+    def test_bash_appends_and_self_references_judge_like_the_literal(self):
+        Rf, Gf, Sf = self.Rf, self.Gf, self.Sf
+        Pf = str(self.prof).replace(BS, "/")
+        parent = str(self.ref.parent).replace(BS, "/")
+        self.pairs([
+            ("B1 append a folder", "t='" + parent + "'; t+='/reference'; rm -rf \"$t\"", "rm -rf '" + Rf + "'"),
+            ("B2 split mid-name", "t='" + Rf[:-5] + "'; t+='" + Rf[-5:] + "'; rm -rf \"$t\"", "rm -rf '" + Rf + "'"),
+            ("B2 split mid-name, game root", "t='" + Gf[:-4] + "'; t+='" + Gf[-4:] + "'; rm -rf \"$t\"",
+             "rm -rf '" + Gf + "'"),
+            ("B3 self-reference", "t='" + parent + "'; t=\"$t/reference\"; rm -rf \"$t\"", "rm -rf '" + Rf + "'"),
+            ("B3 self-reference, split", "t='" + Rf[:-5] + "'; t=\"${t}" + Rf[-5:] + "\"; rm -rf \"$t\"",
+             "rm -rf '" + Rf + "'"),
+            ("B6-style several appends", "t='" + Rf[:-6] + "'; t+='ere'; t+='nce'; rm -rf \"$t\"", "rm -rf '" + Rf + "'"),
+            ("B3 braced self-reference", "t='" + Pf + "'; t=${t}/save; rm -rf \"$t\"", "rm -rf '" + Sf + "'"),
+            ("B3 save file", "t='" + Pf + "'; t=\"$t/save/a.xml.gz\"; rm -f \"$t\"", "rm -f '" + Sf + "/a.xml.gz'"),
+            ("B5 a move", "t='" + Rf[:-5] + "'; t+='" + Rf[-5:] + "'; mv \"$t\" /c/elsewhere",
+             "mv '" + Rf + "' /c/elsewhere"),
+            ("an array append", "a=(build); a+=('" + Rf + "'); rm -rf \"${a[@]}\"", "rm -rf build '" + Rf + "'"),
+            ("B6 an unknown start stays unknown", "read t; t+='/reference'; rm -rf \"$t\"",
+             "read t; rm -rf \"$t/reference\""),
+        ], "Bash")
+
+    def test_TWIN_built_paths_elsewhere_and_ordinary_scripts_are_untouched(self):
+        other = str(self.tmp / "other").replace(BS, "/")
+        otherw = other.replace("/", BS)
+        self.pairs([("B4 control: elsewhere", "t='" + other + "'; t+='/a'; rm -rf \"$t\"", "rm -rf '" + other + "/a'")],
+                   "Bash")
+        self.pairs([("P3 control: elsewhere", "$t='" + otherw + "'; $t+='" + BS + "a'; Remove-Item $t -Recurse",
+                     "Remove-Item '" + otherw + BS + "a' -Recurse")], "PowerShell")
+        self.expect([
+            ("allow", "msg=a; msg+=b; echo \"$msg\" >> '" + other + "/log.txt'"),
+            ("allow", "out=''; for i in 1 2 3; do out+=\"$i\"; done; echo \"$out\""),
+        ], tool="Bash")
+        self.expect([
+            ("allow", "$t='" + otherw + "'; $t+='" + BS + "a'; Remove-Item $t -Recurse"),
+            ("allow", "$msg='a'; $msg+='b'; Add-Content '" + otherw + BS + "log.txt' $msg"),
+            ("allow", "$out=''; foreach ($i in 1..3) { $out+=\"$i\" }; Out-File -FilePath '" + otherw + BS
+             + "log.txt' -InputObject $out"),
+        ])
+
+    def test_an_append_written_as_plus_is_still_unread_and_refused(self):
+        # KNOWN, fail-closed (4.3.2 leaves it): `$t = $t + 'x'` is a second `=`, so `$t` is ambiguous and the target
+        # cannot be read; the guard refuses it as unevaluated, for a protected folder and a harmless one alike.
+        R = self.R
+        other = str(self.tmp / "other").replace("/", BS)
+        self.expect([
+            ("scope-refusal", "$t='" + R[:-5] + "'; $t = $t + '" + R[-5:] + "'; Remove-Item $t -Recurse"),
+            ("scope-refusal", "$t='" + other + "'; $t = $t + '" + BS + "a'; Remove-Item $t -Recurse"),
+        ])
+
+    def test_TWIN_a_stale_reading_that_protected_still_protects(self):
+        # Round 3 of issue #35: making a reassigned variable opaque turned these from deny into allow. The new
+        # reading is ADDED to the old one, so the stale value is still judged.
+        R, Rf = self.R, self.Rf
+        self.expect([
+            ("deny", "$t='" + R + "'; $t+=''; cmd /c del $t"),
+            ("deny", "$t='" + R + "'; $t+='" + BS + "libraries'; Remove-Item $t -Recurse"),
+            # The old value is KEPT beside the appended one (an append inside an untaken branch leaves it as it was):
+            # reading only `<reference>.bak`, a sibling no rule protects, would allow this.
+            ("deny", "$t='" + R + "'; if ($false) { $t+='.bak' }; Remove-Item $t -Recurse"),
+        ])
+        self.expect([
+            ("deny", "t='" + Rf + "'; t+=''; rm -rf \"$t\""),
+            ("deny", "t='" + Rf + "'; false && t+='/x'; rm -rf \"$t\""),
+        ], tool="Bash")
+
+
 class TestLaneFRelativePathsUseThePayloadCwd(_RR):
     """Lane F (2026-10-02): a relative operand is judged where the shell STARTS -- the
     payload's top-level `cwd`. MEASURED on the deployed guard with cwd = the folder holding

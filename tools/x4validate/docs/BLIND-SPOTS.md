@@ -489,6 +489,7 @@ memory or from another session -- a remembered id was stale within a day here.
 | F387 | Re-adds x4compat still does not see: a removed NESTED node added back, a re-add in a non-library file (macros, md, aiscripts), and a complete (non-`<diff>`) library file redefining an entry a mod removed | **BLIND SPOT (measured)** · PRE-ARC | independent review 2026-11-17, one fixture each (ware/price; macro m1; a full union file): 0 rows, while the store names the re-adder's value | FIXED 2026-11-18 (4.3): nested keyed nodes (parent identity + key), macro/component/md/aiscript files, and complete union files re-defining a removed entry; only `<remove>`-then-add revives (a `<replace>` never does) and a `{page,id}` name is no identity (user decisions 2026-11-18). Live: +10 advisory re-add rows (all declared); HARD 230 -> 262, of which +41/-5 one mod's own remove-and-re-add of connections over another mod's `@tags` edits, -4 rows moved to advisory |
 | F388 | `test_workflow_ownership` accepted `timeout-minutes: N # comment`, which the shared ci-policy contract (`ci/contracts.py` `field()`) reads as unbounded and rejects | **DEFECT (measured)** · IN-ARC (4.2.0 round) | Fast checks went red in 6 s on run 44275072194 after a 2 h local gate; 1 regex, 2 workflow files | FIXED 2026-11-18: the regex mirrors `field()`; RED test plus the old regex re-planted as a control; the pre-push preflight now runs the pinned contract itself |
 | F389 | The cross_tool input snapshot is name-only for non-XML files: loose non-XML files are 0-byte stubs and non-XML catalog members keep their line but not their bytes; its proof checks the reference only through the survey digest; `_resolve` falls back to `GAME_ROOT/extensions/<name>` for a folder that is not an overlay, which reads live inside the snapshot world | **SCOPE LIMIT (read)** · IN-ARC (4.3) | READ `_inputs.py`; the fallback path not measured (INFERRED rare); a zeroed member keeps its original md5, so a read of it fails loudly rather than returning nothing | OPEN, disclosed: a check that needs non-XML bytes inside the world refuses (md5) instead of answering; x4fresh's "snapshot-backed" label does not re-hash, cross_tool's proof does |
+| F392 | A path a script BUILT from parts was judged by its first part: PowerShell `$t+=` was skipped and bash knew only `NAME=`, so `$t='<..>/refer'; $t+='ence'` and bash `t="$t/save"` read as a folder no rule protects | **FIXED (measured)** · PRE-ARC · 4.3.2 | recursive deletes of reference/, the game folder and the save folder ALLOWED on PowerShell 7 and 5.1 and bash (MEASURED 2026-11-30, scratch fixture and this install); after the fix 794 replayed verdicts, 0 weaker, 36 stronger | FIXED: PowerShell `+=` widens the values (old kept); bash gets an additive built-value reading. Left, fail-closed: `$t = $t + 'x'` is refused as unevaluated |
 | F391 | A reused pre-push pass record (the gate skipping the hook suites when no guard path changed) rests on: the shared ci-policy contract fetched at its pinned SHA over TLS with the `.git` cache trusted; a toolchain record of uv's and the project's Python only (not the PATH Python or Git Bash the hook suites run under); a clean-tree check that ignores gitignored inputs shared across worktrees (`x4-paths.env`, `KNOWLEDGEBASE.local.md`); guard paths derived one level deep (what hook-run scripts import, e.g. `x4validate._paths`, is not covered) | **SCOPE LIMIT (read)** · IN-ARC (4.3) | 4 named gaps from the 4.3 release review; none measured as having caused a false reuse | OPEN, disclosed: CI runs every hook suite on every release head regardless |
 | F390 | `test_freshcli.py::test_only_the_requested_artifacts_decide_the_exit_code` called `rebuild(("x4eff",))` without stubbing the builder, so on a configured machine with Java it ran the real `build-effective.sh` | **DEFECT (measured)** · PRE-ARC | 2026-11-18, the 4.3 snapshot lane: one real x4eff build started from a test run and was stopped by hand (it wrote into that worktree's BaseX home only) | FIXED 2026-11-18: the `sd` fixture fails any test that reaches the real `fc.builder`; with the guard alone exactly that test failed; its stub builder exits 1 |
 | F365 | `_merge` modelled `<add pos="append">` as an append; the engine skips the node | **FIXED (measured)** · PRE-ARC | 11 of 5,772 installed `<add>` ops (233 mods), all in one diagnostic mod; the game dropped all 11 while validation was clean | `tests/test_merge_add_pos.py`; changes `_merge`, so the engine fingerprint moves |
@@ -14296,3 +14297,29 @@ which differ between worktrees sharing one record store (`x4-paths.env`, `KNOWLE
 `session-canary.sh`); (4) the guard paths are derived one level deep from the hook files, so a module a hook-run script
 imports (`x4validate._paths` via `x4canary`/`x4lock`) is not covered. READ from the 4.3 release review; none measured as
 having caused a false reuse. CI runs every hook suite on every release head, so this narrows only the local gate.
+
+
+## F392 - a path built from parts was judged by its first part · **DEFECT (measured)** · PRE-ARC · confidence 95% · FIXED 2026-11-30 (4.3.2)
+
+MEASURED 2026-11-30 on 4.3.1 through `protect-bash.sh` (a scratch fixture with the protected folders apart from one
+another, and this install's real folders; nothing executed, the hook judged the text), on PowerShell 7 and Windows
+PowerShell 5.1 alike: `$t='<..>
+efer'; $t+='ence'; Remove-Item $t -Recurse` was ALLOWED for `reference/`, the same
+split of the game folder was ALLOWED, and bash `t="$t/save"; rm -rf "$t"` was ALLOWED for the save folder, a single save
+and `reference/`. The plain spelling of each is refused. Cause (READ): `ps_translate.ps1` Collect-Assignments read only
+`=` assignments, so `$t` kept its first value, which lies outside every root; bash `assignments()` (`hook_facts.py`)
+knows only `NAME=`, and a value naming its own variable stays unresolved with no root in its text, so the cautious
+branch had nothing to match. Where the first part already lies inside a root (the profile), the guard asked or denied,
+so most PowerShell save deletes were still caught.
+
+Fixed in 4.3.2: PowerShell `+=` widens the values a variable can hold (old values kept, at most 64), so a stale reading
+that protected still protects; bash gets an ADDITIVE reading (`_built_value_reading`) that writes out each `+=`,
+`NAME+=(...)` and self-referencing value in order, while the command as written is judged as before. A start that is
+not known (`read t; t+=/x`) is left unresolved, as before. Held by `TestBuiltPathsJudgeLikeTheirLiteral` (each built
+spelling must reach its literal spelling's verdict, and an "unevaluated" deny does not count as a match); a mutant that
+drops the old values fails its twin. Replay of 794 verdicts (the issue #35 round-5 cases and this fix's own, both
+PowerShells): 0 weaker, 36 stronger, each an intended built path. The same gap was measured in the Skyrim toolkit's
+guard (shared test list P1-P7, B1-B6).
+
+Left as it was (fail-closed): `$t = $t + 'x'` is a second `=`, so `$t` is ambiguous and the target unreadable; the
+guard refuses it as unevaluated, for a harmless folder too (`test_an_append_written_as_plus_is_still_unread_and_refused`).
