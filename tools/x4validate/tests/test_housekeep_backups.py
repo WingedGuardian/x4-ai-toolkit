@@ -324,6 +324,9 @@ def test_x4_entry_point_preserves_protections_in_opt_in_tier(setup, monkeypatch,
     spec = importlib.util.spec_from_file_location('cold_entry', ROOT/'scripts/x4housekeep.py')
     entry = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(entry)
+    # entry loads its own copy of housekeep_backups after conftest's stub ran; stub that copy too, or a drive that
+    # records no reads (a CI runner) keeps every generation for that reason and the tracked-file reason is never reached
+    monkeypatch.setattr(entry.certainty, 'source_reads_recorded', lambda folder: '')
     monkeypatch.setattr(entry, 'tracked_files', lambda root:{entry._key(source/'oldest/script.py')})
     config_path = Path(cfg['root'])/'housekeep.json'
     config_path.write_text(json.dumps(dict(root=str(cfg['root']), backup_archive=cfg['backup_archive'])))

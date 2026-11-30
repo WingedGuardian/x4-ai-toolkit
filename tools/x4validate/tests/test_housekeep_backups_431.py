@@ -59,11 +59,17 @@ def test_a_retry_after_a_failed_apply_is_not_refused_for_housekeeps_own_reads(se
     assert rows and all(r['recycled'] for r in rows)
 
 
+@pytest.mark.real_reads_probe
 def test_where_housekeeps_reads_cannot_be_hidden_the_generation_is_kept_and_says_why(setup, monkeypatch):  # noqa: F811
     """open_unrecorded falls back to an ordinary read (another owner's file, an ACL): a later read by someone else
     could not be told apart from housekeep's own (review round 3: carrying its own look forward hid real reads for
     NTFS's 1-hour, relatime's 24-hour window), so the generation is kept with a named reason."""
     source, cfg, recycler = setup
+    b._READS_RECORDED.clear()
+    if b.source_reads_recorded(source) != '':
+        # housekeep notices its own read only through the recorded read time; where the drive records none (a CI
+        # runner) the planner keeps every generation for that reason instead (tested above), so this cannot be shown
+        pytest.skip("this volume does not record reads, so housekeep's own read cannot be recorded here")
     helper = b._reads_helper()
     monkeypatch.setattr(helper, 'open_unrecorded', lambda path: open(path, 'rb'))
     for d in source.iterdir():
