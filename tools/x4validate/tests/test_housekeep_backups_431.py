@@ -41,13 +41,20 @@ def test_the_read_probe_runs_on_the_sources_own_drive_and_leaves_nothing(setup, 
 
 @pytest.mark.real_reads_probe
 def test_a_network_source_is_never_probed_and_says_it_could_not_measure(monkeypatch, tmp_path):
+    """Refused on the path alone: no probe folder is made and Windows is not even asked about the drive (asking
+    can wait on the network). A reserved .invalid host, so nothing here can reach a real share."""
     b._READS_RECORDED.clear()
     made = []
-    import tempfile
-    monkeypatch.setattr(tempfile, 'TemporaryDirectory', lambda **k: made.append(k) or (_ for _ in ()).throw(OSError()))
-    monkeypatch.setattr(Path, 'resolve', lambda self, strict=False: Path('//hub/share/backups'))
-    assert b.source_reads_recorded(tmp_path) == b.NO_READ_PROBE and not made
 
+    def touched(*a, **k):
+        made.append((a, k))
+        raise OSError('the probe reached the share')
+    monkeypatch.setattr(b.tempfile, 'mkdtemp', touched)
+    if os.name == 'nt':
+        import ctypes
+        monkeypatch.setattr(ctypes.windll.kernel32, 'GetDriveTypeW', lambda root: touched(root) or 3)
+    monkeypatch.setattr(Path, 'resolve', lambda self, strict=False: Path('//unapproved.invalid/share/backups'))
+    assert b.source_reads_recorded(tmp_path) == b.NO_READ_PROBE and not made
 
 def test_a_retry_after_a_failed_apply_is_not_refused_for_housekeeps_own_reads(setup, monkeypatch):  # noqa: F811
     """The zip reads each member without recording it, so a retry of the same plan is not "read since the plan"."""
