@@ -72,9 +72,11 @@ again. So:
    anything that changed.
 2. **Recycle Bin (or Trash) by default.** Permanent eligibility requires both gates above, except same-run scratch.
    Each item is recycled on its own and the move is checked. An item the Bin refuses, a network item without a
-   recycling route, or a volume or policy that disables recycling stays in place and is reported in-session. A move
-   whose outcome cannot be confirmed (it timed out, or its worker stopped) is reported as unconfirmed: the item may
-   already be in the Bin, so look there before acting on it. The Bin keeps itself within its size limit by permanently emptying its OLDEST items,
+   recycling route, or a volume or policy that disables recycling stays in place and is reported in-session. When a
+   move stops before it can report (it timed out, or its worker stopped), the outcome is read from the filesystem: an
+   item still at its path is reported as left in place, possibly partly recycled (a folder can go child by child);
+   an item gone from its path and not found in the Bin is reported as unknown. Either report says to check the Bin
+   before acting on the item. The Bin keeps itself within its size limit by permanently emptying its OLDEST items,
    so recycling a lot can push earlier items out; how large to let it grow is the user's setting. Any exact-item
    permanent-deletion decision belongs to the user; cleanup never silently falls back to it. Recycling frees no disk
    space until the Bin is deliberately emptied.
