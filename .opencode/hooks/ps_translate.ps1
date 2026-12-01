@@ -125,6 +125,7 @@ $script:AssignAll = @{}   # variable name (lower) -> EVERY assigned AST (for tar
 $script:Unknown = New-Object Collections.Generic.List[string]
 function Unknown([string]$why) { if (-not $script:Unknown.Contains($why)) { $script:Unknown.Add($why) } }
 $script:Depth = 0
+$script:FoldAppends = $false   # 4.3.2: set only for the folded second pass (main block)
 
 # THE LOCATION STACK (4.1.1 final round). Push-Location was read as a plain `cd` and Pop-Location not
 # at all, so after `Set-Location <reference>; Push-Location C:/safe; Pop-Location` a relative operand
@@ -1638,28 +1639,28 @@ function Collect-Assignments($ast) {
             if ($null -eq $old -or $null -eq $val -or (($old -join "`n") -ne ($val -join "`n"))) { $script:Assign[$key] = $null }
         } else { $script:Assign[$key] = $val }
     }
-    # 4.3.2: `$t += <value>` APPENDS to every value `$t` is known to hold, and the old values STAY (a union), in source
-    # order. MEASURED on 4.3.1: `$t='<..>\refer'; $t+='ence'; Remove-Item $t -Recurse` was ALLOWED on pwsh 7 and 5.1,
-    # because `+=` was skipped and `$t` kept a start that lies outside every root, while the literal spelling denies.
-    # Keeping the old values means a stale reading that protected still protects (round 3: `$t+=''; cmd /c del $t`).
-    # A start that is not known (ambiguous, or never assigned a literal) is left as it is; more than 64 values reads
-    # as ambiguous, so VarValue falls back to every assigned expression.
-    $appends = @($ast.FindAll({ param($x) $x -is [AssignmentStatementAst] -and $x.Operator -eq [TokenKind]::PlusEquals -and
-                                $x.Left -is [VariableExpressionAst] }, $true) | Sort-Object { $_.Extent.StartOffset })
-    foreach ($as in $appends) {
-        $key = (VarKey $as.Left.VariablePath.UserPath)
-        if (-not $script:Assign.ContainsKey($key) -or $null -eq $script:Assign[$key]) { continue }
-        if ($as.Right -isnot [CommandExpressionAst] -or $as.Right.Expression -is [HashtableAst]) { continue }
-        $suffix = @(Vals $as.Right.Expression)
-        if ($suffix.Count -ne 1) { continue }
-        $new = New-Object Collections.Generic.List[string]
-        foreach ($o in @($script:Assign[$key])) { if (-not $new.Contains([string]$o)) { $new.Add([string]$o) } }
-        foreach ($o in @($script:Assign[$key])) {
-            $v = [string]$o + [string]$suffix[0]
-            if (-not $new.Contains($v)) { $new.Add($v) }
+    # 4.3.2, the FOLDED pass only (see the main block): each `$t += <value>` is applied in source order as PowerShell
+    # does it, to a start that is ONE known value: text is joined on, an array start gains an element. The first pass
+    # never runs this and reads every variable exactly as 4.3.1 did, so nothing it judged can get weaker (review of
+    # the first 4.3.2 attempt, MEASURED: holding several values at once broke `$t + 'x'`, which reads one value,
+    # and turned a deny of reference\ into an allow). A start that is not one known value is left as it is.
+    if ($script:FoldAppends) {
+        $appends = @($ast.FindAll({ param($x) $x -is [AssignmentStatementAst] -and $x.Operator -eq [TokenKind]::PlusEquals -and
+                                    $x.Left -is [VariableExpressionAst] }, $true) | Sort-Object { $_.Extent.StartOffset })
+        foreach ($as in $appends) {
+            $key = (VarKey $as.Left.VariablePath.UserPath)
+            if (-not $script:Assign.ContainsKey($key) -or $null -eq $script:Assign[$key]) { continue }
+            if ($as.Right -isnot [CommandExpressionAst] -or $as.Right.Expression -is [HashtableAst]) { continue }
+            $suffix = @(Vals $as.Right.Expression)
+            if ($suffix.Count -ne 1) { continue }
+            $old = @($script:Assign[$key])
+            $start = $script:AssignAst[$key]
+            $isArray = ($old.Count -gt 1) -or ($null -ne $start -and $start -is [CommandExpressionAst] -and
+                        ($start.Expression -is [ArrayLiteralAst] -or $start.Expression -is [ArrayExpressionAst]))
+            if ($isArray) { $script:Assign[$key] = [string[]]($old + @([string]$suffix[0])) }
+            else { $script:Assign[$key] = @([string]$old[0] + [string]$suffix[0]) }
+            $script:AssignAst[$key] = $null      # the folded value is not the AST's any more
         }
-        if ($new.Count -gt 64) { $script:Assign[$key] = $null; continue }
-        $script:Assign[$key] = [string[]]$new.ToArray()
     }
     # Round 3: only a SPLAT TABLE becomes ambiguous (a splat of it is then unresolved, and the guard asks). A plain
     # variable keeps the reading it had before issue #35: marking it opaque turned some stale-but-protected
@@ -1695,7 +1696,25 @@ try {
     $stdin.CopyTo($ms)
     $src = [Text.Encoding]::UTF8.GetString($ms.ToArray())
     if ($src.Length -gt 0 -and $src[0] -eq [char]0xFEFF) { $src = $src.Substring(1) }
-    $lines = Translate-Text $src
+    $lines = @(Translate-Text $src)
+    # 4.3.2: a SECOND pass with each `+=` folded in order (see Collect-Assignments). Its lines are ADDED to the first
+    # pass's, never put in their place, so the guard judges both readings; a path built in parts (`$t='<..>\refe';
+    # $t+='rence'`) is judged as the folder it names, and the first pass still judges what it always did.
+    if ($src.Contains('+=')) {
+        $script:Assign = @{}; $script:Tables = @{}; $script:AssignAst = @{}; $script:AssignAll = @{}
+        $script:SplatNow = @{}; $script:SplatFor = $null; $script:Depth = 0; $script:RDepth = 0
+        $script:LocPushes = New-Object Collections.Generic.List[string]; $script:LocDefault = 'default'; $script:LocLost = $false
+        $script:FoldAppends = $true
+        try { $folded = @(Translate-Text $src) } finally { $script:FoldAppends = $false }
+        $extra = @($folded | Where-Object { $lines -notcontains $_ })
+        if ($extra.Count -gt 0) {
+            # The two readings are judged as ONE script, so a directory change in one would move the other's relative
+            # paths. Rather than guess, such a script is reported as not fully read (the guard then asks).
+            if (@($lines + $folded | Where-Object { $_ -match '^(cd|pushd|popd)( |$)' }).Count -gt 0) {
+                Unknown "a path built with += in a script that also changes directory"
+            } else { $lines = @($lines + $extra) }
+        }
+    }
     Out-Json @{ ok = $true; command = ($lines -join "`n"); unknown = @($script:Unknown) }
 } catch [FormatException] {
     Out-Json @{ ok = $false; reason = $_.Exception.Message }

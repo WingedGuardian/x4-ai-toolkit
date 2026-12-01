@@ -18,6 +18,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 HOOKS = pathlib.Path(__file__).resolve().parent
@@ -1351,6 +1352,44 @@ class TestBuiltPathsJudgeLikeTheirLiteral(_RR):
             ("allow", "$out=''; foreach ($i in 1..3) { $out+=\"$i\" }; Out-File -FilePath '" + otherw + BS
              + "log.txt' -InputObject $out"),
         ])
+
+    def test_review_findings_of_the_first_attempt(self):
+        """The first 4.3.2 attempt held every value a variable might have at once. MEASURED by the review (and
+        re-measured from one folder): `$t + 'x'` reads ONE value, so it fell back to naming no folder and a deny of
+        reference\\ became an allow; and closing the quote around `${a[@]}` turned an ordinary mod cleanup's ask
+        into a deny. Each pair below must reach the literal's verdict."""
+        R, G, Gf = self.R, self.G, self.Gf
+        self.pairs([
+            ("a later `$t + x` after an untaken append",
+             "$t='" + R[:-5] + "'; if ($false) { $t+='x' }; Remove-Item ($t + '" + R[-5:] + "') -Recurse",
+             "Remove-Item '" + R + "' -Recurse"),
+            ("an append to an array adds an element",
+             "$t=@('build'); $t+='" + R + "'; Remove-Item $t -Recurse",
+             "Remove-Item 'build','" + R + "' -Recurse"),
+            ("an append inside a string read later",
+             "$t='" + R[:-5] + "'; $t+='" + R[-5:] + "'; Remove-Item \"$t\" -Recurse",
+             "Remove-Item '" + R + "' -Recurse"),
+        ], "PowerShell")
+        self.pairs([
+            ("an array joined to the text around it",
+             "mods=(); mods+=(amod); rm -rf \"" + Gf + "/extensions/${mods[@]}\"",
+             "rm -rf \"" + Gf + "/extensions/amod\""),
+            ("two elements joined to the text around them",
+             "mods=(amod); mods+=(bmod); rm -rf \"" + Gf + "/extensions/${mods[@]}\"",
+             "rm -rf \"" + Gf + "/extensions/amod\" \"bmod\""),
+            ("single-quoted code a carrier runs: judged as a directly assigned variable is",
+             "t='" + self.Rf[:-5] + "'; t+='" + self.Rf[-5:] + "'; bash -c 'rm -rf \"$t\"'",
+             "t='" + self.Rf + "'; bash -c 'rm -rf \"$t\"'"),
+        ], "Bash")
+
+    def test_a_doubling_value_stays_bounded(self):
+        # `t="$t$t"` doubles the value on every line; past 4096 characters it is dropped as it grows, so the hook
+        # neither runs out of memory nor times out (the review measured 206 MB at 27 doublings before the cap).
+        cmd = "t=ab; " + "t=\"$t$t\"; " * 40 + "echo \"${#t}\""
+        start = time.monotonic()
+        got, why = self.verdict_with(cmd, "Bash")
+        self.assertLess(time.monotonic() - start, 60, why)
+        self.assertEqual(got, "allow", why)
 
     def test_an_append_written_as_plus_is_still_unread_and_refused(self):
         # KNOWN, fail-closed (4.3.2 leaves it): `$t = $t + 'x'` is a second `=`, so `$t` is ambiguous and the target

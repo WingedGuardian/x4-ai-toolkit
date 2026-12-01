@@ -7936,30 +7936,45 @@ def _built_values(segs: list) -> dict:
     an append to a name with no known value starts from `${NAME}`, so it stays unresolved exactly as before."""
     cur: dict = {}
     built: set = set()
+    # A value past 4096 characters is dropped AS IT GROWS, not at the end: `t="$t$t"` doubles it on every line, and
+    # 27 doublings measured 128M characters and 206 MB inside the hook (4.3.2 review). A dropped name keeps the
+    # reading it had before 4.3.2.
+    dropped: set = set()
     for seg in segs:
         for tok, _q in tokens(seg):
             m = _APPEND_ASSIGN.match(tok)
             if m:
                 name, value = m.group(1), m.group(2)
-                if value.startswith("("):
+                if value.startswith("(") or name in dropped:
                     continue                                     # an array append: read from the raw segment below
                 cur[name] = cur.get(name, "${" + name + "}") + value
                 built.add(name)
+                if len(cur[name]) > 4096:
+                    dropped.add(name)
+                    cur.pop(name, None)
                 continue
             m = re.match(r"^([A-Za-z_][A-Za-z0-9_]*)=(.*)$", tok, re.S)
             if not m:
                 continue
             name, value = m.group(1), m.group(2)
+            if name in dropped:
+                continue
             ref = _self_ref(name)
             if name in cur and ref.search(value):
                 value = ref.sub(lambda _m, v=cur[name]: v, value)
                 built.add(name)
+            if len(value) > 4096:
+                dropped.add(name)
+                cur.pop(name, None)
+                continue
             cur[name] = value
         for m in re.finditer(r"(?:^|\s)([A-Za-z_][A-Za-z0-9_]*)(\+?)=\(", seg):
             close = _match_paren(seg, m.end() - 1)
             if close <= 0:
                 continue
             name, items = m.group(1), seg[m.end():close].strip()
+            if name in dropped:
+                continue
             if m.group(2):
                 prev = cur.get(name, "")
                 inner = prev[1:-1].strip() if prev.startswith("(") and prev.endswith(")") else ""
@@ -7969,8 +7984,14 @@ def _built_values(segs: list) -> dict:
                 cur[name] = "(" + items + ")"
     # A value that still names its own variable started from nothing known (`read t; t+=/x`): it stays unresolved
     # exactly as before, and writing it out would only nest `${t}` inside itself on every further reading.
-    return {n: cur[n] for n in sorted(built)
-            if n in cur and len(cur[n]) < 4096 and not _self_ref(n).search(cur[n])}
+    return {n: cur[n] for n in sorted(built - dropped)
+            if n in cur and len(cur[n]) <= 4096 and not _self_ref(n).search(cur[n])}
+
+
+def _dq_escape(text: str) -> str:
+    """`text` as it must be written INSIDE double quotes to stay the same text: bash gives `\\`, `"`, `$` and a backtick
+    their meaning there."""
+    return "".join(chr(92) + c if c in (chr(92), '"', "$", "`") else c for c in text)
 
 
 def _built_value_reading(cmd: str, segs: list) -> str:
@@ -7987,14 +8008,24 @@ def _built_value_reading(cmd: str, segs: list) -> str:
     for name, value in built.items():
         elems = _array_elements(value)
         def spell(m, value=value, elems=elems):
-            if quote.get(m.start()) in ("'", "$'"):
-                return m.group(0)                                # bash expands nothing inside single quotes
+            kind = quote.get(m.start())
+            if kind in ("'", "$'"):
+                # Written out here too, as the guard already reads a directly assigned variable there: single-quoted
+                # text may be CODE a carrier runs (`bash -c 'rm -rf "$t"'`), and `t=<ref>; bash -c ...` denies. Skipping
+                # it made the built spelling allow what the direct one denies (MEASURED in this file's tests).
+                text_ = " ".join(elems) if elems else value
+                if kind == "'":
+                    return text_.replace("'", "'" + chr(92) + "''")
+                return text_.replace(chr(92), chr(92) * 2).replace("'", chr(92) + "'")
             if elems:
-                # One word per element. Inside double quotes the quote is closed around them (`"" 'a' 'b' ""`), or
-                # the elements would join into one word naming no folder.
-                words = " ".join(_sh_quote(e) for e in elems)
-                return '" ' + words + ' "' if quote.get(m.start()) else words
-            return value if quote.get(m.start()) else _sh_quote(value)
+                # One word per element, joined to the text around it as bash does: `"pre${a[@]}post"` is the words
+                # `prea` ... `bpost`, so inside double quotes the elements are separated by `" "` and the first and
+                # last stay in the surrounding word (4.3.2 review: closing the quote around them made `<game>/
+                # extensions/` a word of its own, a false deny of an ordinary mod cleanup).
+                if quote.get(m.start()):
+                    return '" "'.join(_dq_escape(e) for e in elems)
+                return " ".join(_sh_quote(e) for e in elems)
+            return _dq_escape(value) if quote.get(m.start()) else _sh_quote(value)
         arr = re.compile(r"\$\{" + name + r"\[[@*]\]\}")
         quote = {i: kind for i, _c, _inq, kind in _qwalk(text)}
         text = arr.sub(spell, text)
