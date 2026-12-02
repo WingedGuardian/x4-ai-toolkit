@@ -660,6 +660,24 @@ def _pending_path(dest, record_id):
     return Path(dest) / 'retired' / (record_id + '.pending')
 
 
+def _marker(path):
+    """True when the marker exists, False when it does not; any other error (an unreachable share) raises:
+    Path.exists() reads every OSError as "absent" (release review 2026-12-01)."""
+    try:
+        os.lstat(path)
+    except FileNotFoundError as e:
+        if getattr(e, 'winerror', None) in _NETWORK_GONE:
+            raise                      # Windows reports a vanished share (WinError 53, ...) as FileNotFoundError
+        anchor = Path(path).anchor
+        if anchor:
+            os.lstat(anchor)           # a vanished mapped drive (WinError 3/15) has no root either: that raises
+        return False
+    return True
+
+
+_NETWORK_GONE = frozenset((51, 53, 54, 59, 64, 67, 1219, 1222, 1231))   # bad/unreachable network path or share
+
+
 def retired_twin(dest, source_path, files, obsolete=()):
     """Why a generation must stay local: a backup with its exact path and content was retired as obsolete, is being
     retired, or is declared obsolete (the next approved prune retires it). Its record id would be that one's, so
@@ -667,7 +685,7 @@ def retired_twin(dest, source_path, files, obsolete=()):
     could recycle its archive. Raises OSError when the vault cannot be checked."""
     rid = digest(dict(source=str(source_path), files=files))
     retired = Path(dest) / 'retired'
-    if rid in obsolete or (retired / (rid + '.json')).exists() or (retired / (rid + '.pending')).exists():
+    if rid in obsolete or _marker(retired / (rid + '.json')) or _marker(retired / (rid + '.pending')):
         return ('a backup with this exact path and content was retired or declared obsolete; kept local (archiving it '
                 'would reuse that record). To keep it, rename or move the folder (a new path is archived as a new '
                 'backup); otherwise recycle it yourself')

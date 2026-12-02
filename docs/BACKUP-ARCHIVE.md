@@ -60,6 +60,9 @@ that backup's record, so its archive would read as retired and could not be
 restored. Rename or move the folder (a new path is archived as a new backup), or
 recycle it yourself.
 
+If Housekeep cannot check the vault for a retired twin, it keeps the generation
+local and reports the vault error.
+
 The opt-in tier is an explicit preservation exception to the ordinary rule that
 backup/known-good directories are left local. Saves and profile data still need
 their separate policy and are refused here. Tracked files, linked evidence,

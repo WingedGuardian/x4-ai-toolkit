@@ -1,8 +1,8 @@
-"""Retired-backup twins and hard-linked generations (4.3.2), ported from the Skyrim toolkit (commit 2413dbc).
+"""Retired-backup twins and hard-linked generations, ported from the Skyrim toolkit for 4.3.2.
 
-scripts/housekeep_backups.py is byte-identical with the Skyrim toolkit's tools/housekeep_backups.py (blob e550142a), so
-these tests are that toolkit's, unchanged, plus one X4 test (the tombstone-only twin) that an X4 review found no test
-covered. The `setup`/`archived` fixtures come from test_housekeep_backups.py; the Recycle Bin is faked throughout.
+The helper matches Skyrim's tools/housekeep_backups.py at 4b19003. The shared tests cover retired twins, hard-linked
+generations and unreachable vaults. X4 also checks a tombstone with no pending marker. The `setup`/`archived` fixtures
+come from test_housekeep_backups.py. The Recycle Bin is faked throughout.
 """
 import json
 import os
@@ -61,6 +61,37 @@ def test_a_generation_sharing_files_by_hard_link_says_retiring_it_frees_only_its
     assert actions['oldest']['bytes'] == 5000 + len(b'rollback source\n')
     assert actions['oldest']['frees_bytes'] == len(b'rollback source\n')
     assert actions['old']['frees_bytes'] == len(b'rollback source\n')
+
+
+def test_an_unreachable_vault_is_not_read_as_no_twin(tmp_path, monkeypatch):
+    """Distinguish an absent marker from a lost network path or mapped drive."""
+    files = [dict(path='a.txt', bytes=1, sha256='0' * 64)]
+    source = tmp_path/'backups'/'gen'
+    assert b.retired_twin(tmp_path, source, files) == ''
+    real_lstat = os.lstat
+
+    def share_gone(path, *args, **kwargs):
+        if str(path) == Path(path).anchor:
+            return real_lstat(path, *args, **kwargs)
+        error = FileNotFoundError(2, "The network path was not found", str(path))
+        error.winerror = 53
+        raise error
+
+    with monkeypatch.context() as patched:
+        patched.setattr(b.os, "lstat", share_gone)
+        with pytest.raises(OSError):
+            b.retired_twin(tmp_path, source, files)
+
+    def drive_gone(path, *args, **kwargs):
+        path = Path(path)
+        if path == Path(tmp_path.anchor) or path.is_relative_to(tmp_path):
+            raise FileNotFoundError(2, "The system cannot find the path specified", str(path))
+        return real_lstat(path, *args, **kwargs)
+
+    with monkeypatch.context() as patched:
+        patched.setattr(b.os, "lstat", drive_gone)
+        with pytest.raises(OSError):
+            b.retired_twin(tmp_path, source, files)
 
 
 def test_a_pending_retirement_also_keeps_its_twin_local(tmp_path):
