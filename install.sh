@@ -562,13 +562,29 @@ _owned_lines_new() {   # _owned_lines_new TOOLKIT_DIR
   return 0
 }
 
+# Keep independent, user-configurable paths when this run has no value for them.
+# Use the same ownership rules for the change check and the carry-over.
+_owned_env_keys() {
+  printf ' X4_TOOLKIT X4_GAME X4_REFERENCE X4_PROFILE X4_DEBUGLOG X4_EXTENSIONS '
+  [ -z "$MODS" ] || printf 'X4_MODS '
+  [ -z "$XRCAT" ] || printf 'XRCATTOOL '
+}
+
+_paths_env_key() {
+  local key="${1%%=*}"
+  key="${key#"${key%%[![:space:]]*}"}"
+  key="${key%"${key##*[![:space:]]}"}"
+  if [[ "$key" =~ ^export[[:blank:]]+(.+)$ ]]; then key="${BASH_REMATCH[1]}"; fi
+  printf '%s' "$key"
+}
+
 #: The same keys as they stand in the file today. Comments and carried keys are
 #: excluded deliberately: carried keys come FROM the file so they can never
 #: differ, and a timestamp header changes on every run, which would make every
 #: upgrade look like a change and defeat the whole check.
 CR=$(printf '\r')   # one carriage return, built once
 _owned_lines_old() {   # _owned_lines_old CONFIG_FILE
-  local f="$1" line key
+  local f="$1" line key owned
   # EXISTS-BUT-NOT-A-READABLE-FILE is its own answer. `[ -f ]` is false for a
   # DIRECTORY standing where the config belongs, so the old form returned "no
   # config" for a path that plainly is one -- and the caller then compared an
@@ -588,6 +604,7 @@ _owned_lines_old() {   # _owned_lines_old CONFIG_FILE
     echo "__X4_UNREADABLE__"
     return 0
   fi
+  owned="$(_owned_env_keys)"
   while IFS= read -r line || [ -n "$line" ]; do
     # STRIP THE CR. `read -r` keeps it and `_owned_lines_new` renders without one,
     # so a config saved by any Windows editor compared UNEQUAL forever: bash
@@ -603,8 +620,9 @@ _owned_lines_old() {   # _owned_lines_old CONFIG_FILE
     # config's own header tells the user to edit it freely, so an indented key is a
     # supported edit. This precondition shares the extraction with the carry-over
     # loop below, so it was blind to the same line and could not stop the run.
-    case "$line" in '#'*|'') continue ;; *=*) key="${line%%=*}"; key="${key#"${key%%[![:space:]]*}"}" ;; *) continue ;; esac
-    case " X4_TOOLKIT X4_GAME X4_REFERENCE X4_PROFILE X4_DEBUGLOG X4_MODS X4_EXTENSIONS XRCATTOOL " in
+    case "$line" in '#'*|'') continue ;; *=*) key="$(_paths_env_key "$line")" ;; *) continue ;; esac
+    [ -n "$key" ] || continue
+    case "$owned" in
       *" $key "*) echo "$line" ;;
     esac
   done < "$f"
@@ -1747,15 +1765,16 @@ write_paths_env() {  # write_paths_env TOOLKIT_DIR
   # X4_NEXUS_KEY in this file, and the file's own header says "edit freely" -- yet every
   # upgrade rebuilt it from scratch, so both were silently reverted and the key survived
   # only in a .bak the user had no reason to open.
-  local owned=" X4_TOOLKIT X4_GAME X4_REFERENCE X4_PROFILE X4_DEBUGLOG X4_MODS X4_EXTENSIONS XRCATTOOL "
-  local carried="" line key
+  local owned carried="" line key
+  owned="$(_owned_env_keys)"
   if [ -f "$f" ]; then
     while IFS= read -r line || [ -n "$line" ]; do
       case "$line" in
         '#'*|'') continue ;;
-        *=*)     key="${line%%=*}"; key="${key#"${key%%[![:space:]]*}"}" ;;   # trimmed: see write_paths_env
+        *=*)     key="$(_paths_env_key "$line")" ;;
         *)       continue ;;
       esac
+      [ -n "$key" ] || continue
       case "$owned" in
         *" $key "*) continue ;;
       esac

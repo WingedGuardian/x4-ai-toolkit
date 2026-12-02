@@ -425,12 +425,25 @@ function Get-OwnedEnvLines($t) {
   return ,$lines
 }
 
+# Keep independent, user-configurable paths when this run has no value for them.
+# Use the same ownership rules for the change check and the carry-over.
+function Get-OwnedEnvKeys {
+  $keys = @('X4_TOOLKIT','X4_GAME','X4_REFERENCE','X4_PROFILE','X4_DEBUGLOG','X4_EXTENSIONS')
+  if ($Mods)      { $keys += 'X4_MODS' }
+  if ($XRCatTool) { $keys += 'XRCATTOOL' }
+  return ,$keys
+}
+
+function Get-PathsEnvKey($line) {
+  return (($line -split '=', 2)[0].Trim() -creplace '^export\s+', '')
+}
+
 #: The same keys as they stand in the file today. Comments and carried keys are
 #: excluded deliberately: carried keys come FROM the file so they can never
 #: differ, and the timestamp header changes on every run, which would make every
 #: upgrade look like a change and defeat the check.
 function Get-OwnedEnvLinesFromFile($f) {
-  $owned = @('X4_TOOLKIT','X4_GAME','X4_REFERENCE','X4_PROFILE','X4_DEBUGLOG','X4_MODS','X4_EXTENSIONS','XRCATTOOL')
+  $owned = Get-OwnedEnvKeys
   $out = @()
   if (Test-Path -LiteralPath $f) {
     # READABLE, or say so. Held open FileShare::None by an editor, an AV scanner or
@@ -445,7 +458,7 @@ function Get-OwnedEnvLinesFromFile($f) {
       # TRIMMED, matching Write-PathsEnv below and install.sh. This one was not,
       # so the two halves of this installer disagreed about whether an indented
       # key is owned -- it happened to fail safe, which is not the same as correct.
-      $key = ($line -split '=',2)[0].Trim()
+      $key = Get-PathsEnvKey $line
       if ($owned -contains $key) { $out += $line }
     }
   }
@@ -1806,11 +1819,6 @@ function Write-PathsEnv($t) {
   # this one did not, which made it the fourth 'fixed in bash, absent in
   # PowerShell' defect of the release.
   #
-  # Less severe than the bash case was, and worth stating rather than glossing:
-  # the carry-over loop below preserves every key this function does not own, so
-  # X4_NEXUS_KEY and hand-added lines survive. But the OWNED keys are replaced
-  # outright, and nothing else records what they used to say.
-  #
   # A backup that silently did not happen is worse than none, because the message
   # would have claimed it did -- so a failure is reported, not swallowed.
   if (Test-Path -LiteralPath $f) {
@@ -1823,13 +1831,10 @@ function Write-PathsEnv($t) {
       exit 1
     }
   }
-  $ref = if ($Reference) { $Reference } else { Join-Path $t 'reference' }
-  $ext = if ($Extensions) { $Extensions } elseif ($Game) { Join-Path $Game 'extensions' } else { '' }
-
   # KEYS THIS FUNCTION DOES NOT OWN ARE CARRIED OVER. setup.sh tells the user to keep
   # X4_NEXUS_KEY in this file and its own header says "edit freely", yet every upgrade
   # rebuilt it from scratch -- so the key survived only in a .bak nobody opens.
-  $owned = @('X4_TOOLKIT','X4_GAME','X4_REFERENCE','X4_PROFILE','X4_DEBUGLOG','X4_MODS','X4_EXTENSIONS','XRCATTOOL')
+  $owned = Get-OwnedEnvKeys
   $carried = @()
   if (Test-Path -LiteralPath $f) {
     # GUARDED, and this one refuses rather than degrading. These are the keys this
@@ -1844,7 +1849,7 @@ function Write-PathsEnv($t) {
     }
     foreach ($line in $lines1) {
       if ($line -match '^\s*#' -or $line -notmatch '=') { continue }
-      $key = ($line -split '=', 2)[0].Trim()
+      $key = Get-PathsEnvKey $line
       if ($owned -notcontains $key) { $carried += $line }
     }
   }

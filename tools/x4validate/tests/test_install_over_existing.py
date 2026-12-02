@@ -229,6 +229,8 @@ def _install(installer: str, tmp_path: pathlib.Path, dest: pathlib.Path, *extra:
             common["game"] = next(it)
         elif a == "--reference":
             common["reference"] = next(it)
+        elif a in ("--mods", "--xrcattool"):
+            common[a[2:]] = next(it)
         elif a == "--agent":
             common["agent"] = next(it)
         elif a == "--dry-run":
@@ -309,7 +311,8 @@ def _install(installer: str, tmp_path: pathlib.Path, dest: pathlib.Path, *extra:
     # $null under PowerShell on Linux and macOS.
     for _name in scrub:
         env.pop(_name, None)
-    return subprocess.run(cmd, capture_output=True, text=True, cwd=cwd, env=env)
+    return subprocess.run(cmd, capture_output=True, text=True, cwd=cwd, env=env,
+                          creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
 
 
 @pytest.mark.parametrize("installer", ["sh", "ps1"])
@@ -320,6 +323,44 @@ def test_the_harness_can_install_at_all(installer, tmp_path):
     r = _install(installer, tmp_path, dest)
     assert r.returncode == 0, "unlocked install failed, so the harness proves nothing:\n%s\n%s" % (r.stdout[-2000:], r.stderr[-2000:])
     assert (dest / "scripts").is_dir(), "the installer reported success and copied no scripts/"
+
+
+@pytest.mark.parametrize("installer", ["sh", "ps1", "ps51"])
+def test_upgrade_carries_unresolved_mods_and_xrcattool_paths(installer, tmp_path):
+    dest = _fresh(tmp_path)
+    old_tool = (tmp_path / "Custom X Tools" / "XRCatTool.exe").as_posix()
+    initial = _install(installer, tmp_path, dest, "--xrcattool", old_tool, "--agent", "generic")
+    assert initial.returncode == 0, initial.stdout[-1500:] + initial.stderr[-1500:]
+    config = dest / "x4-paths.env"
+    mods_line = f'X4_MODS="{(tmp_path / "mods").as_posix()}"'
+    tool_line = f'XRCATTOOL="{old_tool}"'
+    original = config.read_text(encoding="utf-8")
+    assert {mods_line, tool_line} <= set(original.splitlines())
+    config.write_text(original.replace(tool_line, f"  export {tool_line}"), encoding="utf-8")
+
+    new_game = tmp_path / "Another Game"
+    new_game.mkdir()
+    args = ("--game", new_game.as_posix(), "--agent", "generic")
+    result = _install(installer, tmp_path, dest, *args, omit=("mods",))
+    assert result.returncode == 0, result.stdout[-1500:] + result.stderr[-1500:]
+    upgraded = config.read_bytes()
+    after = set(upgraded.decode("utf-8").splitlines())
+    assert f'X4_GAME="{new_game.as_posix()}"' in after
+    assert {mods_line, f"  export {tool_line}"} <= after
+
+    again = _install(installer, tmp_path, dest, *args, omit=("mods",))
+    assert again.returncode == 0, again.stdout[-1500:] + again.stderr[-1500:]
+    assert "already matches these paths" in again.stdout
+    assert config.read_bytes() == upgraded
+
+    new_mods = (tmp_path / "Other Mods").as_posix()
+    new_tool = (tmp_path / "Other X Tools" / "XRCatTool.exe").as_posix()
+    replaced = _install(installer, tmp_path, dest, *args, "--mods", new_mods, "--xrcattool", new_tool)
+    assert replaced.returncode == 0, replaced.stdout[-1500:] + replaced.stderr[-1500:]
+    lines = config.read_text(encoding="utf-8").splitlines()
+    assignments = [line.strip().removeprefix("export ") for line in lines
+                   if line.strip().removeprefix("export ").startswith(("X4_MODS=", "XRCATTOOL="))]
+    assert assignments == [f'X4_MODS="{new_mods}"', f'XRCATTOOL="{new_tool}"']
 
 
 @pytest.mark.parametrize("installer", ["sh", "ps1", "ps51"])
