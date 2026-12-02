@@ -1369,7 +1369,8 @@ class TestBuiltPathsJudgeLikeTheirLiteral(_RR):
 
     def test_powershell_fold_has_a_total_budget(self):
         setup = "; ".join(f"$v{i}='x'" for i in range(22))
-        appends = "; ".join(f'$v{i}+="${{v{i-1}}}${{v{i-1}}}"' for i in range(1, 22))
+        variables = ["${v%d}" % i for i in range(21)]
+        appends = "; ".join(f'$v{i}+="{previous}{previous}"' for i, previous in enumerate(variables, 1))
         decision, reason = self.verdict_with(setup + "; " + appends + "; Remove-Item $v21")
         self.assertEqual(decision, "deny")
         self.assertIn("built PowerShell paths exceed the translation budget", reason)
