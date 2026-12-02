@@ -19,6 +19,8 @@ import sys
 import tomllib
 from pathlib import Path
 
+import pytest
+
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
@@ -28,9 +30,17 @@ def _declared_clis() -> set[str]:
     return set(data["project"]["scripts"])
 
 
-def test_every_console_script_has_at_least_one_qa_cell():
-    from conftest import import_gate
-    qa_sweep = import_gate("qa_sweep", module_level=False)
+@pytest.fixture
+def qa_sweep_on_fake_install(gate_install, monkeypatch):
+    """Coverage is independent of the game, including on release CI."""
+    from x4validate import _registry
+
+    monkeypatch.setattr(_registry, "DEFAULT_REGISTRY", gate_install.registry)
+    return gate_install.load("qa_sweep")
+
+
+def test_every_console_script_has_at_least_one_qa_cell(qa_sweep_on_fake_install):
+    qa_sweep = qa_sweep_on_fake_install
 
     covered = {c.tool for c in qa_sweep.CELLS}
     missing = _declared_clis() - covered
@@ -39,13 +49,23 @@ def test_every_console_script_has_at_least_one_qa_cell():
         "The gate would report success over a population smaller than it claims.")
 
 
-def test_no_qa_cell_names_a_cli_that_does_not_exist():
+def test_no_qa_cell_names_a_cli_that_does_not_exist(qa_sweep_on_fake_install):
     """The mirror: a renamed CLI must not leave a cell silently testing nothing."""
-    from conftest import import_gate
-    qa_sweep = import_gate("qa_sweep", module_level=False)
+    qa_sweep = qa_sweep_on_fake_install
 
     stale = {c.tool for c in qa_sweep.CELLS} - _declared_clis()
     assert not stale, f"qa_sweep has cells for CLIs that are not shipped: {sorted(stale)}"
+
+
+def test_x4run_cell_only_reads_status_in_an_empty_sandbox(qa_sweep_on_fake_install):
+    qa = qa_sweep_on_fake_install
+    cell, = (cell for cell in qa.CELLS if cell.tool == "x4run")
+    assert cell.argv == ["status"]
+    state_dir = Path(cell.env["X4RUN_STATE_DIR"])
+    assert not state_dir.exists()
+    result = qa.run(cell)
+    assert result.status == "GREEN", (result.detail, result.out)
+    assert not state_dir.exists()
 
 
 def test_no_cli_module_declares_its_own_version():
@@ -97,12 +117,11 @@ def _qa():
     return import_gate("qa_sweep", module_level=False)
 
 
-def test_every_subcommand_is_either_SWEPT_or_JUSTIFIED():
+def test_every_subcommand_is_either_SWEPT_or_JUSTIFIED(qa_sweep_on_fake_install):
     """The gate's own claim, enforced. An uncovered subcommand with no UNSWEPT reason
     is a finding, because otherwise a genuine omission and a considered exclusion are
     the same silence."""
-    qa = _qa()
-    findings, notes = qa.check_coverage()
+    findings, notes = qa_sweep_on_fake_install.check_coverage()
     assert not findings, (
         "these subcommands are neither swept nor justified:\n  "
         + "\n  ".join(findings) + "\n" + "\n".join(notes))
