@@ -685,7 +685,7 @@ class _RR(_PSE2E):
                     bad.append("%s (want unresolved-scope refusal): %s" % (got, command))
                 continue
             if got != want:
-                bad.append("%s (want %s): %s" % (got, want, command))
+                bad.append("%s (want %s): %s | %s" % (got, want, command, reason[:160]))
             elif want == "deny" and engine_failure(reason):
                 # T2: a deny produced by an engine failure is not the policy's deny.
                 bad.append("deny by ENGINE FAILURE (%s): %s" % (reason[:80], command))
@@ -1337,13 +1337,16 @@ class TestBuiltPathsJudgeLikeTheirLiteral(_RR):
 
     def test_TWIN_built_paths_elsewhere_and_ordinary_scripts_are_untouched(self):
         other = str(self.tmp / "other").replace(BS, "/")
+        # A POSIX temp fixture can live under /tmp, which the guard independently
+        # blocks redirects into. This command is evaluated without being executed.
+        bash_output = "/var/tmp/" + self.tmp.name + "/log.txt" if os.name == "posix" else other + "/log.txt"
         otherw = other.replace("/", BS)
         self.pairs([("B4 control: elsewhere", "t='" + other + "'; t+='/a'; rm -rf \"$t\"", "rm -rf '" + other + "/a'")],
                    "Bash")
         self.pairs([("P3 control: elsewhere", "$t='" + otherw + "'; $t+='" + BS + "a'; Remove-Item $t -Recurse",
                      "Remove-Item '" + otherw + BS + "a' -Recurse")], "PowerShell")
         self.expect([
-            ("allow", "msg=a; msg+=b; echo \"$msg\" >> '" + other + "/log.txt'"),
+            ("allow", "msg=a; msg+=b; echo \"$msg\" >> '" + bash_output + "'"),
             ("allow", "out=''; for i in 1 2 3; do out+=\"$i\"; done; echo \"$out\""),
         ], tool="Bash")
         self.expect([
