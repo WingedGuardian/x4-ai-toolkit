@@ -2,6 +2,9 @@
 
 ## v4.3.2 — unreleased
 
+- **Upgrades keep custom mod sources and XRCatTool paths.** The Bash and PowerShell installers preserve existing `X4_MODS` and `XRCATTOOL` values when the upgrade has no replacement. ([#36](https://github.com/WingedGuardian/x4-ai-toolkit/issues/36))
+- **The offline QA sweep covers `x4run status`.** It uses a temporary run-record location, and the suite checks CLI coverage even on a runner without X4. ([#42](https://github.com/WingedGuardian/x4-ai-toolkit/issues/42))
+
 - **Save and game-folder protection: a path built from parts is judged as the folder it names.** A script that builds a path in pieces could delete a protected folder the plain spelling is refused for. Measured on 4.3.1, on both PowerShell 7 and Windows PowerShell 5.1:
   - In PowerShell, `$t='…\refer'; $t+='ence'; Remove-Item $t -Recurse` was allowed for `reference/` and, with the same split, for the game folder. The translator skipped `+=`, so `$t` kept a first value that lies outside every protected folder.
   - In bash, the same split with `t+=`, and `t="$t/save"` (a value that names its own variable), were allowed for `reference/`, the game folder, the save folder and a single save.
