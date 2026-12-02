@@ -1,6 +1,6 @@
 # Changelog
 
-## v4.3.2 — unreleased
+## v4.3.2
 
 - **Upgrades keep custom mod sources and XRCatTool paths.** The Bash and PowerShell installers preserve existing `X4_MODS` and `XRCATTOOL` values when the upgrade has no replacement. ([#36](https://github.com/WingedGuardian/x4-ai-toolkit/issues/36))
 - **The offline QA sweep covers `x4run status`.** It uses a temporary run-record location, and the suite checks CLI coverage even on a runner without X4. ([#42](https://github.com/WingedGuardian/x4-ai-toolkit/issues/42))
