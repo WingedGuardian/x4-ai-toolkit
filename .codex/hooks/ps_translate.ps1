@@ -126,6 +126,13 @@ $script:Unknown = New-Object Collections.Generic.List[string]
 function Unknown([string]$why) { if (-not $script:Unknown.Contains($why)) { $script:Unknown.Add($why) } }
 $script:Depth = 0
 $script:FoldAppends = $false   # 4.3.2: set only for the folded second pass (main block)
+$script:FoldRemaining = 131072
+function Use-FoldBudget([long]$chars) {
+    if ($chars -gt $script:FoldRemaining) {
+        throw [InsufficientMemoryException]::new('built PowerShell paths exceed the translation budget')
+    }
+    $script:FoldRemaining -= $chars
+}
 
 # THE LOCATION STACK (4.1.1 final round). Push-Location was read as a plain `cd` and Pop-Location not
 # at all, so after `Set-Location <reference>; Push-Location C:/safe; Pop-Location` a relative operand
@@ -249,6 +256,10 @@ function Vals($ast) {
             $rep = if ($n -is [VariableExpressionAst]) { (VarValue $n) | Select-Object -First 1 }
                    else { @((Finalize (Resolve-Target $n)).paths) | Select-Object -First 1 }
             # NestedExpressions carry their own source text; the Value holds it verbatim.
+            if ($script:FoldAppends) {
+                $count = [regex]::Matches($s, [regex]::Escape($n.Extent.Text)).Count
+                Use-FoldBudget ($s.Length + [long]([string]$rep).Length * $count)
+            }
             $s = $s.Replace($n.Extent.Text, [string]$rep)
         }
         return @($s)
@@ -267,7 +278,10 @@ function Vals($ast) {
     }
     if ($ast -is [BinaryExpressionAst] -and $ast.Operator -eq [TokenKind]::Plus) {
         $l = @(Vals $ast.Left); $r = @(Vals $ast.Right)
-        if ($l.Count -eq 1 -and $r.Count -eq 1) { return @($l[0] + $r[0]) }
+        if ($l.Count -eq 1 -and $r.Count -eq 1) {
+            if ($script:FoldAppends) { Use-FoldBudget (([string]$l[0]).Length + ([string]$r[0]).Length) }
+            return @($l[0] + $r[0])
+        }
     }
     return Flatten $ast
 }
@@ -1639,33 +1653,29 @@ function Collect-Assignments($ast) {
             if ($null -eq $old -or $null -eq $val -or (($old -join "`n") -ne ($val -join "`n"))) { $script:Assign[$key] = $null }
         } else { $script:Assign[$key] = $val }
     }
-    # 4.3.2, the FOLDED pass only (see the main block): each `$t += <value>` is applied in source order as PowerShell
-    # does it, to a start that is ONE known value: text is joined on, an array start gains an element. The first pass
-    # never runs this and reads every variable exactly as 4.3.1 did, so nothing it judged can get weaker (review of
-    # the first 4.3.2 attempt, MEASURED: holding several values at once broke `$t + 'x'`, which reads one value,
-    # and turned a deny of reference\ into an allow). A start that is not one known value is left as it is.
-    if ($script:FoldAppends) {
-        $appends = @($ast.FindAll({ param($x) $x -is [AssignmentStatementAst] -and $x.Operator -eq [TokenKind]::PlusEquals -and
-                                    $x.Left -is [VariableExpressionAst] }, $true) | Sort-Object { $_.Extent.StartOffset })
-        foreach ($as in $appends) {
-            $key = (VarKey $as.Left.VariablePath.UserPath)
-            if (-not $script:Assign.ContainsKey($key) -or $null -eq $script:Assign[$key]) { continue }
-            if ($as.Right -isnot [CommandExpressionAst] -or $as.Right.Expression -is [HashtableAst]) { continue }
-            $suffix = @(Vals $as.Right.Expression)
-            if ($suffix.Count -ne 1) { continue }
-            $old = @($script:Assign[$key])
-            $start = $script:AssignAst[$key]
-            $isArray = ($old.Count -gt 1) -or ($null -ne $start -and $start -is [CommandExpressionAst] -and
-                        ($start.Expression -is [ArrayLiteralAst] -or $start.Expression -is [ArrayExpressionAst]))
-            if ($isArray) { $script:Assign[$key] = [string[]]($old + @([string]$suffix[0])) }
-            else { $script:Assign[$key] = @([string]$old[0] + [string]$suffix[0]) }
-            $script:AssignAst[$key] = $null      # the folded value is not the AST's any more
-        }
-    }
     # Round 3: only a SPLAT TABLE becomes ambiguous (a splat of it is then unresolved, and the guard asks). A plain
     # variable keeps the reading it had before issue #35: marking it opaque turned some stale-but-protected
     # readings from deny into allow (`$t+=''; cmd /c del $t`) and made ordinary `+=` scripts ask on every run.
     foreach ($key in $script:Mutated.Keys) { $script:Tables[$key] = $null }
+}
+
+function Fold-Append([AssignmentStatementAst]$assignment) {
+    $key = VarKey $assignment.Left.VariablePath.UserPath
+    if (-not $script:Assign.ContainsKey($key) -or $null -eq $script:Assign[$key]) { return }
+    if ($assignment.Right -isnot [CommandExpressionAst] -or $assignment.Right.Expression -is [HashtableAst]) { return }
+    $start = $script:AssignAst[$key]
+    if ($null -ne $start -and $start.Extent.EndOffset -gt $assignment.Extent.StartOffset) { return }
+    $suffix = @(Vals $assignment.Right.Expression)
+    if ($suffix.Count -ne 1) { return }
+    $old = @($script:Assign[$key])
+    $isArray = ($old.Count -gt 1) -or ($start -is [CommandExpressionAst] -and
+                ($start.Expression -is [ArrayLiteralAst] -or $start.Expression -is [ArrayExpressionAst]))
+    $size = ([string]$suffix[0]).Length
+    foreach ($value in $old) { $size += ([string]$value).Length + 1 }
+    Use-FoldBudget $size
+    if ($isArray) { $script:Assign[$key] = [string[]]($old + @([string]$suffix[0])) }
+    else { $script:Assign[$key] = @([string]$old[0] + [string]$suffix[0]) }
+    $script:AssignAst[$key] = $null
 }
 
 function Translate-Text([string]$src) {
@@ -1678,12 +1688,33 @@ function Translate-Text([string]$src) {
     Collect-Assignments $ast
     $out = New-Object Collections.Generic.List[string]
     $nodes = $ast.FindAll({ param($x) $x -is [CommandAst] -or $x -is [InvokeMemberExpressionAst] }, $true)
+    $redirections = $ast.FindAll({ param($x) $x -is [CommandExpressionAst] -and $x.Redirections.Count -gt 0 }, $true)
+    $appends = @()
+    $nextAppend = 0
+    if ($script:FoldAppends) {
+        $appends = @($ast.FindAll({ param($x) $x -is [AssignmentStatementAst] -and
+                                  $x.Operator -eq [TokenKind]::PlusEquals -and
+                                  $x.Left -is [VariableExpressionAst] }, $true) |
+                      Sort-Object { $_.Extent.EndOffset })
+        $nodes = @($nodes) + @($redirections)
+        $redirections = @()
+    }
     foreach ($n in ($nodes | Sort-Object { $_.Extent.StartOffset })) {
-        $got = if ($n -is [CommandAst]) { Translate-Command $n } else { Translate-Member $n }
-        foreach ($l in $got) { if ($l) { $out.Add($l) } }
+        while ($nextAppend -lt $appends.Count -and $appends[$nextAppend].Extent.EndOffset -le $n.Extent.StartOffset) {
+            Fold-Append $appends[$nextAppend]
+            $nextAppend++
+        }
+        $got = if ($n -is [CommandAst]) { Translate-Command $n }
+               elseif ($n -is [InvokeMemberExpressionAst]) { Translate-Member $n }
+               else { $r = Redirs $n; if ($r) { ':' + $r } }
+        foreach ($l in $got) {
+            if (-not $l) { continue }
+            if ($script:FoldAppends) { Use-FoldBudget ($l.Length + 1) }
+            $out.Add($l)
+        }
     }
     # A redirect on a bare expression (`'x' > <p>`) has no CommandAst to ride on.
-    foreach ($e in $ast.FindAll({ param($x) $x -is [CommandExpressionAst] -and $x.Redirections.Count -gt 0 }, $true)) {
+    foreach ($e in $redirections) {
         $r = Redirs $e
         if ($r) { $out.Add(':' + $r) }
     }
@@ -1697,25 +1728,21 @@ try {
     $src = [Text.Encoding]::UTF8.GetString($ms.ToArray())
     if ($src.Length -gt 0 -and $src[0] -eq [char]0xFEFF) { $src = $src.Substring(1) }
     $lines = @(Translate-Text $src)
-    # 4.3.2: a SECOND pass with each `+=` folded in order (see Collect-Assignments). Its lines are ADDED to the first
-    # pass's, never put in their place, so the guard judges both readings; a path built in parts (`$t='<..>\refe';
-    # $t+='rence'`) is judged as the folder it names, and the first pass still judges what it always did.
+    $alternate = ''
+    # Judge the folded reading separately so both readings start from the same working directory.
     if ($src.Contains('+=')) {
         $script:Assign = @{}; $script:Tables = @{}; $script:AssignAst = @{}; $script:AssignAll = @{}
         $script:SplatNow = @{}; $script:SplatFor = $null; $script:Depth = 0; $script:RDepth = 0
         $script:LocPushes = New-Object Collections.Generic.List[string]; $script:LocDefault = 'default'; $script:LocLost = $false
         $script:FoldAppends = $true
-        try { $folded = @(Translate-Text $src) } finally { $script:FoldAppends = $false }
-        $extra = @($folded | Where-Object { $lines -notcontains $_ })
-        if ($extra.Count -gt 0) {
-            # The two readings are judged as ONE script, so a directory change in one would move the other's relative
-            # paths. Rather than guess, such a script is reported as not fully read (the guard then asks).
-            if (@($lines + $folded | Where-Object { $_ -match '^(cd|pushd|popd)( |$)' }).Count -gt 0) {
-                Unknown "a path built with += in a script that also changes directory"
-            } else { $lines = @($lines + $extra) }
-        }
+        try {
+            $folded = @(Translate-Text $src) -join "`n"
+            if ($folded -cne ($lines -join "`n")) { $alternate = $folded }
+        } catch [InsufficientMemoryException] {
+            Unknown $_.Exception.Message
+        } finally { $script:FoldAppends = $false }
     }
-    Out-Json @{ ok = $true; command = ($lines -join "`n"); unknown = @($script:Unknown) }
+    Out-Json @{ ok = $true; command = ($lines -join "`n"); alternate = $alternate; unknown = @($script:Unknown) }
 } catch [FormatException] {
     Out-Json @{ ok = $false; reason = $_.Exception.Message }
 } catch {

@@ -29,7 +29,7 @@ def translate(request, monkeypatch):
     hook_facts._PS_CACHE.clear()
 
     def run(command):
-        sh, unknown, why = hook_facts._translate_ps(command)
+        sh, unknown, why, _alternate = hook_facts._translate_ps(command)
         assert not why, why
         return sh or "", unknown
     return run

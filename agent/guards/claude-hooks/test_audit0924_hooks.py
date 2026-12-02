@@ -1353,6 +1353,72 @@ class TestBuiltPathsJudgeLikeTheirLiteral(_RR):
              + "log.txt' -InputObject $out"),
         ])
 
+    def test_powershell_fold_keeps_each_operations_directory(self):
+        elsewhere = str(self.tmp / "ordinary").replace("/", BS)
+        parent = str(self.ref.parent).replace("/", BS)
+        name = self.ref.name
+        self.pairs([
+            ("relative cleanup before a later location change",
+             "Set-Location '" + elsewhere + "'; $t='out'; $t+='put'; Remove-Item $t; Set-Location '" + self.R + "'",
+             "Set-Location '" + elsewhere + "'; Remove-Item 'output'; Set-Location '" + self.R + "'"),
+            ("relative protected target before a later location change",
+             "Set-Location '" + parent + "'; $t='" + name[:-2] + "'; $t+='" + name[-2:]
+             + "'; Remove-Item $t -Recurse; Set-Location '" + elsewhere + "'",
+             "Set-Location '" + parent + "'; Remove-Item '" + name + "' -Recurse; Set-Location '" + elsewhere + "'"),
+        ], "PowerShell")
+
+    def test_powershell_fold_has_a_total_budget(self):
+        setup = "; ".join(f"$v{i}='x'" for i in range(22))
+        appends = "; ".join(f'$v{i}+="${{v{i-1}}}${{v{i-1}}}"' for i in range(1, 22))
+        decision, reason = self.verdict_with(setup + "; " + appends + "; Remove-Item $v21")
+        self.assertEqual(decision, "deny")
+        self.assertIn("built PowerShell paths exceed the translation budget", reason)
+
+    def test_powershell_fold_reaches_the_path_config_check(self):
+        root = str(self.tk).replace("/", BS)
+        decision, reason = self.verdict_with(
+            "$t='" + root + BS + "x4-pa'; $t+='ths.env'; Set-Content -LiteralPath $t -Value 'example'")
+        self.assertEqual(decision, "deny")
+        self.assertIn("toolkit's PATH CONFIG", reason)
+
+    def test_bash_builtin_declarations_keep_their_assignment_operands(self):
+        target = self.Rf
+        literal_substitution = "echo <(rm -rf '" + target + "')"
+        self.expect([("deny", literal_substitution)], tool="Bash")
+        self.pairs([
+            ("export appends to a declared variable",
+             "t='" + target[:-2] + "'; export t+='" + target[-2:] + "'; rm -rf \"$t\"",
+             "rm -rf '" + target + "'"),
+            ("declare appends an array element",
+             "a=(build); declare -a a+=('" + target + "'); rm -rf \"${a[@]}\"",
+             "rm -rf build '" + target + "'"),
+            ("echo arguments are not assignments",
+             "t='" + target[:-2] + "'; echo t+='" + target[-2:] + "'; rm -rf \"$t\"",
+             "rm -rf '" + target[:-2] + "'"),
+            ("echo with an executable process substitution",
+             "t='" + target[:-2] + "'; t+='" + target[-2:] + "'; echo <(rm -rf \"$t\")",
+             literal_substitution),
+        ], "Bash")
+
+    def test_bash_fold_reports_limits_and_recovers_after_reassignment(self):
+        grown = "t=" + "x" * 4096 + "; t+=y"
+        decision, reason = self.verdict_with(grown + '; rm -f "$t"', "Bash")
+        self.assertEqual(decision, "deny")
+        self.assertIn("NEVER checked", reason)
+        names = "; ".join(f"v{i}=a; v{i}+=b" for i in range(65))
+        decision, reason = self.verdict_with(names + '; rm -f "$v64"', "Bash")
+        self.assertEqual(decision, "deny")
+        self.assertIn("NEVER checked", reason)
+        self.expect([
+            ("allow", grown + '; printf "%s" "$t"'),
+            ("allow", names + '; echo "$v64"'),
+        ], tool="Bash")
+        self.pairs([
+            ("literal assignment after an oversized value",
+             grown + "; t='" + self.Rf[:-2] + "'; t+='" + self.Rf[-2:] + "'; rm -rf \"$t\"",
+             "rm -rf '" + self.Rf + "'"),
+        ], "Bash")
+
     def test_review_findings_of_the_first_attempt(self):
         """The first 4.3.2 attempt held every value a variable might have at once. MEASURED by the review (and
         re-measured from one folder): `$t + 'x'` reads ONE value, so it fell back to naming no folder and a deny of
