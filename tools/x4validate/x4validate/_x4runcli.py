@@ -31,7 +31,7 @@ import sys
 import time
 from datetime import datetime, timezone
 
-from . import _closedpipe, _paths, _x4runload, _x4runsaves
+from . import _closedpipe, _paths, _x4runload, _x4runqueue, _x4runsaves
 from . import __version__
 from ._x4run import (
     Approval,
@@ -386,11 +386,12 @@ def _cmd_run(args, command, *, run, sleep, clock, game_root, store, ready_probe,
            f"{approval.target}; desktop {approval.desktop}; recorded_at {approval.recorded_at}")
     io.say(f"launch window: exclusive by agreement. Game folder: {root}")
     try:
-        report = run_cycle(root, approval, store, list(command), ready_probe=probe,
-                           run=run, sleep=sleep, clock=clock,
-                           ready_timeout_s=args.ready_timeout,
-                           command_timeout_s=args.command_timeout, hold_s=args.hold,
-                           protect_saves=True, world_loader=world_loader)
+        with _x4runqueue.shared_turn(approval, store.path, say=io.say, sleep=sleep):
+            report = run_cycle(root, approval, store, list(command), ready_probe=probe,
+                               run=run, sleep=sleep, clock=clock,
+                               ready_timeout_s=args.ready_timeout,
+                               command_timeout_s=args.command_timeout, hold_s=args.hold,
+                               protect_saves=True, world_loader=world_loader)
     except (Exception, KeyboardInterrupt) as exc:  # every outcome becomes a message and a code
         return _failure(exc, io)
     text = _format_cycle(report, ready_checked=not args.no_ready_check)

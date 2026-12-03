@@ -1187,3 +1187,165 @@ def test_load_save_refuses_an_ambiguous_backed_up_slot(tmp_path):
     (tmp_path / "save_010.xml").write_bytes(b"two")
     with pytest.raises(SaveLoadUnavailable, match="membership changed"):
         _selected_input(tmp_path, "save_010", inventory)
+
+
+@pytest.mark.parametrize("outcome", ["closed", "interrupted", "unfinished"])
+def test_configured_shared_queue_orders_and_releases_the_run(tmp_path, monkeypatch, outcome):
+    from types import SimpleNamespace
+    from x4validate import _x4runqueue as queue
+
+    fake, store = _world(tmp_path)
+    ledger = tmp_path / "launch-ledger.json"
+    ledger.write_text("{}", encoding="utf-8")
+    events = []
+    owners = set()
+    slots = set(queue.SLOTS)
+
+    def record(event, owner, path):
+        assert path == ledger
+        owners.add(owner)
+        events.append(event)
+
+    def enqueue(owner, reason, pid, desktop, approved_at, path):
+        assert reason == "X4 menu-only main menu" and pid > 0 and desktop == "main"
+        assert datetime.fromisoformat(approved_at).utcoffset().total_seconds() == 0
+        record("queued", owner, path)
+        return {"ticket": "fixture", "position": 2}
+
+    def take_turn(owner, path):
+        record("turn", owner, path)
+        if outcome == "interrupted":
+            raise KeyboardInterrupt
+        if events.count("turn") == 1:
+            assert not any("-applaunch" in c.argv for c in fake.calls)
+            return {"turn": False, "waiting_for": "occupied"}
+        return {"turn": True}
+
+    def release(slot, owner, path):
+        assert slot in slots
+        slots.remove(slot)
+        record("released", owner, path)
+
+    provider = SimpleNamespace(
+        ledger_path=lambda: ledger,
+        enqueue=enqueue,
+        take_turn=take_turn,
+        check=lambda slot, owner, path: record("checked", owner, path),
+        touch=lambda owner, path: record("touched", owner, path),
+        status=lambda path: [],
+        release=release,
+        dequeue=lambda owner, path: record("withdrawn", owner, path),
+    )
+    monkeypatch.setenv(queue.PROVIDER_ENV, "synthetic")
+    monkeypatch.setattr(queue, "_provider", lambda _: provider)
+
+    def command(_fake):
+        assert "-applaunch" in " ".join(" ".join(call.argv) for call in fake.calls)
+        assert events[-1] == "touched"
+        events.append("command")
+
+    fake.script_command(CMD, action=command)
+    if outcome == "unfinished":
+        original = queue.shared_turn
+        monkeypatch.setattr(queue, "shared_turn",
+                            lambda approval, path, **kwargs: original(approval, ledger, **kwargs))
+    assert _main(fake, store, _run_argv(), probe=lambda: True) == (1 if outcome == "interrupted" else 0)
+    assert len(owners) == 1
+    if outcome == "interrupted":
+        assert events == ["queued", "turn", "withdrawn"]
+    else:
+        assert events[:7] == ["queued", "turn", "turn", "checked", "checked", "touched", "command"]
+        assert (events[7:], slots) == ((["released", "released"], set()) if outcome == "closed"
+                                     else ([], set(queue.SLOTS)))
+
+
+def _outer_provider(ledger, events, holder_of):
+    from types import SimpleNamespace
+    from x4validate import _x4runqueue as queue
+
+    def forbidden(name):
+        def call(*args, **kwargs):
+            events.append(name)
+            raise AssertionError(f"{name} must not be called under an outer owner")
+        return call
+
+    return SimpleNamespace(
+        ledger_path=lambda: ledger,
+        enqueue=forbidden("queued"),
+        take_turn=forbidden("turn"),
+        release=forbidden("released"),
+        dequeue=forbidden("withdrawn"),
+        check=lambda slot, owner, path: events.append(("checked", slot, owner)),
+        touch=lambda owner, path: events.append(("touched", owner)),
+        status=lambda path: [{"slot": slot, "owner": holder_of(slot)} for slot in queue.SLOTS],
+    )
+
+
+def test_an_outer_owner_keeps_both_slots_through_and_after_the_run(tmp_path, monkeypatch):
+    """A helper-swap test claims both slots first; x4run must run under that claim and leave it held,
+    so the helper can be restored before anyone else launches."""
+    from x4validate import _x4runqueue as queue
+
+    fake, store = _world(tmp_path)
+    ledger = tmp_path / "launch-ledger.json"
+    ledger.write_text("{}", encoding="utf-8")
+    events = []
+    provider = _outer_provider(ledger, events, lambda slot: "helper-test")
+    monkeypatch.setenv(queue.PROVIDER_ENV, "synthetic")
+    monkeypatch.setenv(queue.OWNER_ENV, "helper-test")
+    monkeypatch.setattr(queue, "_provider", lambda _: provider)
+    fake.script_command(CMD, action=lambda _fake: events.append("command"))
+
+    assert _main(fake, store, _run_argv(), probe=lambda: True) == 0
+    assert events == [("checked", queue.SLOTS[0], "helper-test"), ("checked", queue.SLOTS[1], "helper-test"),
+                      ("touched", "helper-test"), "command", ("touched", "helper-test")]
+
+
+@pytest.mark.parametrize("holders", [("helper-test", None), (None, None), ("helper-test", "someone-else")])
+def test_an_outer_owner_without_both_slots_refuses_before_any_launch(tmp_path, monkeypatch, capsys, holders):
+    from x4validate import _x4runqueue as queue
+
+    fake, store = _world(tmp_path)
+    ledger = tmp_path / "launch-ledger.json"
+    ledger.write_text("{}", encoding="utf-8")
+    events = []
+    held = dict(zip(queue.SLOTS, holders))
+    provider = _outer_provider(ledger, events, held.get)
+    monkeypatch.setenv(queue.PROVIDER_ENV, "synthetic")
+    monkeypatch.setenv(queue.OWNER_ENV, "helper-test")
+    monkeypatch.setattr(queue, "_provider", lambda _: provider)
+
+    assert _main(fake, store, _run_argv(), probe=lambda: True) == 2
+    assert "must already hold both ownership slots" in capsys.readouterr().err
+    assert events == []
+    assert not any("-applaunch" in " ".join(call.argv) for call in fake.calls)
+
+
+_PROVIDER_TEXT = '''
+SLOTS = ("active_shared_config_owner", "active_live_test_owner")
+GAME_IMAGES = {images!r}
+def ledger_path(explicit=None): pass
+def enqueue(*a, **k): pass
+def take_turn(*a, **k): pass
+def touch(*a, **k): pass
+def check(*a, **k): pass
+def release(*a, **k): pass
+def dequeue(*a, **k): pass
+def status(*a, **k): pass
+'''
+
+
+@pytest.mark.parametrize("images, accepted", [(("skyrimvr.exe", "vrserver.exe"), False),
+                                              (("x4.exe", "skyrimvr.exe"), True)])
+def test_a_provider_without_x4_detection_is_refused(tmp_path, images, accepted):
+    """The installed provider predates X4 detection: pointing x4run at it must refuse, not queue
+    a launch that other sessions cannot see running."""
+    from x4validate import _x4runqueue as queue
+
+    path = tmp_path / "shared_claims.py"
+    path.write_text(_PROVIDER_TEXT.format(images=images), encoding="utf-8")
+    if accepted:
+        assert queue._provider(str(path)).GAME_IMAGES == images
+    else:
+        with pytest.raises(ValueError, match="X4 process detection"):
+            queue._provider(str(path))

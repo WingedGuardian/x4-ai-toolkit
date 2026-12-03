@@ -117,6 +117,28 @@ written. Pass `--hold` (at least `600` when a dump writer such as procdump is at
 Steam does not report which request caused a new `X4.exe` to appear. The exclusive launch
 agreement protects against recording a game launched by someone else from the same folder.
 
+## Shared launch queue
+
+For agent-run tests, set `X4RUN_SHARED_CLAIMS` to the absolute path of the
+trusted shared `shared_claims.py` provider with X4 process detection. Use the
+same ledger and lock as the other launcher. The provider resolves its installed
+configuration by default, or accepts its existing `SHARED_CLAIMS_LEDGER` and
+`SHARED_CLAIMS_LOCK` environment settings.
+
+The queue records the approved mode, target, time and desktop. x4run waits for
+its turn, both ownership slots and a clear game-process check before handing off
+to the normal launch preflight. Cancelling while waiting withdraws the ticket.
+The driver releases its claims after cleanup clears the run record. It retains
+ownership if a run is still recorded and needs recovery.
+
+A test that changes something before the launch and must undo it afterwards
+(for example a temporary live helper) claims both slots itself first, then sets
+`X4RUN_SHARED_OWNER` to that owner name. x4run then runs under that claim: it
+checks that the owner holds both slots, records activity before and after the
+run, and neither queues nor releases. The test releases both slots only after it
+has restored what it changed. If the owner does not hold both slots, x4run
+refuses before any launch.
+
 ## Automatic save loading
 
 Use `--mode load-save` with a standard manual slot from `save_001` through
