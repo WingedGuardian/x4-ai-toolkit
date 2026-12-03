@@ -116,6 +116,8 @@ $script:Assign = @{}      # variable name (lower) -> string[] ; $null = ambiguou
 $script:Tables = @{}      # variable name (lower) -> literal hashtable (key -> value AST); $null = ambiguous
 $script:AssignAst = @{}   # variable name (lower) -> the one assigned AST; $null = ambiguous
 $script:AssignAll = @{}   # variable name (lower) -> EVERY assigned AST (for target resolution)
+$script:AmbiguousBindings = @{}
+$script:BindingDestination = $null
 
 # WHAT COULD NOT BE RESOLVED. A write or delete whose TARGET this script cannot name --
 # an unresolvable splat, a method on an unknown object, Invoke-Expression of computed
@@ -217,18 +219,69 @@ function Flatten($ast) {
     return @(($bits -join '/'))
 }
 
-# A variable's key: lower case, without a script:/global:/local:/private: scope prefix (`$script:p` is `$p`).
+# The candidate maps group possible aliases by name. Scoped lookups check whether
+# the grouped value can belong to more than one binding before trusting it.
 function VarKey([string]$userPath) {
     $k = $userPath.ToLowerInvariant()
     if ($k -match '^(script|global|local|private):(.+)$') { return $Matches[2] }
     return $k
 }
+function Find-AmbiguousBindings([ScriptBlockAst]$ast) {
+    $bindings = @{}
+    $explicit = @{}
+    $conflicts = @{}
+    foreach ($variable in $ast.FindAll({ param($x) $x -is [VariableExpressionAst] }, $true)) {
+        $path = $variable.VariablePath.UserPath
+        $key = VarKey $path
+        if ($path.Contains(':')) {
+            if ($key -eq $path) { continue }   # a provider variable, such as env:
+            $explicit[$key] = $true
+        }
+        if ($path -like 'global:*') {
+            $binding = 'global'
+        } elseif ($path -like 'script:*') {
+            $binding = 'script'
+        } else {
+            $owner = $variable.Parent
+            while ($null -ne $owner -and $owner -isnot [ScriptBlockAst]) { $owner = $owner.Parent }
+            $binding = if ($null -eq $owner -or $owner -eq $ast) { 'script' }
+                       else { 'block:' + $owner.Extent.StartOffset }
+        }
+        if (-not $bindings.ContainsKey($key)) { $bindings[$key] = $binding }
+        elseif ($bindings[$key] -ne $binding) { $conflicts[$key] = $true }
+    }
+    foreach ($key in $conflicts.Keys) {
+        if ($explicit.ContainsKey($key)) { $script:AmbiguousBindings[$key] = $true }
+    }
+}
+
+function ReadVarKey([VariableExpressionAst]$variable, [bool]$report = $true) {
+    $key = VarKey $variable.VariablePath.UserPath
+    if ($report -and $script:AmbiguousBindings.ContainsKey($key)) {
+        if ($null -eq $script:BindingDestination) {
+            # Keep concrete candidates and attach uncertainty to their use.
+            Unknown "PowerShell variable '$key' has ambiguous scope bindings"
+        } elseif ($script:BindingDestination) {
+            $script:AmbiguousBindings[$script:BindingDestination] = $true
+        }
+    }
+    return $key
+}
+
+function CandidateVals($expression, [string]$destination) {
+    # Eager assignment collection records dependencies for later lookups.
+    # An empty destination is a value used solely as data.
+    $saved = $script:BindingDestination
+    $script:BindingDestination = $destination
+    try { return @(Vals $expression) } finally { $script:BindingDestination = $saved }
+}
+
 function VarValue([VariableExpressionAst]$v) {
     $name = $v.VariablePath.UserPath
     # `@p` is a parameter set, never a value: opaque, so the guard asks. Defence in depth: the review measured no case
     # that reaches it once Bind-Static strips splat bindings (66 cases, both PowerShell versions).
     if ($v.Splatted) { return @(UVar $name) }
-    $key = VarKey $name
+    $key = ReadVarKey $v
     if ($key -eq 'home') { return @(UVar 'HOME' $false) }
     if ($key -like 'env:*') { return @(UVar $name $false) }
     if ($key -eq 'pwd') { return @('.') }
@@ -425,7 +478,7 @@ function Resolve-Target1($e) {
     if ($e -is [ConvertExpressionAst]) { return (Resolve-Target $e.Child) }
     if ($e -is [VariableExpressionAst]) {
         $name = $e.VariablePath.UserPath
-        $k = VarKey $name
+        $k = ReadVarKey $e
         if ($k -like 'env:*' -or $k -eq 'home' -or $k -eq 'pwd' -or $k -eq 'null') { return (RT $true @(VarValue $e)) }
         if ($k -eq '_' -or $k -eq 'psitem') {
             $up = ItemSource $e
@@ -788,6 +841,8 @@ function Translate-Command([CommandAst]$c) {
         }
     }
     $name = Canon $raw
+    $dataOnly = $name -in 'echo', 'write-output', 'write-host', 'write-debug', 'write-verbose',
+                          'write-information', 'write-warning'
     $binding = $null
     $binding = Bind-Static $c
     if ($null -eq $binding) { $binding = [pscustomobject]@{ BoundParameters = @{} } }
@@ -798,7 +853,7 @@ function Translate-Command([CommandAst]$c) {
     $splatUnknown = ''
     foreach ($e in $c.CommandElements) {
         if ($e -is [VariableExpressionAst] -and $e.Splatted) {
-            $key = (VarKey $e.VariablePath.UserPath)
+            $key = ReadVarKey $e (-not $dataOnly)
             if ($script:Tables.ContainsKey($key) -and $null -ne $script:Tables[$key]) {
                 foreach ($k in $script:Tables[$key].Keys) { $script:SplatNow[$k] = $script:Tables[$key][$k] }
             } else { $splatUnknown = $e.VariablePath.UserPath }
@@ -1084,8 +1139,14 @@ function Translate-Command([CommandAst]$c) {
             # operand to the rules, not a flag, and `git add -A` must still read as one.
             $pn = '-' + $e.ParameterName
             $w.Add($(if ($pn -match '^-[A-Za-z0-9_?-]+$') { $pn } else { Q $pn }))
-            if ($null -ne $e.Argument) { foreach ($v in (Vals $e.Argument)) { $w.Add((Q $v)) } }
-        } else { foreach ($v in (Vals $e)) { $w.Add((Q $v)) } }
+            if ($null -ne $e.Argument) {
+                $values = if ($dataOnly) { CandidateVals $e.Argument '' } else { Vals $e.Argument }
+                foreach ($v in $values) { $w.Add((Q $v)) }
+            }
+        } else {
+            $values = if ($dataOnly) { CandidateVals $e '' } else { Vals $e }
+            foreach ($v in $values) { $w.Add((Q $v)) }
+        }
     }
     $lines.Add(($w -join ' ') + $red)
     return $lines
@@ -1154,7 +1215,7 @@ function Resolve-FileObject($e, [int]$depth = 0) {
         return @{ kind = 'unknown' }
     }
     if ($e -is [VariableExpressionAst]) {
-        $n = (VarKey $e.VariablePath.UserPath)
+        $n = ReadVarKey $e
         if ($n -eq '_' -or $n -eq 'psitem') {
             # The pipeline item of the ForEach-Object/Where-Object this sits in.
             $outer = $e.Parent
@@ -1372,13 +1433,14 @@ function Translate-Speculative([string]$txt) {
     }
     # A reading is text the command ALREADY holds: its assignments were collected with the
     # command, and collecting them again would mark every one ambiguous.
-    $saved = @($script:Assign.Clone(), $script:Tables.Clone(), $script:AssignAst.Clone(), $script:AssignAll.Clone())
+    $saved = @($script:Assign.Clone(), $script:Tables.Clone(), $script:AssignAst.Clone(),
+               $script:AssignAll.Clone(), $script:AmbiguousBindings.Clone())
     $script:Depth++
     try { return @(Translate-Text $txt) }
     catch [FormatException] { return @() }
     finally {
         $script:Depth--
-        $script:Assign, $script:Tables, $script:AssignAst, $script:AssignAll = $saved
+        $script:Assign, $script:Tables, $script:AssignAst, $script:AssignAll, $script:AmbiguousBindings = $saved
     }
 }
 
@@ -1411,7 +1473,7 @@ function FileModeOp($mode, $access) {
 function IsStreamValue($ast) {
     $src = $ast
     if ($ast -is [VariableExpressionAst]) {
-        $k = (VarKey $ast.VariablePath.UserPath)
+        $k = ReadVarKey $ast
         if ($script:AssignAst.ContainsKey($k) -and $null -ne $script:AssignAst[$k]) { $src = $script:AssignAst[$k] }
     }
     if ($null -eq $src -or $src -is [StringConstantExpressionAst] -or $src -is [ExpandableStringExpressionAst]) { return $false }
@@ -1457,7 +1519,6 @@ function DotNet-Call([string]$typeName, [string]$member, $argAsts, [string]$labe
 
 function Translate-Member([InvokeMemberExpressionAst]$m) {
     $member = MemberName $m
-    $a = @(); foreach ($x in $m.Arguments) { $a += FirstVal $x }
     if ($m.Static) {
         if ($m.Expression -isnot [TypeExpressionAst]) { return @() }
         $tn = $m.Expression.TypeName.FullName
@@ -1469,6 +1530,7 @@ function Translate-Member([InvokeMemberExpressionAst]$m) {
         # dropped (read as a `create`, a truncation of the link path). Now `ln -s`, judged by
         # its target, and the link path stays a write where it lands.
         if ($member -eq 'createsymboliclink') {
+            $a = @(foreach ($x in ($m.Arguments | Select-Object -First 2)) { FirstVal $x })
             if ($a.Count -lt 2) {
                 Unknown "[$($m.Expression.TypeName.FullName)]::$($m.Member.Extent.Text)() with no path the guard can read"
                 return @()
@@ -1488,6 +1550,7 @@ function Translate-Member([InvokeMemberExpressionAst]$m) {
         }
         if (-not $kind) { return @() }
         $need = if ($kind -in 'mv', 'cp', 'replace') { 2 } else { 1 }
+        $a = @(foreach ($x in ($m.Arguments | Select-Object -First $need)) { FirstVal $x })
         if ($a.Count -lt $need) {
             Unknown "[$($m.Expression.TypeName.FullName)]::$($m.Member.Extent.Text)() with no path the guard can read"
             return @()
@@ -1516,7 +1579,10 @@ function Translate-Member([InvokeMemberExpressionAst]$m) {
     $ambig = $AMBIG_MEMBERS -contains $member
     if (-not ($strong -or $ambig)) { return @() }
     $obj = Resolve-FileObject $m.Expression
-    if ($obj.kind -eq 'file') { return @(MemberLines $member $obj.paths $obj.filter $a) }
+    if ($obj.kind -eq 'file') {
+        $a = @(foreach ($x in ($m.Arguments | Select-Object -First 1)) { FirstVal $x })
+        return @(MemberLines $member $obj.paths $obj.filter $a)
+    }
     if ($obj.kind -eq 'unknown' -and $strong) {
         Unknown "$($m.Extent.Text): a file-system method on an object the guard cannot identify"
     }
@@ -1587,7 +1653,7 @@ function Collect-Assignments($ast) {
     # A common -...Variable parameter supplied through ANOTHER splat (`$q=@{OutVariable='p'}; Get-Item @q ...`).
     foreach ($ht in $ast.FindAll({ param($x) $x -is [HashtableAst] }, $true)) {
         foreach ($kv in $ht.KeyValuePairs) {
-            $kn = @(Vals $kv.Item1) | Select-Object -First 1
+            $kn = @(CandidateVals $kv.Item1 '') | Select-Object -First 1
             if (-not $kn) { continue }
             $kn = $kn.ToLowerInvariant()
             if (-not ($kn.EndsWith('variable') -or @('ov', 'pv', 'ev', 'wv', 'iv') -contains $kn)) { continue }
@@ -1626,7 +1692,7 @@ function Collect-Assignments($ast) {
         $val = $null
         # A hashtable is never a path: its flattened keys and values read as `Path/<target>` (issue #35 follow-up).
         if ($as.Right -is [CommandExpressionAst] -and $as.Right.Expression -isnot [HashtableAst]) {
-            $val = @(Vals $as.Right.Expression)
+            $val = @(CandidateVals $as.Right.Expression $key)
         }
         # A literal hashtable, for splatting: key -> value AST. Anything else assigned to
         # the same name makes it ambiguous ($null), never "the last one wins".
@@ -1634,7 +1700,7 @@ function Collect-Assignments($ast) {
         if ($as.Right -is [CommandExpressionAst] -and $as.Right.Expression -is [HashtableAst]) {
             $tbl = @{}
             foreach ($kv in $as.Right.Expression.KeyValuePairs) {
-                $kn = @(Vals $kv.Item1) | Select-Object -First 1
+                $kn = @(CandidateVals $kv.Item1 $key) | Select-Object -First 1
                 $v = $kv.Item2
                 if ($v -is [PipelineAst] -and $v.PipelineElements.Count -eq 1 -and $v.PipelineElements[0] -is [CommandExpressionAst]) {
                     $v = $v.PipelineElements[0].Expression
@@ -1665,7 +1731,7 @@ function Fold-Append([AssignmentStatementAst]$assignment) {
     if ($assignment.Right -isnot [CommandExpressionAst] -or $assignment.Right.Expression -is [HashtableAst]) { return }
     $start = $script:AssignAst[$key]
     if ($null -ne $start -and $start.Extent.EndOffset -gt $assignment.Extent.StartOffset) { return }
-    $suffix = @(Vals $assignment.Right.Expression)
+    $suffix = @(CandidateVals $assignment.Right.Expression $key)
     if ($suffix.Count -ne 1) { return }
     $old = @($script:Assign[$key])
     $isArray = ($old.Count -gt 1) -or ($start -is [CommandExpressionAst] -and
@@ -1685,6 +1751,7 @@ function Translate-Text([string]$src) {
         $msg = ($errs | Select-Object -First 3 | ForEach-Object { $_.Message }) -join ' | '
         throw [FormatException]::new("does not parse as PowerShell: $msg")
     }
+    if ($src -match '\b(?:script|global|local|private):') { Find-AmbiguousBindings $ast }
     Collect-Assignments $ast
     $out = New-Object Collections.Generic.List[string]
     $nodes = $ast.FindAll({ param($x) $x -is [CommandAst] -or $x -is [InvokeMemberExpressionAst] }, $true)
@@ -1732,6 +1799,7 @@ try {
     # Judge the folded reading separately so both readings start from the same working directory.
     if ($src.Contains('+=')) {
         $script:Assign = @{}; $script:Tables = @{}; $script:AssignAst = @{}; $script:AssignAll = @{}
+        $script:AmbiguousBindings = @{}
         $script:SplatNow = @{}; $script:SplatFor = $null; $script:Depth = 0; $script:RDepth = 0
         $script:LocPushes = New-Object Collections.Generic.List[string]; $script:LocDefault = 'default'; $script:LocLost = $false
         $script:FoldAppends = $true
