@@ -117,6 +117,25 @@ written. Pass `--hold` (at least `600` when a dump writer such as procdump is at
 Steam does not report which request caused a new `X4.exe` to appear. The exclusive launch
 agreement protects against recording a game launched by someone else from the same folder.
 
+## Save protection
+
+Before sending the Steam launch request, x4run checks the save directory resolved by
+X4_PROFILE or X4_SAVES, including quick, auto, and manual saves. The configured save
+vault and run state must be on a local destination outside the game and profile.
+Use the neutral harness save-store setting to select a separate vault for an in-game
+toolkit install. An unavailable folder, unverified backup, or concurrent change
+refuses the launch.
+
+The durable receipt under the run-state folder identifies the verified save-store
+transaction. After confirming the game exited, x4run compares file membership and
+bytes and reports added, removed, and changed names. A change or an unknown result
+exits 1. An unreadable comparison keeps the run record so x4run stop can retry it.
+Older run records can still be closed and show that a save receipt is unavailable.
+
+Use the reported transaction ID with tools/agent-harness.py save-restore and --to
+to verify and export copies to a separate folder. In-place recovery uses the existing
+save approval. x4run itself only reads the profile and saves.
+
 ## The run record
 
 The record lives in a per-user folder shared by checkouts and worktrees.

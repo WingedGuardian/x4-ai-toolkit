@@ -31,7 +31,7 @@ import sys
 import time
 from datetime import datetime, timezone
 
-from . import _closedpipe, _paths
+from . import _closedpipe, _paths, _x4runsaves
 from . import __version__
 from ._x4run import (
     Approval,
@@ -306,6 +306,10 @@ def _cmd_status(store: StateStore, run, sleep, io: _Io) -> int:
             io.say(f"run record: {store.path}")
             io.say(f"  run_id: {state.run_id}")
             io.say(f"  phase: {state.phase}")
+            if state.save_receipt:
+                io.say(f"  save receipt: {_x4runsaves.receipt_path(store.folder, state.run_id)}")
+            else:
+                io.say("  save receipt: unavailable for this run record")
             if state.process is None:
                 io.say("  process: none recorded (the game had not been seen yet)")
             else:
@@ -373,7 +377,8 @@ def _cmd_run(args, command, *, run, sleep, clock, game_root, store, ready_probe,
         report = run_cycle(root, approval, store, list(command), ready_probe=probe,
                            run=run, sleep=sleep, clock=clock,
                            ready_timeout_s=args.ready_timeout,
-                           command_timeout_s=args.command_timeout, hold_s=args.hold)
+                           command_timeout_s=args.command_timeout, hold_s=args.hold,
+                           protect_saves=True)
     except (Exception, KeyboardInterrupt) as exc:  # every outcome becomes a message and a code
         return _failure(exc, io)
     text = _format_cycle(report, ready_checked=not args.no_ready_check)
@@ -398,7 +403,7 @@ def _cmd_run(args, command, *, run, sleep, clock, game_root, store, ready_probe,
                     + " (none ran when this run began, so it appeared during the run)")
         io.say(f"x4run: exit 1: {why}; check by hand")
         return 1
-    if not report.ready or report.command_rc is None:
+    if report.close.save_check in ("changed", "unknown") or not report.ready or report.command_rc is None:
         return 1
     return 0
 
@@ -416,7 +421,7 @@ def _cmd_stop(args, *, run, sleep, clock, store, io: _Io) -> int:
         return _no_record(store, run, sleep, io, "stop")
     io.say("\n".join(_format_close(rep)))
     if rep.closed:
-        return 0
+        return 1 if rep.save_check in ("changed", "unknown") else 0
     if _starting_record(store):
         io.say(f"x4run: {_STARTING_HINT}")
     else:

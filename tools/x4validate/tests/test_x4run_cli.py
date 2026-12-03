@@ -36,6 +36,15 @@ def _machine_state_in_tmp(tmp_path, monkeypatch):
     monkeypatch.setattr(X, "_utc_now", lambda: datetime.fromisoformat("2026-11-24T10:00:00Z"))
     monkeypatch.setattr(X, "_launch_preflight", lambda *args: None)
     monkeypatch.setattr(X, "_verify_steam_client", lambda *args: None)
+    profile = tmp_path / "profile"
+    (profile / "save").mkdir(parents=True)
+    workspace = tmp_path / "workspace"
+    config = workspace / ".modding-agent-harness"
+    config.mkdir(parents=True)
+    (config / "config.json").write_text('{"save_reserve_bytes": 0}', encoding="utf-8")
+    monkeypatch.setattr(cli._paths, "profile", lambda: profile)
+    monkeypatch.setattr(cli._paths, "savegames", lambda: profile / "save")
+    monkeypatch.setattr(cli._x4runsaves, "_workspace", lambda: workspace)
 
 
 def _world(tmp_path, *, steam=True, **command_kw):
@@ -453,11 +462,11 @@ def test_an_interrupt_with_a_confirmed_close_says_the_game_was_closed_and_exits_
 def test_a_start_that_keeps_a_starting_record_says_forget_not_stop(tmp_path, capsys):
     fake, store = _world(tmp_path)
     fake.on_launch = lambda argv: (0, "")             # Steam accepts the call; no game ever appears
-    # every read after the two preflight reads fails: whether a game exists is unknown, so the
-    # run record is KEPT in phase starting
+    # Every read after the three pre-launch reads fails, including the idle recheck
+    # after save backup. The launch has already been issued so the starting record stays.
 
     def on_read(f, n):
-        if n >= 2:
+        if n >= 3:
             f.fail_reads(1)
     fake.on_read = on_read
     rc = _main(fake, store, _run_argv("--no-ready-check"))
@@ -990,3 +999,132 @@ def test_a_failed_closing_write_still_closes_the_game_from_the_cli(tmp_path, cap
     out = capsys.readouterr().out
     assert "closed: yes" in out and "could not be set to phase closing (disk says no)" in out
     assert fake.table == [STEAM] and not store.path.exists()
+
+
+
+def test_save_backup_and_receipt_exist_before_steam_and_restore_the_original(tmp_path, capsys):
+    import json
+
+    fake, state = _world(tmp_path)
+    folder = tmp_path / "profile" / "save"
+    manual = folder / "save_001.xml.gz"
+    quick = folder / "quicksave.xml"
+    manual.write_bytes(b"manual original")
+    quick.write_bytes(b"quick original")
+    launch = fake.on_launch
+    receipts = state.folder / "save-receipts"
+    harness = cli._x4runsaves._harness
+    vault = harness.module("workspace").save_store(
+        tmp_path / "workspace", harness.module("profiles").GameProfile("x4", (folder,), (".xml.gz", ".xml")))
+
+    def check_before_launch(argv):
+        receipt, = receipts.glob("*.json")
+        captured = json.loads(receipt.read_text(encoding="utf-8"))
+        manifest = vault.load(captured["transaction"])
+        assert {Path(m["path"]).name for g in manifest["groups"] for m in g["members"]} == {manual.name, quick.name}
+        return launch(argv)
+
+    fake.on_launch = check_before_launch
+
+    def mutate(_fake):
+        manual.write_bytes(b"changed")
+        quick.unlink()
+        (folder / "autosave.xml.gz").write_bytes(b"new")
+
+    fake.script_command(CMD, action=mutate)
+    assert _main(fake, state, _run_argv(), probe=lambda: True) == 1
+    output = capsys.readouterr().out
+    assert "save changed: 'save_001.xml.gz'" in output
+    assert "save removed: 'quicksave.xml'" in output
+    assert "save added: 'autosave.xml.gz'" in output
+    assert not state.path.exists()
+    receipt, = receipts.glob("*.json")
+    tx = json.loads(receipt.read_text(encoding="utf-8"))["transaction"]
+    recovered = vault.restore(tx, tmp_path / "recovered")
+    assert {Path(p).name: Path(p).read_bytes() for p in recovered["published"]} == {
+        manual.name: b"manual original", quick.name: b"quick original",
+    }
+    assert manual.read_bytes() == b"changed" and not quick.exists()
+
+
+def test_save_backup_refuses_unconfigured_folder_before_any_launch(tmp_path, monkeypatch, capsys):
+    fake, state = _world(tmp_path)
+    monkeypatch.setattr(cli._paths, "savegames", lambda: None)
+    assert _main(fake, state, _run_argv(), probe=lambda: True) == 2
+    assert "save backup could not be verified" in capsys.readouterr().err
+    assert all("-applaunch" not in call.argv for call in fake.calls)
+    assert not state.path.exists()
+
+
+def test_save_changed_while_preserving_refuses_launch(tmp_path, monkeypatch, capsys):
+    fake, state = _world(tmp_path)
+    folder = tmp_path / "profile" / "save"
+    save = folder / "save_001.xml"
+    save.write_bytes(b"orig")
+    watched = cli._x4runsaves._harness.module("preservation").SaveStore
+    real = watched.backup
+
+    def backup_then_change(self, *args, **kw):
+        result = real(self, *args, **kw)
+        save.write_bytes(b"new contents")
+        return result
+
+    monkeypatch.setattr(watched, "backup", backup_then_change)
+    assert _main(fake, state, _run_argv(), probe=lambda: True) == 2
+    assert "changed during backup" in capsys.readouterr().err
+    assert all("-applaunch" not in call.argv for call in fake.calls)
+
+
+def test_stop_can_retry_save_comparison_after_game_has_closed(tmp_path, monkeypatch, capsys):
+    fake, state = _world(tmp_path)
+    compare = cli._x4runsaves._inventory
+    watched = {"reads": 0}
+
+    def fail_first_comparison(folder):
+        watched["reads"] += 1
+        if watched["reads"] == 3:
+            raise OSError("save folder temporarily unreadable")
+        return compare(folder)
+
+    monkeypatch.setattr(cli._x4runsaves, "_inventory", fail_first_comparison)
+    assert _main(fake, state, _run_argv(), probe=lambda: True) == 1
+    assert "save comparison: unknown" in capsys.readouterr().out
+    assert state.read().save_receipt
+    assert _main(fake, state, ["stop"]) == 0
+    assert "save comparison: unchanged" in capsys.readouterr().out
+    assert not state.path.exists()
+
+
+
+def test_corrupt_existing_backup_refuses_the_next_launch(tmp_path, capsys):
+    fake, state = _world(tmp_path)
+    save = tmp_path / "profile" / "save" / "save_001.xml.gz"
+    save.write_bytes(b"original save")
+    assert _main(fake, state, _run_argv(), probe=lambda: True) == 0
+    capsys.readouterr()
+    blob, = (tmp_path / "workspace" / ".modding-agent-harness" / "backups" / "saves" / "blobs").iterdir()
+    blob.write_bytes(b"x" * blob.stat().st_size)
+    fake, state = _world(tmp_path)
+    assert _main(fake, state, _run_argv(), probe=lambda: True) == 2
+    assert "save backup could not be verified" in capsys.readouterr().err
+    assert all("-applaunch" not in call.argv for call in fake.calls)
+
+
+def test_protection_rejects_state_in_the_profile_before_creating_it(tmp_path, capsys):
+    fake, _ = _world(tmp_path)
+    unsafe = tmp_path / "profile" / "driver-state"
+    state = X.StateStore(unsafe)
+    assert _main(fake, state, _run_argv(), probe=lambda: True) == 2
+    assert not unsafe.exists()
+    assert not fake.calls
+    assert "outside the game and profile" in capsys.readouterr().err
+
+
+def test_protection_rejects_a_linked_member(tmp_path, capsys):
+    fake, state = _world(tmp_path)
+    outside = tmp_path / "other.xml"
+    outside.write_bytes(b"outside")
+    os.link(outside, tmp_path / "profile" / "save" / "linked.xml")
+    assert _main(fake, state, _run_argv(), probe=lambda: True) == 2
+    assert "hardlinked" in capsys.readouterr().err
+    assert all("-applaunch" not in call.argv for call in fake.calls)

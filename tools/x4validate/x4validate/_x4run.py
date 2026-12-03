@@ -36,7 +36,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from threading import local
 
-from . import _harness, _paths
+from . import _harness, _paths, _x4runsaves
 
 #: Flag every child process is started with. 0 where the platform has no such flag, so the
 #: module still imports on a non-Windows host (the logic is tested there through the fake).
@@ -262,6 +262,7 @@ class RunState:
     phase: str
     process: ProcessInfo | None
     started_at: str
+    save_receipt: bool = False
 
 
 def require_approval(a: Approval | None) -> Approval:
@@ -357,9 +358,15 @@ def _state_from(data: object) -> RunState:
     phase = _str(data, "phase", "state")
     if phase not in PHASES:
         raise ValueError(f"phase {phase!r} is not one of {', '.join(PHASES)}")
-    return RunState(run_id=_str(data, "run_id", "state"), approval=approval, phase=phase,
+    run_id = _str(data, "run_id", "state")
+    save_receipt = data.get("save_receipt", False)
+    if type(save_receipt) is not bool:
+        raise ValueError("state.save_receipt is not a boolean")
+    if save_receipt:
+        _x4runsaves.receipt_path(Path(), run_id)
+    return RunState(run_id=run_id, approval=approval, phase=phase,
                     process=_process_from(data.get("process")),
-                    started_at=_str(data, "started_at", "state"))
+                    started_at=_str(data, "started_at", "state"), save_receipt=save_receipt)
 
 
 def _encode(state: RunState) -> bytes:
@@ -677,7 +684,7 @@ def _forward_steam(argv, *, timeout, **options):
 
 def start(game_root: Path, approval: Approval | None, store: StateStore, *,
           run=subprocess.run, sleep=time.sleep, clock=time.monotonic,
-          timeout_s: float = START_TIMEOUT_S) -> RunState:
+          timeout_s: float = START_TIMEOUT_S, protect_saves: bool = False) -> RunState:
     """Start X4 through Steam ONCE, wait for its process, record it. Never retries.
 
     Order: approval (before any call at all) -> the launch argv (a game root too shallow to
@@ -753,6 +760,20 @@ def start(game_root: Path, approval: Approval | None, store: StateStore, *,
 
     state = RunState(run_id=uuid.uuid4().hex, approval=approval, phase="starting", process=None,
                      started_at=_utc_now().isoformat())
+    if protect_saves:
+        if store.read() is not None:
+            raise UnfinishedRun(f"a run record already exists at {store.path}; use x4run stop or forget")
+        try:
+            receipt = _x4runsaves.prepare(game_root, store.folder, state.run_id)
+        except (OSError, ValueError, _harness.HarnessMissing) as exc:
+            raise before_launch(f"save backup could not be verified: {exc}; nothing was started") from exc
+        try:
+            running = read_processes(run, name=_GAME_EXE, sleep=sleep)
+        except ProcessReadError as exc:
+            raise before_launch(f"could not verify X4 is idle after backup: {exc}; receipt at {receipt}") from exc
+        if running:
+            raise before_launch(f"X4 started during save backup; receipt at {receipt}")
+        state.save_receipt = True
     store.begin(state)  # UnfinishedRun (a record exists) propagates unwrapped
     problem = _verify_steam_client(steam[0], run)
     if problem:
@@ -916,6 +937,7 @@ class CloseReport:
     method: str
     steps: tuple[str, ...]
     remaining: tuple[ProcessInfo, ...] | None
+    save_check: str | None = None
 
 
 class _Reader:
@@ -1043,8 +1065,11 @@ def _close_locked(state, store, run, sleep, clock, grace_s, kill_wait_s, hold_s)
             return None
         return tuple(read.latest)
 
-    def report(closed: bool, method: str, remaining) -> CloseReport:
-        return CloseReport(closed, method, tuple(steps), remaining)
+    def report(closed: bool, method: str, remaining, save_check=None) -> CloseReport:
+        if state.save_receipt and not closed:
+            note(f"save comparison: unknown; receipt at {_x4runsaves.receipt_path(store.folder, state.run_id)}")
+            save_check = "unknown"
+        return CloseReport(closed, method, tuple(steps), remaining, save_check)
 
     if rec is None:
         read()
@@ -1057,8 +1082,18 @@ def _close_locked(state, store, run, sleep, clock, grace_s, kill_wait_s, hold_s)
         return report(False, "unclosed", rem())
 
     def finish_gone(method: str, remaining) -> CloseReport:
+        save_check = None
+        if state.save_receipt:
+            outcome = _x4runsaves.finish(store.folder, state.run_id, idle=lambda: read() == [])
+            for line in outcome.details:
+                note(line)
+            save_check = outcome.status
+            remaining = rem()
+            if save_check == "unknown":
+                note("the run record was kept so x4run stop can retry the save comparison")
+                return report(True, method, remaining, save_check)
         note(f"the recorded process (pid {rec.pid}) is gone; {_clear_note(store, state.run_id)}")
-        return report(True, method, remaining)
+        return report(True, method, remaining, save_check)
 
     def keep(why: str, remaining) -> CloseReport:
         note(f"{why}; the run record was KEPT (phase closing)")
@@ -1267,7 +1302,7 @@ def _check_cycle_args(close_kw: dict, ready_timeout_s, command_timeout_s) -> Non
 def run_cycle(game_root: Path, approval: Approval | None, store: StateStore, command: list[str],
               *, ready_probe, run=subprocess.run, sleep=time.sleep, clock=time.monotonic,
               ready_timeout_s: float = 300.0, command_timeout_s: float = 3600.0,
-              **close_kw) -> CycleReport:
+              protect_saves: bool = False, **close_kw) -> CycleReport:
     """Start the game, wait until it is ready, run `command`, ALWAYS close the game.
 
     `command` is an argv list, started hidden (`creationflags=NO_WINDOW`), never through a
@@ -1290,15 +1325,22 @@ def run_cycle(game_root: Path, approval: Approval | None, store: StateStore, com
     approval = require_approval(approval)
     _check_command(command)
     _check_cycle_args(close_kw, ready_timeout_s, command_timeout_s)
+    if protect_saves:
+        try:
+            _x4runsaves.resolve(game_root, store.folder)
+        except (OSError, ValueError, _harness.HarnessMissing) as exc:
+            raise StartRefused(f"save backup could not be verified: {exc}; nothing was started",
+                               launch_attempted=False) from exc
     with store._locked():
         return _run_cycle_locked(game_root, approval, store, command, ready_probe, run, sleep,
-                                 clock, ready_timeout_s, command_timeout_s, close_kw)
+                                 clock, ready_timeout_s, command_timeout_s, close_kw, protect_saves)
 
 
 def _run_cycle_locked(game_root, approval, store, command, ready_probe, run, sleep,
-                      clock, ready_timeout_s, command_timeout_s, close_kw):
+                      clock, ready_timeout_s, command_timeout_s, close_kw, protect_saves):
     try:
-        state = start(game_root, approval, store, run=run, sleep=sleep, clock=clock)
+        state = start(game_root, approval, store, run=run, sleep=sleep, clock=clock,
+                      protect_saves=protect_saves)
     except StartRefused as exc:
         notes = [str(exc)]
         if store.path.exists():
@@ -1358,10 +1400,16 @@ def _run_cycle_locked(game_root, approval, store, command, ready_probe, run, sle
                 f"`x4run stop`; if that cannot read the record, check for a running X4.exe by "
                 f"hand and then use `x4run forget`."
                 + (f" The error being handled when the close failed: {pending!r}." if pending is not None else ""))
+            if state.save_receipt:
+                receipt = _x4runsaves.receipt_path(store.folder, state.run_id)
+                close_exc.add_note(f"x4run: save comparison: unknown; receipt at {receipt}")
             raise
         if pending is not None and hasattr(pending, "add_note"):
             pending.add_note("x4run: the game was closed afterwards" if close_report.closed
                              else "x4run: " + _unclosed_note(close_report))
+            if state.save_receipt:
+                receipt = _x4runsaves.receipt_path(store.folder, state.run_id)
+                pending.add_note(f"x4run: save comparison: {close_report.save_check or 'unknown'}; receipt at {receipt}")
     if not close_report.closed:
         notes.append(_unclosed_note(close_report))
     if opened:
