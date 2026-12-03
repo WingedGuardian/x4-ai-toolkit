@@ -14,7 +14,7 @@ import argparse
 import sys
 from pathlib import Path, PurePosixPath
 
-from x4validate import __version__, _diff, _input, _paths, _scan, _threeway
+from x4validate import _closedpipe, __version__, _diff, _input, _paths, _scan, _threeway
 from x4validate._diff import MANIFEST, FileDiff, ManifestDiff, ModDiff, diff_mods
 
 #: A manifest value longer than this is cut in the summary; `--file` shows it whole.
@@ -91,6 +91,7 @@ def _fmt_summary(md: ModDiff) -> str:
 
 
 @_paths.refuses_unconfigured
+@_closedpipe.quiet_exit(finish=True)
 def main(argv: list[str] | None = None) -> int:
     try:
         sys.stdout.reconfigure(encoding="utf-8")

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **Closed output pipes finish quietly.** Commands keep their exit status and finish state changes when a stdout reader leaves.
+
 - **A report that left files out exits 3, not 0.** `x4similar` and a two-way `x4diff` printed a NOT COMPARED list and still exited 0, so a script, gate or agent reading the exit code took a partial answer for a complete one. They now exit 3 ("answered, but part of the input was not examined"), the code `x4fresh` and `x4similar --geometry` already use; an unreadable `content.xml` counts for `x4diff`. Each tool's `--help` now lists its exit codes. `gates/similar_audit.py` reads 3 as a partial report and says so.
   - Upgrade: a script that treats any non-zero exit from these two tools as a failure should accept 3 and read the NOT COMPARED list.
 

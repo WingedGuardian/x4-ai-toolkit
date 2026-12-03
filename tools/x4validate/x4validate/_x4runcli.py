@@ -31,7 +31,7 @@ import sys
 import time
 from datetime import datetime, timezone
 
-from . import _paths
+from . import _closedpipe, _paths
 from . import __version__
 from ._x4run import (
     Approval,
@@ -453,6 +453,7 @@ def _cmd_forget(*, run, sleep, store, io: _Io) -> int:
 
 
 @_paths.refuses_unconfigured
+@_closedpipe.quiet_exit(finish=True)
 def main(argv: list[str] | None = None, *, run=subprocess.run, sleep=time.sleep,
          clock=time.monotonic, game_root=None, store=None, ready_probe=None, out=None) -> int:
     """The `x4run` entry point. The keyword seams are for tests; the defaults are the real ones."""

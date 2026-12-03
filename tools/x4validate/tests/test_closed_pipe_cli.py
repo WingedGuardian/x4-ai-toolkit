@@ -19,6 +19,7 @@ import sys
 
 import pytest
 
+from test_every_cli_argument_has_help import entry_points
 from x4validate import _closedpipe, _effectivecli, _savecli
 
 
@@ -176,6 +177,52 @@ class _Broken:
 
     def fileno(self):
         raise OSError("no fd")
+
+
+def _closed_help(target, env):
+    # A reader that is already gone makes exit-flush failures deterministic.
+    reader, writer = os.pipe()
+    os.close(reader)
+    try:
+        return subprocess.run(
+            [sys.executable, "-c",
+             "import importlib, sys; mod, fn = sys.argv[1].split(':'); "
+             "raise SystemExit(getattr(importlib.import_module(mod), fn)(['--help']))", target],
+            stdout=writer, stderr=subprocess.PIPE, env=env, timeout=30,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+    finally:
+        os.close(writer)
+
+
+@pytest.mark.parametrize("target", entry_points().values(), ids=entry_points().keys())
+def test_every_entrypoint_finishes_help_with_its_stdout_closed(target):
+    env = {key: value for key, value in os.environ.items()
+           if not key.startswith("X4_") and key != "PYTHONUNBUFFERED"}
+    done = _closed_help(target, env)
+    assert done.returncode == 0, done.stderr
+    assert done.stderr == b""
+
+
+def test_finishing_after_a_closed_stdout_keeps_state_and_exit_code(tmp_path, monkeypatch):
+    target = tmp_path / "state"
+    monkeypatch.setattr("sys.stdout", _Broken(OSError(errno.EINVAL, "reader left")))
+
+    @_closedpipe.quiet_exit(finish=True)
+    def command():
+        print("starting")
+        target.write_text("finished", encoding="utf-8")
+        print("finished")
+        return 3
+
+    assert command() == 3
+    assert target.read_text(encoding="utf-8") == "finished"
+
+
+def test_finishing_stdout_does_not_hide_a_real_write_failure(monkeypatch):
+    monkeypatch.setattr("sys.stdout", _Broken(OSError(errno.ENOSPC, "No space left on device")))
+    with pytest.raises(OSError, match="No space"):
+        _closedpipe.quiet_exit(finish=True)(lambda: print("x"))()
 
 
 def test_a_full_disk_on_stdout_is_not_a_closed_pipe(monkeypatch):
