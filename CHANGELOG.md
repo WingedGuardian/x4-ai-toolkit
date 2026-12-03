@@ -1,9 +1,25 @@
 # Changelog
 
-## v4.4.0 — unreleased
+## Unreleased
 
 - **A report that left files out exits 3, not 0.** `x4similar` and a two-way `x4diff` printed a NOT COMPARED list and still exited 0, so a script, gate or agent reading the exit code took a partial answer for a complete one. They now exit 3 ("answered, but part of the input was not examined"), the code `x4fresh` and `x4similar --geometry` already use; an unreadable `content.xml` counts for `x4diff`. Each tool's `--help` now lists its exit codes. `gates/similar_audit.py` reads 3 as a partial report and says so.
   - Upgrade: a script that treats any non-zero exit from these two tools as a failure should accept 3 and read the NOT COMPARED list.
+
+## v4.3.2
+
+- **Upgrades keep custom mod sources and XRCatTool paths.** The Bash and PowerShell installers preserve existing `X4_MODS` and `XRCATTOOL` values when the upgrade has no replacement. ([#36](https://github.com/WingedGuardian/x4-ai-toolkit/issues/36))
+- **The offline QA sweep covers `x4run status`.** It uses a temporary run-record location, and the suite checks CLI coverage even on a runner without X4. ([#42](https://github.com/WingedGuardian/x4-ai-toolkit/issues/42))
+
+- **Save and game-folder protection: a path built from parts is judged as the folder it names.** A script that builds a path in pieces could delete a protected folder the plain spelling is refused for. Measured on 4.3.1, on both PowerShell 7 and Windows PowerShell 5.1:
+  - In PowerShell, `$t='…\refer'; $t+='ence'; Remove-Item $t -Recurse` was allowed for `reference/` and, with the same split, for the game folder. The translator skipped `+=`, so `$t` kept a first value that lies outside every protected folder.
+  - In bash, the same split with `t+=`, and `t="$t/save"` (a value that names its own variable), were allowed for `reference/`, the game folder, the save folder and a single save.
+
+  The guard adds a reading that resolves built paths and keeps the original reading. PowerShell evaluates each reading from the same starting directory and follows directory changes in that reading. Both shells bound expansion work and refuse when the bound prevents a complete check.
+
+  PowerShell also flags conflicting variable scopes visible in the same parsed command when it reads a potentially affected target. The guard still checks the concrete candidate paths it can identify.
+
+- **The cold backup vault keeps a retired backup's twin local.** A folder with the same path and content as a backup that was retired (or declared obsolete and not yet pruned) got the same record, so archiving it reused the retired receipt: the new copy read as retired, could not be restored, and the next prune could recycle its archive. It is now kept local with the reason and what to do (rename or move it, or recycle it); `apply` refuses it even from an older plan, and checks again just before a receipt is reused. If the vault is unreachable, the generation stays local and the plan reports the error. A planned generation also shows `frees_bytes`, the bytes retiring it can free, leaving out files another hard link holds (a lower bound). `scripts/housekeep_backups.py` is byte-identical with the Skyrim toolkit's (blob 05d7614f).
+- **RETENTION.md says what a stopped Recycle Bin move really reports.** Rule 2 of the policy shared with the Skyrim toolkit said such a move "is reported as unconfirmed"; Housekeep actually reports "left in place, possibly partly recycled" or "unknown", each with "check the Recycle Bin", and the text now names those two outcomes. Same bytes in both toolkits.
 
 ## v4.3.1 — 2026-11-29
 

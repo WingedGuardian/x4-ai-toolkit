@@ -474,6 +474,10 @@ _ALL_CELLS: list[Cell] = [
          findings_ok=True),
     # `status` is read-only: 0 all fresh, 3 fresh with unaccepted losses, 5 anything else.
     Cell("x4fresh", "status", ["status"], expect=(0, 3, 5), findings_ok=True, wants="x4fresh:"),
+    # Exercise the real command with an empty run-record location and a read-only process query.
+    Cell("x4run", "status (sandboxed)", ["status"], expect=(0,) if os.name == "nt" else (0, 2),
+         findings_ok=os.name != "nt", wants="run record: no run recorded", wants_on="stdout",
+         env={"X4RUN_STATE_DIR": str(_sandbox_dir() / "x4run")}),
 
     # ---- SLOW: real builds, redirected at throwaway outputs --------------
     # These exercise the real code path end to end. They are excluded by default
@@ -642,6 +646,16 @@ UNSWEPT: dict[tuple[str, str], str] = {
     ("x4fresh", "accept"):
         "writes the user's accepted-losses decision; a sweep must never record one on their "
         "behalf. Covered by the accept tests in tests/test_freshcli.py.",
+    ("x4run", "run"):
+        "can launch the game and requires explicit approval for that launch. "
+        "The CLI and the run cycle are exercised offline by tests/test_x4run_cli.py and "
+        "tests/test_x4run_cycle.py.",
+    ("x4run", "stop"):
+        "can close the recorded game. Its close and refusal paths are exercised offline with "
+        "fake processes and a temporary run record in tests/test_x4run_cli.py.",
+    ("x4run", "forget"):
+        "can remove the user's run record. Its removal and refusal paths are exercised "
+        "offline with a temporary run record in tests/test_x4run_cli.py.",
 }
 
 

@@ -232,6 +232,7 @@ def inventory(folder, protect=lambda p: '', hasher=_local_sha256):
     rows = []
     newest = root.stat().st_mtime
     read = 0.0                          # file reads only: listing a directory is what this very walk does
+    linked = 0                          # bytes in files another hard link also holds: retiring this frees none
     own = False
     for dp, dirs, files in os.walk(root, followlinks=False, onerror=lambda e: (_ for _ in ()).throw(e)):
         for name in dirs + files:
@@ -259,13 +260,16 @@ def inventory(folder, protect=lambda p: '', hasher=_local_sha256):
             if (s.st_size, s.st_mtime_ns, s.st_ino) != (after.st_size, after.st_mtime_ns, after.st_ino):
                 raise Refused(f'backup changed while hashing: {p}')
             own = own or after.st_atime > s.st_atime
+            if s.st_nlink > 1:
+                linked += s.st_size
             rows.append(dict(path=p.relative_to(root).as_posix(), bytes=s.st_size, sha256=sha))
     if not any(not r.get('directory') for r in rows):
         raise Refused('empty generation')
     # last_read: the latest read before this look. own_reads_recorded: this look's own read was recorded anyway (the
     # unrecorded open fell back: another owner's file, an ACL), so a later read by someone else could not be told
     # apart from it; the planner keeps such a generation instead of guessing.
-    return dict(files=sorted(rows, key=lambda r: r['path']), newest=newest, last_read=read, own_reads_recorded=own)
+    return dict(files=sorted(rows, key=lambda r: r['path']), newest=newest, last_read=read, own_reads_recorded=own,
+                linked_bytes=linked)
 
 
 NO_READ_RECORD = ('this drive does not record reads, so a backup still in use cannot be told apart; nothing here is '
@@ -353,11 +357,17 @@ def plan(cfg, protect=lambda p: '', now=None):
                     reason = OWN_READS_RECORDED
                 elif all(Path(f['path']).suffix.lower() in INTERMEDIATES for f in snap['files'] if not f.get('directory')):
                     reason = 'only disposable intermediates; cleanup separately, do not archive'
+                if not reason:
+                    try:
+                        reason = retired_twin(c['destination'], p, snap['files'], c['obsolete'])
+                    except OSError as exc:
+                        reason = 'could not check the vault for a retired twin: {}'.format(exc)
                 if reason:
                     kept.append(dict(path=str(p), reason=reason))
                 else:
                     actions.append(dict(path=str(p), source=str(root), purpose=source['reason'],
                         files=snap['files'], bytes=sum(f['bytes'] for f in snap['files']),
+                        frees_bytes=sum(f['bytes'] for f in snap['files']) - snap['linked_bytes'],
                         object_id=digest(snap['files']), newest=newest, last_read=snap['last_read']))
     return dict(v=1, kind='cold-backup-archive', created=now, config_sha256=digest(c),
                 destination=c['destination'], actions=actions, kept=kept, local_reserves=reserves,
@@ -426,6 +436,9 @@ def apply(doc, cfg, recycler, approved_sha256, protect=lambda p: '', result=None
             raise Refused('backup changed since plan')
         if 'last_read' not in a:
             raise Refused('plan predates the read check; plan again')
+        twin = retired_twin(dest, p, current['files'], c['obsolete'])
+        if twin:
+            raise Refused(twin)
         # Recorded read times only, never the clock: a read by anyone since the plan's look refuses.
         if current['own_reads_recorded']:
             raise Refused(OWN_READS_RECORDED)
@@ -464,6 +477,10 @@ def apply(doc, cfg, recycler, approved_sha256, protect=lambda p: '', result=None
                       object_id=a['object_id'], files=a['files'], archive_sha256=file_hash(target),
                       archived_at=time.time(), usefulness='potentially useful; retain until proven obsolete')
         receipt = dest / 'records' / (record_id + '.json')
+        # Again here: a prune that began while the zip was written (its .pending appears now) retires this record.
+        twin = retired_twin(dest, p, a['files'], c['obsolete'])
+        if twin:
+            raise Refused(twin + '; its archive is kept, the original was not touched')
         if receipt.exists():
             old = json.loads(receipt.read_text(encoding='utf-8'))
             if any(old.get(k) != record[k] for k in ('source', 'object_id', 'files', 'archive_sha256')):
@@ -641,6 +658,38 @@ def prune(doc, cfg, approved_sha256, recycler=None):
 
 def _pending_path(dest, record_id):
     return Path(dest) / 'retired' / (record_id + '.pending')
+
+
+def _marker(path):
+    """True when the marker exists, False when it does not; any other error (an unreachable share) raises:
+    Path.exists() reads every OSError as "absent" (release review 2026-12-01)."""
+    try:
+        os.lstat(path)
+    except FileNotFoundError as e:
+        if getattr(e, 'winerror', None) in _NETWORK_GONE:
+            raise                      # Windows reports a vanished share (WinError 53, ...) as FileNotFoundError
+        anchor = Path(path).anchor
+        if anchor:
+            os.lstat(anchor)           # a vanished mapped drive (WinError 3/15) has no root either: that raises
+        return False
+    return True
+
+
+_NETWORK_GONE = frozenset((51, 53, 54, 59, 64, 67, 1219, 1222, 1231))   # bad/unreachable network path or share
+
+
+def retired_twin(dest, source_path, files, obsolete=()):
+    """Why a generation must stay local: a backup with its exact path and content was retired as obsolete, is being
+    retired, or is declared obsolete (the next approved prune retires it). Its record id would be that one's, so
+    archiving it would reuse that receipt: the new copy would read as retired, restore would refuse it, and a prune
+    could recycle its archive. Raises OSError when the vault cannot be checked."""
+    rid = digest(dict(source=str(source_path), files=files))
+    retired = Path(dest) / 'retired'
+    if rid in obsolete or _marker(retired / (rid + '.json')) or _marker(retired / (rid + '.pending')):
+        return ('a backup with this exact path and content was retired or declared obsolete; kept local (archiving it '
+                'would reuse that record). To keep it, rename or move the folder (a new path is archived as a new '
+                'backup); otherwise recycle it yourself')
+    return ''
 
 
 def _write_replacing(path, value):

@@ -28,9 +28,11 @@ def translate(request, monkeypatch):
     monkeypatch.setenv("X4_PWSH", request.param)
     hook_facts._PS_CACHE.clear()
 
-    def run(command):
-        sh, unknown, why = hook_facts._translate_ps(command)
+    def run(command, *, include_alternate=False):
+        sh, unknown, why, alternate = hook_facts._translate_ps(command)
         assert not why, why
+        if include_alternate:
+            return sh or "", unknown, alternate
         return sh or "", unknown
     return run
 
@@ -117,6 +119,53 @@ def test_a_plain_variable_reads_as_it_did_before_issue_35(translate, command):
     Stale plain-variable readings are a pre-existing gap tracked separately, not part of this fix."""
     sh, unknown = translate(command)
     assert REF in sh, (sh, unknown)
+
+
+@pytest.mark.parametrize("command", [
+    "$global:note='one.txt'; $local:note='two.txt'; Set-Content $global:note 'text'",
+    "$script:note='one.txt'; & { $local:note='two.txt'; Add-Content $script:note 'text' }",
+])
+def test_scope_conflicts_are_reported_for_file_targets(translate, command):
+    sh, unknown = translate(command)
+    assert "one.txt" in sh, sh
+    assert "PowerShell variable 'note' has ambiguous scope bindings" in unknown
+
+
+def test_folded_reading_keeps_candidate_paths_and_marks_scope_uncertainty(translate):
+    sh, unknown, folded = translate(
+        "$global:note='one'; $local:note+='.txt'; Set-Content $global:note 'text'",
+        include_alternate=True,
+    )
+    assert "one" in sh and "one.txt" in folded, (sh, folded)
+    assert "PowerShell variable 'note' has ambiguous scope bindings" in unknown
+
+
+def test_scope_uncertainty_follows_a_value_used_as_a_path(translate):
+    sh, unknown = translate(
+        "$global:note='one.txt'; $local:note='two.txt'; $copy=$global:note; Set-Content $copy 'text'"
+    )
+    assert "one.txt" in sh, sh
+    assert "PowerShell variable 'copy' has ambiguous scope bindings" in unknown
+
+
+def test_top_level_script_scope_still_resolves_to_the_same_binding(translate):
+    sh, unknown = translate("$script:note='one.txt'; Set-Content $note 'text'")
+    assert "one.txt" in sh and unknown == [], (sh, unknown)
+
+
+def test_ambiguous_splat_scope_is_reported_for_a_named_location_stack(translate):
+    _, unknown = translate(
+        "$global:opts=@{StackName='one'}; $local:opts=@{StackName='two'}; Pop-Location @local:opts"
+    )
+    assert "PowerShell variable 'opts' has ambiguous scope bindings" in unknown
+
+
+def test_scope_conflict_does_not_affect_an_unrelated_literal_target(translate):
+    sh, unknown = translate(
+        "$global:note='one'; $local:note='two'; $copy=$global:note; "
+        "echo $copy; Write-Output $copy; [string]::Concat($global:note, ' text'); Set-Content 'literal.txt' 'text'"
+    )
+    assert "literal.txt" in sh and unknown == [], (sh, unknown)
 
 
 @pytest.mark.parametrize("command", [

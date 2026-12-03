@@ -6924,6 +6924,8 @@ PS_BUDGET_SPENT = "PowerShell translation time budget spent"
 _PS_CATEGORIES = (
     (PS_TIMED_OUT, lambda w: w == "PowerShell could not be run (TimeoutExpired)"),
     (PS_BUDGET_SPENT, lambda w: w.startswith("the PowerShell translation budget ")),
+    ("built PowerShell paths exceed the translation budget",
+     lambda w: w == "built PowerShell paths exceed the translation budget"),
     ("no PowerShell available", lambda w: w.startswith("no PowerShell was found ")),
     ("PowerShell translator file missing", lambda w: w.startswith("ps_translate.ps1 is missing ")),
     ("PowerShell could not be started", lambda w: re.fullmatch(r"PowerShell could not be run \(\w+\)", w)),
@@ -6941,7 +6943,7 @@ def untranslated_category(whys) -> str:
 
 
 def powershell_to_sh(text: str) -> tuple:
-    """(sh, unknown, "") or (None, [], why it could not be made).
+    """(sh, unknown, "", alternate) or (None, [], reason, "").
 
     `unknown` lists the parts of a TRANSLATED command whose write/delete target could not
     be resolved -- an unresolvable splat, a method on an unknown object, Invoke-Expression
@@ -6958,7 +6960,7 @@ def powershell_to_sh(text: str) -> tuple:
     remaining = _PS_BUDGET_S - _ps_spent[0]
     if remaining < 0.5:
         return None, [], ("the PowerShell translation budget for one command (%.0f s) is "
-                          "spent, so this part was not analysed" % _PS_BUDGET_S)
+                          "spent, so this part was not analysed" % _PS_BUDGET_S), ""
     left = (_DEADLINE[0] - _clock()) if _DEADLINE[0] is not None else _PS_CALL_CAP_S
     if left <= 0:
         raise AnalysisTimeout()         # round 8, F2: no time left before the analysis deadline
@@ -6978,10 +6980,10 @@ def _translate_ps(text: str, timeout: float = _PS_CALL_CAP_S) -> tuple:
     if not exe:
         return None, [], ("no PowerShell was found to parse it (pwsh, or powershell"
                       + (", or X4_PWSH=" + os.environ["X4_PWSH"] if os.environ.get("X4_PWSH")
-                         else "") + ")")
+                             else "") + ")"), ""
     script = os.path.join(os.path.dirname(os.path.abspath(__file__)), "ps_translate.ps1")
     if not os.path.isfile(script):
-        return None, [], "ps_translate.ps1 is missing beside hook_facts.py"
+        return None, [], "ps_translate.ps1 is missing beside hook_facts.py", ""
     # No telemetry or update check: each is a network call at PowerShell startup, and a hook
     # pays the startup once per command it parses. (4.0.1: ci/v4.0.1-rc7 and -rc8 each had a
     # ~40 s window on the ubuntu runner where every translation hit the 10 s cap; the probe
@@ -6995,21 +6997,24 @@ def _translate_ps(text: str, timeout: float = _PS_CALL_CAP_S) -> tuple:
             input=text.encode("utf-8"), capture_output=True, timeout=timeout, env=env,
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     except (OSError, subprocess.SubprocessError) as exc:
-        return None, [], "PowerShell could not be run (%s)" % type(exc).__name__
+        return None, [], "PowerShell could not be run (%s)" % type(exc).__name__, ""
     try:
         res = json.loads(p.stdout.decode("utf-8"))
     except (ValueError, UnicodeDecodeError):
         return None, [], ("the PowerShell translator returned no verdict (exit %d)"
-                      % p.returncode)
+                          % p.returncode), ""
     if not isinstance(res, dict) or not res.get("ok"):
-        return None, [], str((res or {}).get("reason") or "not translated")
+        return None, [], str((res or {}).get("reason") or "not translated"), ""
     sh = res.get("command")
     if not isinstance(sh, str):
-        return None, [], "the PowerShell translator returned no command"
+        return None, [], "the PowerShell translator returned no command", ""
+    alternate = res.get("alternate", "")
+    if not isinstance(alternate, str):
+        return None, [], "the PowerShell translator returned an invalid alternate reading", ""
     unknown = res.get("unknown") or []
     if not isinstance(unknown, list):
         unknown = [str(unknown)]
-    return sh, [str(u) for u in unknown], ""
+    return sh, [str(u) for u in unknown], "", alternate
 
 
 _PS_EXES = ("powershell", "pwsh")
@@ -7363,12 +7368,12 @@ def _windows_carrier(seg: str, cmd: str, prev=None) -> list:
         text = chr(10).join(texts)
     else:
         return []
-    sh, unknown, why = powershell_to_sh(text)
+    sh, unknown, why, alternate = powershell_to_sh(text)
     if sh is None:
         _UNTRANSLATED.append(why)
         return []
     _UNTRANSLATED.extend(unknown)
-    return [sh]
+    return [sh, alternate] if alternate else [sh]
 
 
 #: A shell option word after `-c`: bash reads every option before its program text, so
@@ -7917,6 +7922,172 @@ def _extensions_spelled(text: str) -> str:
     return _EXTENSIONS_VAR.sub(lambda m: root if quote.get(m.start()) else _sh_quote(root), text)
 
 
+#: `NAME+=VALUE` (bash appends; `NAME+=(...)` appends array elements) and a value that names its own variable
+#: (`t="$t/save"`, `t=${t}x`). The assignment table keeps LAST-wins and never reads either.
+_APPEND_ASSIGN = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)\+=(.*)$", re.S)
+_BUILT_VALUES_MAX = 64
+_BUILT_VALUE_CHARS = 4096
+_BUILT_REWRITE_CHARS = 131072
+_BUILT_REF_NAME = re.compile(r"\$\{?([A-Za-z_][A-Za-z0-9_]*)")
+_BUILT_DECLARATIONS = frozenset({"export", "declare", "typeset", "local", "readonly"})
+
+
+def _self_ref(name: str):
+    return re.compile(r"\$\{" + name + r"\}|\$" + name + r"(?![A-Za-z0-9_])")
+
+
+def _built_values(segs: list) -> tuple[dict, set]:
+    """Return values built in order and names whose last expansion exceeded the bound.
+
+    4.3.2. MEASURED on 4.3.1: `t='<..>/refer'; t+='ence'; rm -rf "$t"` and `t='<parent>'; t="$t/reference"; rm -rf "$t"`
+    were ALLOWED (the table kept `<..>/refer`, a folder no rule protects, and a self-reference stays unresolved with no
+    root in its text), while the literal spelling of the same folder denies. Only names changed that way are returned;
+    an append to a name with no known value starts from `${NAME}`, so it stays unresolved exactly as before."""
+    cur: dict = {}
+    built: set = set()
+    # Bound a value before materializing it, and allow a later independent assignment to recover it.
+    dropped: set = set()
+    for seg in segs:
+        declaration = verb(seg) in _BUILT_DECLARATIONS
+        for tok, _q in tokens(seg):
+            m = _APPEND_ASSIGN.match(tok)
+            if m:
+                name, value = m.group(1), m.group(2)
+                if value.startswith("(") or name in dropped:
+                    continue                                     # an array append: read from the raw segment below
+                prior = cur.get(name, "${" + name + "}")
+                built.add(name)
+                if len(prior) + len(value) > _BUILT_VALUE_CHARS:
+                    dropped.add(name)
+                    cur.pop(name, None)
+                else:
+                    cur[name] = prior + value
+                continue
+            m = re.match(r"^([A-Za-z_][A-Za-z0-9_]*)=(.*)$", tok, re.S)
+            if not m:
+                if declaration:
+                    continue
+                break  # assignment-looking arguments such as 'echo t+=suffix' are data
+            name, value = m.group(1), m.group(2)
+            ref = _self_ref(name)
+            matches = list(ref.finditer(value))
+            if matches:
+                built.add(name)
+                if name in dropped:
+                    continue
+                if name in cur:
+                    prior = cur[name]
+                    size = len(value) + sum(len(prior) - len(hit[0]) for hit in matches)
+                    if size <= _BUILT_VALUE_CHARS:
+                        value = ref.sub(lambda _m: prior, value)
+                    else:
+                        dropped.add(name)
+                        cur.pop(name, None)
+                        continue
+            if len(value) > _BUILT_VALUE_CHARS:
+                dropped.add(name)
+                cur.pop(name, None)
+                continue
+            dropped.discard(name)
+            cur[name] = value
+        for m in re.finditer(r"(?:^|\s)([A-Za-z_][A-Za-z0-9_]*)(\+?)=\(", seg):
+            if not declaration and _verb_token(seg[:m.start()]):
+                break
+            close = _match_paren(seg, m.end() - 1)
+            if close <= 0:
+                continue
+            name, items = m.group(1), seg[m.end():close].strip()
+            if m.group(2) and name in dropped:
+                continue
+            if m.group(2):
+                prev = cur.get(name, "")
+                inner = prev[1:-1].strip() if prev.startswith("(") and prev.endswith(")") else ""
+                items = (inner + " " if inner else "") + items
+                built.add(name)
+            if len(items) + 2 > _BUILT_VALUE_CHARS:
+                dropped.add(name)
+                cur.pop(name, None)
+            else:
+                dropped.discard(name)
+                cur[name] = "(" + items + ")"
+    # A value that still names its own variable started from nothing known (`read t; t+=/x`): it stays unresolved
+    # exactly as before, and writing it out would only nest `${t}` inside itself on every further reading.
+    return ({n: cur[n] for n in sorted(built - dropped) if n in cur and not _self_ref(n).search(cur[n])},
+            built & dropped)
+
+
+def _dq_escape(text: str) -> str:
+    """`text` as it must be written INSIDE double quotes to stay the same text: bash gives `\\`, `"`, `$` and a backtick
+    their meaning there."""
+    return "".join(chr(92) + c if c in (chr(92), '"', "$", "`") else c for c in text)
+
+
+def _built_value_reading(cmd: str, segs: list) -> str:
+    """The command with each variable `_built_values` read written out as its built value. ADDITIVE like every reading:
+    the command as written is still judged as before, so a stale reading that protected keeps protecting
+    (`t=<ref>; false && t+=/x; rm -rf "$t"` still denies)."""
+    if "+=" not in cmd and not re.search(r"(?:^|[\s;&|(])([A-Za-z_][A-Za-z0-9_]*)=[^;&|\n]*\$\{?\1(?![A-Za-z0-9_])", cmd):
+        return cmd
+    commands = [seg for seg in segs if _verb_token(seg)]
+    # A plain print never opens the value as a path. A redirected print, piped
+    # program, substitution, or a redefined command still needs the folded walk.
+    if (commands and not _redefines_commands(cmd) and not any(c in cmd for c in ("|", "$(", "<(", ">(", chr(96)))
+            and all(_bare_command(seg, ("echo", "printf")) and not redirects(seg)
+                    and not any(word.startswith("-v") for word in tokens_of(seg)[1:]) for seg in commands)):
+        return cmd
+    built, dropped = _built_values(segs)
+    referenced = {name for seg in commands for name in _BUILT_REF_NAME.findall(seg)}
+    if dropped & referenced or (len(built) > _BUILT_VALUES_MAX and built.keys() & referenced):
+        _READINGS_TRUNCATED[0] = True
+    if not built or len(built) > _BUILT_VALUES_MAX:
+        return cmd
+    remaining = _BUILT_REWRITE_CHARS
+
+    def replace(pattern, value, render):
+        def bounded(match):
+            nonlocal remaining
+            replacement = render(match)
+            remaining -= len(replacement)
+            if remaining < 0:
+                raise OverflowError()
+            return replacement
+        return pattern.sub(bounded, value)
+
+    quote = {i: kind for i, _c, _inq, kind in _qwalk(cmd)}
+    text = cmd
+    for name, value in built.items():
+        elems = _array_elements(value)
+        def spell(m, value=value, elems=elems):
+            kind = quote.get(m.start())
+            if kind in ("'", "$'"):
+                # Written out here too, as the guard already reads a directly assigned variable there: single-quoted
+                # text may be CODE a carrier runs (`bash -c 'rm -rf "$t"'`), and `t=<ref>; bash -c ...` denies. Skipping
+                # it made the built spelling allow what the direct one denies (MEASURED in this file's tests).
+                text_ = " ".join(elems) if elems else value
+                if kind == "'":
+                    return text_.replace("'", "'" + chr(92) + "''")
+                return text_.replace(chr(92), chr(92) * 2).replace("'", chr(92) + "'")
+            if elems:
+                # One word per element, joined to the text around it as bash does: `"pre${a[@]}post"` is the words
+                # `prea` ... `bpost`, so inside double quotes the elements are separated by `" "` and the first and
+                # last stay in the surrounding word (4.3.2 review: closing the quote around them made `<game>/
+                # extensions/` a word of its own, a false deny of an ordinary mod cleanup).
+                if quote.get(m.start()):
+                    return '" "'.join(_dq_escape(e) for e in elems)
+                return " ".join(_sh_quote(e) for e in elems)
+            return _dq_escape(value) if quote.get(m.start()) else _sh_quote(value)
+        arr = re.compile(r"\$\{" + name + r"\[[@*]\]\}")
+        try:
+            quote = {i: kind for i, _c, _inq, kind in _qwalk(text)}
+            text = replace(arr, text, spell)
+            quote = {i: kind for i, _c, _inq, kind in _qwalk(text)}
+            text = replace(_self_ref(name), text, spell)
+        except OverflowError:
+            _READINGS_TRUNCATED[0] = True
+            return cmd
+    return text
+
+
 def _value_readings(cmd: str, segs: list) -> list:
     """The command again with `${P@X}` and zsh's flagged forms read as plain expansions and each
     `printf -v`/`read <<<` variable written out as its value. ADDITIVE, like every reading here: the command as written is still
@@ -7929,7 +8100,11 @@ def _value_readings(cmd: str, segs: list) -> list:
             for name, value in _builtin_assignment(seg).items():
                 text = re.sub(r"\$\{" + name + r"\}|\$" + name + r"(?![A-Za-z0-9_])",
                               lambda _m, v=value: v, text)
-    return [text] if text != cmd else []
+    out = [text] if text != cmd else []
+    built = _built_value_reading(cmd, segs)
+    if built != cmd and built not in out:
+        out.append(built)
+    return out
 
 
 def _program_carrier_readings(seg: str, v: str, vt: str, prev) -> list:
@@ -8979,8 +9154,9 @@ def _facts(payload: dict, roots: dict, *, evidence: list | None = None, executio
     # front-ends. Untranslatable (does not parse, no PowerShell to parse it) is reported
     # as `powershell_error`, and main() turns that into a refusal, never an allow.
     from_powershell = payload.get("tool_name") == "PowerShell"
+    alternate = ""
     if from_powershell:
-        sh, unknown, why = powershell_to_sh(cmd)
+        sh, unknown, why, alternate = powershell_to_sh(cmd)
         if sh is None:
             return {"command": cmd, "powershell_error": why or "not translated",
                     "untranslated_category": untranslated_category([why])}
@@ -9004,6 +9180,10 @@ def _facts(payload: dict, roots: dict, *, evidence: list | None = None, executio
     # Heredoc bodies come from the RAW command: strip_heredocs has already removed
     # them from `body`, and only the ones opened by a shell are commands at all.
     extra = [strip_comments(h) for h in heredoc_bodies(spliced)]
+    folded_top = strip_comments(strip_heredocs(join_continuations(alternate))) if alternate else ""
+    if folded_top:
+        extra.append(folded_top)
+        _WIN_DIALECT.add(folded_top)
     # ...and an EXPANDING body (unquoted delimiter) runs its `$(...)` / backticks (FX-P2).
     extra += heredoc_substitutions(spliced)
     # ...and a heredoc fed to a cmd.exe reading stdin is a cmd PROGRAM (reviewer E4).
@@ -9011,13 +9191,16 @@ def _facts(payload: dict, roots: dict, *, evidence: list | None = None, executio
     # A heredoc fed to a PowerShell host is a PowerShell PROGRAM (finding 2): translated,
     # or reported untranslated -- never dropped as file payload.
     for h in ps_heredoc_bodies(spliced):
-        sh_, unknown_, why_ = powershell_to_sh(h)
+        sh_, unknown_, why_, alternate_ = powershell_to_sh(h)
         if sh_ is None:
             _UNTRANSLATED.append(why_)
         else:
             _UNTRANSLATED.extend(unknown_)
             _WIN_DIALECT.add(sh_)
             extra.append(sh_)
+            if alternate_:
+                _WIN_DIALECT.add(alternate_)
+                extra.append(alternate_)
     # Which dialect spelled each command's paths (LINUX GAP): see carried_commands.
     dialects = {body: WINDOWS_DIALECT if from_powershell else "bash"}
     # LITERAL `$` (4.1.1 port of 6cbeb825/51129cde/ed667b4a): which texts a shell parses
@@ -9123,7 +9306,7 @@ def _facts(payload: dict, roots: dict, *, evidence: list | None = None, executio
     unknown_seed = ("", True, "", "")
     seeds_of = {}
     for i_, c in enumerate(carried):
-        top = i_ == 0
+        top = i_ == 0 or c == folded_top
         mine = [(base, True, "", base)] if (top or not moves) else seeds_of.get(c, []) + [unknown_seed]
         seeds_of[c] = mine = list(dict.fromkeys(mine))
     # ...spread to a FIXPOINT, never in one pass over `carried`: carried_commands dedupes, so a text
@@ -9162,7 +9345,7 @@ def _facts(payload: dict, roots: dict, *, evidence: list | None = None, executio
                 got.append(new)
                 work.append((child, new))
     for child, got in inherited.items():
-        seeds_of[child] = got + [unknown_seed]
+        seeds_of[child] = (seeds_of[child] if child == folded_top else []) + got + [unknown_seed]
     for c in all_cmds:
         # A spanning view is walked as the text it views (the top level's view as the top level).
         seeds = seeds_of.get(body if c == top_view else view_of.get(c, c), [unknown_seed])
@@ -9905,7 +10088,10 @@ def _facts(payload: dict, roots: dict, *, evidence: list | None = None, executio
                for op, seg_, mode_, rec_ in archive_finds for n in _spellings([op])
                for g in dict.fromkeys(_find_games(n))))
     result = {
-        "command": cmd,
+        # The shell backend uses this text for diagnostics and to detect when
+        # it must re-check the protected path config. Path analysis above
+        # walks the two readings independently.
+        "command": cmd + chr(10) + alternate if alternate else cmd,
         "timeout": timeout,
         "background": background,
 

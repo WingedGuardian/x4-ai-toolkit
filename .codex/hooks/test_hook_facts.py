@@ -73,7 +73,7 @@ def _translated(text):
     # 4.1.2 release review (T2): the translator's per-call budget is reset only in facts(), so a call here inherited
     # what earlier tests spent, and could be skipped on a timeout that never happened. Reset as facts() does.
     H._ps_spent[0] = 0.0
-    sh, _unknown, why = H.powershell_to_sh(text)
+    sh, _unknown, why, _alternate = H.powershell_to_sh(text)
     if sh is None and H.subprocess is _subprocess:
         category = H.untranslated_category([why])
         if category in _TRANSLATOR_OUT_OF_TIME:
@@ -5590,7 +5590,7 @@ class TestTranslatedResetsTheBudget(unittest.TestCase):
         text = "Get-ChildItem t2-budget-" + str(id(self))
         H._ps_spent[0] = H._PS_BUDGET_S + 1.0
         try:
-            with mock.patch.object(H, "_translate_ps", lambda t, timeout=0: ("ls t2", [], "")):
+            with mock.patch.object(H, "_translate_ps", lambda t, timeout=0: ("ls t2", [], "", "")):
                 got = _translated(text)
         except unittest.SkipTest as exc:     # a skip here is the defect itself, so it must read as a FAILURE
             self.fail("skipped on a budget an earlier call spent: " + str(exc))
@@ -10715,7 +10715,7 @@ class TestRound6FindExecAndCarriers(unittest.TestCase):
 
     def test_a_powershell_translation_is_bounded_by_the_deadline(self):
         seen, real, was = [], H._translate_ps, H._DEADLINE[0]
-        H._translate_ps = lambda text, timeout=0: seen.append(timeout) or (None, [], "stub")
+        H._translate_ps = lambda text, timeout=0: seen.append(timeout) or (None, [], "stub", "")
         try:
             H._ps_spent[0] = 0.0
             H._DEADLINE[0] = H._clock() + 1.0
