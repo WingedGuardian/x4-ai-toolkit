@@ -299,24 +299,31 @@ def archive_folder(src: Path, nas_dir: Path, recycler, extra_keep=(), save_exts=
 def note_leftovers(src: Path, failed: dict):
     """The stub must not claim a payload is gone when part of it is still here."""
     with open(Path(src) / STUB, "a", encoding="utf-8") as f:
-        f.write("\n**Still here:** {} item(s) were not recycled. The zip is complete; these local copies are "
-                "duplicates of it:\n\n".format(len(failed)))
+        f.write("\n**Recycle incomplete:** {} item(s) were not confirmed recycled. The zip is complete. Check the "
+                "listed paths and the Recycle Bin before retrying:\n\n".format(len(failed)))
         f.writelines("- `{}` ({})\n".format(p, e) for p, e in sorted(failed.items()))
 
 
 def reads_recorded(folder, cache):
     """Only our own scratch is backdated/read. Unmeasurable volumes require closure."""
     try:
-        dev = Path(folder).stat().st_dev
+        folder = Path(folder).resolve()
+        dev = folder.stat().st_dev
         if dev not in cache:
             cache[dev] = False
             base = Path(tempfile.gettempdir()).resolve()
-            if str(base).startswith((chr(92)*2,'//')) or base.stat().st_dev != dev:
+            if base.stat().st_dev != dev:
+                if os.name != 'nt':
+                    return False
+                base = folder  # a short-lived probe on this local volume, not on the system temp drive
+            if str(base).startswith((chr(92)*2,'//')):
                 return False
             if os.name=='nt':
                 import ctypes
-                if ctypes.windll.kernel32.GetDriveTypeW(base.anchor)==4:
-                    return False  # never create a capability probe on a mapped NAS
+                kernel = ctypes.windll.kernel32
+                volume = ctypes.create_unicode_buffer(32768)
+                if not kernel.GetVolumePathNameW(str(base), volume, len(volume)) or kernel.GetDriveTypeW(volume.value) != 3:
+                    return False  # identify the mounted volume, and probe fixed local drives only
             with tempfile.TemporaryDirectory(dir=base) as directory:
                 probe = Path(directory)/'access-probe'
                 probe.write_bytes(b'.')
@@ -455,7 +462,7 @@ def periodic_note(cfg, scanner, now=None):
 
 
 def restore_archive(stub: Path, save_exts=None) -> Path:
-    """Extract the zip named in the stub back into its folder. Refuses if any member's path exists with other bytes.
+    """Extract the zip named in the stub back into its folder after checking all output paths.
 
     Caller and receipt extensions add to the toolkit's protections. A legacy receipt can omit the extension list.
     An old archive containing a protected path is refused before any member is extracted."""
@@ -470,19 +477,28 @@ def restore_archive(stub: Path, save_exts=None) -> Path:
     # Files that stayed local beside the stub (README, notes, small logs) may have been changed since: never a reason
     # to refuse the rest. The archived copy of such a file is restored beside it as `<name>.from-archive`.
     kept = {os.path.normcase(str(k)).replace('\\', '/') for k in record.get('kept_local', []) if isinstance(k, str)}
-    beside = {}
+    outputs = {}
     if record.get('zip_sha256') and _hash(record['zip']) != record['zip_sha256']:
         raise ArchiveError('archive hash no longer matches its receipt')
     with zipfile.ZipFile(record["zip"]) as z:
-        if len({i.filename for i in z.infolist()}) != len(z.infolist()):
-            raise ArchiveError('duplicate archive member')
+        members = {}
+        directories = set()
         for i in z.infolist():
             relative = PurePosixPath(i.filename)
-            if (relative.is_absolute() or '..' in relative.parts or '\\' in i.filename
-                    or ':' in i.filename):
+            if (not relative.parts or relative.is_absolute() or '..' in relative.parts
+                    or '\\' in i.filename or ':' in i.filename or relative.as_posix() != i.filename.rstrip('/')):
                 raise ArchiveError('unsafe archive member path')
             if os.name == "nt" and any(windows_rewrites(part) for part in relative.parts):
                 raise ArchiveError("archive member name changes during Windows extraction")
+            key = relative.as_posix().casefold() if os.name == 'nt' else relative.as_posix()
+            if key in members:
+                raise ArchiveError('duplicate archive member')
+            members[key] = i
+            directories.update(parent.as_posix().casefold() if os.name == 'nt' else parent.as_posix()
+                               for parent in relative.parents)
+        for key, i in members.items():
+            if not i.is_dir() and key in directories:
+                raise ArchiveError('archive file clashes with a directory')
             p = dest/i.filename
             if is_save(p, save_exts):
                 raise ArchiveError('restore would write a protected save/profile path')
@@ -502,15 +518,21 @@ def restore_archive(stub: Path, save_exts=None) -> Path:
                         side = dest / (i.filename + '.from-archive')
                         if p.is_file() and os.path.normcase(i.filename).replace('\\', '/') in kept and not (
                                 side.exists() or side.is_symlink()):
-                            beside[i.filename] = side
+                            side_key = key + '.from-archive'
+                            if side_key in members or side_key in directories or is_save(side, save_exts):
+                                raise ArchiveError('restore sidecar clashes with an archive member: '+i.filename)
+                            outputs[i.filename] = side
                             continue
                         raise ArchiveError('refusing to overwrite existing different bytes: '+i.filename)
-        for i in z.infolist():
-            if i.filename in beside:
-                with z.open(i) as stream, open(beside[i.filename], 'xb') as out:
-                    shutil.copyfileobj(stream, out)
-            elif not (dest / i.filename).exists():
-                z.extract(i, dest)
+            else:
+                outputs[i.filename] = p
+        for name, path in outputs.items():
+            if name.endswith('/'):
+                path.mkdir(parents=True, exist_ok=True)
+                continue
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with z.open(name) as stream, path.open('xb') as out:
+                shutil.copyfileobj(stream, out)
     return dest
 
 

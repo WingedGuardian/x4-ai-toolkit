@@ -668,10 +668,25 @@ def _marker(path):
     except FileNotFoundError as e:
         if getattr(e, 'winerror', None) in _NETWORK_GONE:
             raise                      # Windows reports a vanished share (WinError 53, ...) as FileNotFoundError
-        anchor = Path(path).anchor
+        vault = Path(path).parent.parent
+        anchor = vault.anchor
         if anchor:
             os.lstat(anchor)           # a vanished mapped drive (WinError 3/15) has no root either: that raises
-        return False
+        # A first archive can create multiple nested directories. Find the nearest real parent without
+        # treating a network failure on an existing parent as an ordinary missing directory.
+        for folder in (vault, *vault.parents):
+            try:
+                info = os.lstat(folder)
+            except FileNotFoundError as missing:
+                if getattr(missing, 'winerror', None) in _NETWORK_GONE:
+                    raise
+                continue
+            if not stat.S_ISDIR(info.st_mode) or getattr(info, 'st_file_attributes', 0) & 0x400:
+                raise OSError('the vault parent is not a plain directory: {}'.format(folder))
+            with os.scandir(folder) as entries:
+                next(entries, None)
+            return False
+        raise
     return True
 
 
@@ -714,29 +729,26 @@ def _provably_gone(target):
     """The archive is gone AND its folder is reachable. A vault on a share that is not mounted, or a missing parent,
     also raises FileNotFoundError for the archive: that is "cannot tell", never "gone"."""
     try:
-        os.lstat(target.parent)
-        with os.scandir(target.parent):
-            pass
-    except OSError:
-        return False
-    try:
-        os.lstat(target)
-    except FileNotFoundError:
-        return True
+        parent = target.parent
+        before = os.lstat(parent)
+        try:
+            os.lstat(target)
+        except FileNotFoundError as exc:
+            if getattr(exc, 'winerror', None) in _NETWORK_GONE:
+                return False
+            with os.scandir(parent) as entries:
+                next(entries, None)
+            after = os.lstat(parent)
+            return (stat.S_ISDIR(before.st_mode) and stat.S_ISDIR(after.st_mode)
+                    and (before.st_dev, before.st_ino) == (after.st_dev, after.st_ino))
     except OSError:
         return False
     return False
 
 
 def _present(path):
-    """Still on disk, or impossible to tell. Only "not found" is gone: os.path.lexists is False on any error."""
-    try:
-        os.lstat(path)
-    except FileNotFoundError:
-        return False
-    except OSError:
-        return True
-    return True
+    """Hold a retirement whenever the archive is still present or its absence cannot be proved."""
+    return not _provably_gone(Path(path))
 
 
 def restore(receipt, destination):

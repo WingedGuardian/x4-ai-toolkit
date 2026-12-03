@@ -32,7 +32,7 @@ Keep the identifier history scan and the current-tree scan in the hook. They
 must pass before the local test gate or reuse of prior qualification. The
 shared core's `ci/prepush.py qualify WingedGuardian/x4-ai-toolkit REMOTE_URL`
 can examine the original ref updates for a single new release tag. For every
-other push, run `ci/prepush.py run scripts/prepush-gate.py --root .` from the
+other push, run `ci/prepush.py run "$gate" --root .` from the
 X4 checkout with the reviewed core helper. Measure the focused gate before
 adopting its 2 GiB fallback budget. This leaves the machine reserve and the
 GitHub release gates in place.
