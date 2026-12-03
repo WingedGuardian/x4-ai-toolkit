@@ -534,15 +534,18 @@ def review(cfg, budget=None):
                 rows.append(dict(id=record['id'], state='retired', reason='explicitly approved obsolete backup'))
                 continue
             pending = _pending_path(dest, record['id'])
-            if pending.exists():
+            pending_sha256 = None
+            if _marker(pending):
                 plain_path(pending)
                 try:
-                    marker = json.loads(pending.read_text(encoding='utf-8'))
+                    pending_bytes = pending.read_bytes()
+                    marker = json.loads(pending_bytes)
                 except ValueError:
-                    raise Refused('pending retirement record unreadable: {} (an interrupted prune; read it and '
-                                  'move it aside once the archive is confirmed)'.format(pending))
-                if marker.get('archive_sha256') != record['archive_sha256']:
+                    raise Refused('pending retirement record unreadable: {}'.format(pending)) from None
+                if (not isinstance(marker, dict) or marker.get('id') != rid or marker.get('archive_stem') != oid
+                        or marker.get('archive_sha256') != record['archive_sha256']):
                     raise Refused('pending retirement record mismatch')
+                pending_sha256 = hashlib.sha256(pending_bytes).hexdigest()
                 if _provably_gone(target):
                     if c['obsolete'].get(record['id'], {}) != marker.get('obsolescence'):
                         raise Refused('stale pending retirement record: its archive is gone, but the obsolete '
@@ -560,8 +563,12 @@ def review(cfg, budget=None):
             decision = c['obsolete'].get(record['id'], {})
             if decision.get('basis') == 'operator-confirmed-obsolete' and decision.get('reason') and decision.get('evidence'):
                 state, why = 'review deletion', 'explicit obsolescence declaration; separate exact-plan approval required'
-            rows.append(dict(id=record['id'], source=record['source'], archive=str(target), state=state,
-                             reason=why, obsolescence=decision, archive_sha256=record['archive_sha256']))
+            row = dict(id=rid, source=record['source'], archive=str(target), state=state,
+                       reason=why, obsolescence=decision, archive_sha256=record['archive_sha256'])
+            if pending_sha256 is not None and rid not in c['obsolete']:
+                row.update(clear_pending_sha256=pending_sha256,
+                           reason='archive verified and obsolete declaration withdrawn; prune can set the marker aside')
+            rows.append(row)
         except TimeoutError:
             rows.append(dict(id=record['id'], state='deferred', reason='review time budget reached'))
         except (OSError, Refused) as exc:
@@ -588,15 +595,33 @@ def prune_plan(cfg):
         p = Path(c['destination']) / 'objects' / (oid + '.zip')
         if set(refs) <= ids and p.exists():
             objects.append(dict(path=str(p), sha256=file_hash(p), record_ids=sorted(refs)))
-    return dict(v=1, kind='obsolete-backup-prune', config_sha256=digest(c),
-                records=retire, objects=sorted(objects, key=lambda r: r['path']))
+    doc = dict(v=1, kind='obsolete-backup-prune', config_sha256=digest(c),
+               records=retire, objects=sorted(objects, key=lambda r: r['path']))
+    clear_pending = [dict(id=r['id'], marker_sha256=r['clear_pending_sha256'],
+                          archive=r['archive'], archive_sha256=r['archive_sha256'])
+                     for r in rows if 'clear_pending_sha256' in r]
+    if clear_pending:
+        doc['clear_pending'] = clear_pending
+    return doc
 
 
 def prune(doc, cfg, approved_sha256, recycler=None):
     """Unique backup bytes are tier 2: recycle after exact revalidation, never unlink."""
+    from modding_harness.locking import exclusive
+
+    c = settings(cfg)
+    if not c['enabled']:
+        raise Refused('backup archive disabled')
+    dest = Path(c['destination'])
+    if not dest.is_dir():
+        raise Refused('backup vault unavailable/not initialized')
+    with exclusive(plain_path(dest / '.retirement.lock'), wait=0):
+        return _prune_locked(doc, cfg, approved_sha256, recycler, dest)
+
+
+def _prune_locked(doc, cfg, approved_sha256, recycler, dest):
     if digest(doc) != approved_sha256 or doc != prune_plan(cfg):
         raise Refused('exact deletion plan/config/evidence approval mismatch')
-    dest = Path(settings(cfg)['destination'])
     for row in review(cfg, budget=float('inf')):
         if row.get('pending'):
             marker = _pending_path(dest, row['id'])
@@ -612,6 +637,12 @@ def prune(doc, cfg, approved_sha256, recycler=None):
         removed.append(str(p))
     if removed and recycler is None:
         raise Refused('tier 2 backup payload requires a Recycle Bin route; no permanent fallback')
+    for row in doc.get('clear_pending', []):
+        marker = plain_path(_pending_path(dest, row['id']))
+        evidence = plain_path(marker.with_suffix('.cleared-' + row['marker_sha256']))
+        if evidence.exists() or file_hash(marker) != row['marker_sha256']:
+            raise Refused('pending retirement marker changed before recovery')
+        marker.rename(evidence)
     # Before any archive goes: a record of what this prune retires. A prune killed between the recycle and the
     # tombstones leaves these; review() then counts an archive that is provably gone as retired, so the vault stays
     # prunable, and the next prune writes the tombstones.
@@ -938,8 +969,12 @@ def main(argv, cfg, recycler, protect=lambda p: ''):
             Path(a.output).write_text(json.dumps(doc, indent=2)+'\n', encoding='utf-8')
             print(json.dumps(dict(plan=doc, approval_sha256=digest(doc)), indent=2))
         elif a.command == 'prune':
-            recycled = prune(json.loads(Path(a.plan).read_text(encoding='utf-8')), cfg, a.approved_plan_sha256, recycler)
-            print(json.dumps(dict(permanently_deleted=[], recycled=recycled, failed=[]), indent=2))
+            doc = json.loads(Path(a.plan).read_text(encoding='utf-8'))
+            recycled = prune(doc, cfg, a.approved_plan_sha256, recycler)
+            report = dict(permanently_deleted=[], recycled=recycled, failed=[])
+            if doc.get('clear_pending'):
+                report['recovered_pending'] = [row['id'] for row in doc['clear_pending']]
+            print(json.dumps(report, indent=2))
         elif a.command == 'review':
             rows = review(cfg)
             print(json.dumps(rows, indent=2))

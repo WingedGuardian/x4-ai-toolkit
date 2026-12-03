@@ -4,6 +4,8 @@
 
 - Housekeep checks archive restore destinations before extraction and limits recycle batches to the remaining time
   in the background apply budget. Archive review distinguishes recorded retirements from paths on unavailable shares.
+- Housekeep can set an interrupted retirement marker aside through the existing prune plan after verifying that
+  its archive is intact and the obsolete declaration was withdrawn.
 - Shared preservation core pinned to 08fd453 for batch recycling deadlines, guarded-update review improvements, and
   Unicode launcher fixes.
 
