@@ -1339,21 +1339,22 @@ class TestBuiltPathsJudgeLikeTheirLiteral(_RR):
         other = str(self.tmp / "other").replace(BS, "/")
         # A POSIX temp fixture can live under /tmp, which the guard independently
         # blocks redirects into. This command is evaluated without being executed.
-        bash_output = "/var/tmp/" + self.tmp.name + "/log.txt" if os.name == "posix" else other + "/log.txt"
+        output = "/var/tmp/" + self.tmp.name + "/log.txt" if os.name == "posix" else other + "/log.txt"
+        ps_output = output.replace("/", BS)
         otherw = other.replace("/", BS)
         self.pairs([("B4 control: elsewhere", "t='" + other + "'; t+='/a'; rm -rf \"$t\"", "rm -rf '" + other + "/a'")],
                    "Bash")
         self.pairs([("P3 control: elsewhere", "$t='" + otherw + "'; $t+='" + BS + "a'; Remove-Item $t -Recurse",
                      "Remove-Item '" + otherw + BS + "a' -Recurse")], "PowerShell")
         self.expect([
-            ("allow", "msg=a; msg+=b; echo \"$msg\" >> '" + bash_output + "'"),
+            ("allow", "msg=a; msg+=b; echo \"$msg\" >> '" + output + "'"),
             ("allow", "out=''; for i in 1 2 3; do out+=\"$i\"; done; echo \"$out\""),
         ], tool="Bash")
         self.expect([
             ("allow", "$t='" + otherw + "'; $t+='" + BS + "a'; Remove-Item $t -Recurse"),
-            ("allow", "$msg='a'; $msg+='b'; Add-Content '" + otherw + BS + "log.txt' $msg"),
-            ("allow", "$out=''; foreach ($i in 1..3) { $out+=\"$i\" }; Out-File -FilePath '" + otherw + BS
-             + "log.txt' -InputObject $out"),
+            ("allow", "$msg='a'; $msg+='b'; Add-Content '" + ps_output + "' $msg"),
+            ("allow", "$out=''; foreach ($i in 1..3) { $out+=\"$i\" }; Out-File -FilePath '" + ps_output
+             + "' -InputObject $out"),
         ])
 
     def test_powershell_fold_keeps_each_operations_directory(self):
