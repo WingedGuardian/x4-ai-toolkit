@@ -1,7 +1,7 @@
 {
   "v": 1,
   "project": "modding-agent-harness",
-  "revision": "04291723a8ad24658ff1c59cead122bd0b78ca01",
+  "revision": "08fd453875afd63b9e067b65e7efed1ad3fd83c5",
   "api_version": 1,
   "files": {
     "tools/modding_harness/LICENSE": "07a5c5e4aac6c4eda67565a716c8f4967dc318abe03098e5dee6a8fa7672d619",
@@ -15,10 +15,10 @@
     "tools/modding_harness/durable.py": "2305d273461440dab9081ce88cb363afbe7ede17eae782d659c3791cb963e71f",
     "tools/modding_harness/find_session.py": "bdc2e6a8c15245831b2ff3ad791054badf4925c1223a83429cda145c2a23eaae",
     "tools/modding_harness/generic.py": "662227e3d75048529066905cb742cd07936bd1958424bd634a7d10d60f49176f",
-    "tools/modding_harness/guarded_update.py": "948433e7afe21a09e9d9b27cc4ead09c39676419f4c1ff680e33da0b27cdd45e",
+    "tools/modding_harness/guarded_update.py": "3d0f259368f8731c9f6ae543f73b34c6a77c35225b5f39ab5d275acc270228d5",
     "tools/modding_harness/housekeep_budget.py": "cbd61de4843b7445b4e270ba191fd9317c487bd15535973a89b706e1c28e1792",
     "tools/modding_harness/installation.py": "14ae1929930150daf7b5743d2e32e5c74c19f2f4c523b7838a80091d078ffd07",
-    "tools/modding_harness/launcher.py": "2a64dc95f4a7e0255b75ab19419a2117b296246d144d025c83c3167b96b1e21e",
+    "tools/modding_harness/launcher.py": "b3e6f80f7cc3cbf2e46cbed2813f3b3dea90e87620f718c5946c8f70f4263748",
     "tools/modding_harness/ledger.py": "0d1ff04dd6159913e88e9179d4002ca923699c8a103a9966eab17934b478055a",
     "tools/modding_harness/locking.py": "42c8d3322567e6225cf74429aeb0b8b5361edf92986f3e488a8fb2433f9e476a",
     "tools/modding_harness/opencode_plugin.mjs": "2f357a3e064bdded7d9e2612c7c8648da6fcf3113cff2f8611cd40c1ff3f80f4",
@@ -26,14 +26,14 @@
     "tools/modding_harness/preferences.py": "e5efda32f1192a8a0975b17447d275ea509eca7cab7d69d15a83e4b531b9d158",
     "tools/modding_harness/preservation.py": "9e7c183bd12924cf52c43c23b123c0b79f7142c10681fcb43ccc4b229201bdc5",
     "tools/modding_harness/profiles.py": "26768b10e3832815d6d86e726b1007ff147033753a5e00a12bd0d461c4a925a2",
-    "tools/modding_harness/release.py": "5285652e04400344bae2bde487c97e8e82e1abf6b0c27e34f1e2141b922f74aa",
+    "tools/modding_harness/release.py": "37da6f0506137a3760b66a3f3c64c2a9b0786ccf4043dbe9edc0050ab079b00e",
     "tools/modding_harness/save_lock.py": "ee5ebd592f6a6aa43e39d3f4b258ad49bf40312a949e2a20109e8cb670461fc9",
     "tools/modding_harness/sentinel.py": "40e00c9487e984ec4f0ca1f7fa72bf74a6490bda79bd0f1d0c7af83fb66fb9a1",
     "tools/modding_harness/telemetry.py": "fdfd78ad65dd681fe311bf35b459d6969f032edf6b7bde177ec3b76d2e396f40",
     "tools/modding_harness/transport.py": "fa01781cea531e16c26f66ec89ffeea0de023f2ccb5486e59e7a849be0393db5",
-    "tools/modding_harness/update_review.py": "8ad16fdab6a40d9700e865bcb72bcf40ba1fb671d4cfaafd50201038b25ff77f",
-    "tools/modding_harness/upgrade.py": "a7cf2b08fc27773b3b3f8881c7eeddb0c9a42f633c34eb526c2b95cb0a15f6b5",
-    "tools/modding_harness/windows_recycle.py": "a92a004176d985468c33004d33aef9fb2a6bb08ad2a44e930815d15bf15f8128",
+    "tools/modding_harness/update_review.py": "5bb7f7eeb7558ec642f13753d665237eac756e73dddeac43d5cfbf7f102ed758",
+    "tools/modding_harness/upgrade.py": "f68992c741901459c469276fc571563bf2367cb1d04e192f7dd817234a162912",
+    "tools/modding_harness/windows_recycle.py": "ec1b8d083207db5d163f7dd6e9680be5385edfdc3be5d49c0194c6a0c2dd183d",
     "tools/modding_harness/workspace.py": "264d871f6eca26dd91d8616cdcc1424d0d101d436c3aec01f4d52d4b67ba7d64"
   }
 }

@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- Housekeep checks archive restore destinations before extraction and limits recycle batches to the remaining time
+  in the background apply budget. Archive review distinguishes recorded retirements from paths on unavailable shares.
+- Shared preservation core pinned to 08fd453 for batch recycling deadlines, guarded-update review improvements, and
+  Unicode launcher fixes.
+
 ## v4.3.2
 
 - **Upgrades keep custom mod sources and XRCatTool paths.** The Bash and PowerShell installers preserve existing `X4_MODS` and `XRCATTOOL` values when the upgrade has no replacement. ([#36](https://github.com/WingedGuardian/x4-ai-toolkit/issues/36))

@@ -21,6 +21,7 @@ from pathlib import Path, PurePosixPath
 import re
 import shutil
 import stat
+import subprocess
 import time
 import urllib.error
 import urllib.parse
@@ -51,6 +52,8 @@ class ReleaseProfile:
     asset: str                                  # the zip's name, with "{version}" for the version
     product: str                                # how the note names it, e.g. "the Skyrim toolkit"
     installed_version: Callable[[Path], "str | None"]
+    attest_from: str | None = None
+    attest_workflow: str = ".github/workflows/release.yml"
 
 
 def parse_version(text):
@@ -321,6 +324,28 @@ def _own_release_url(url, repo):
     return parts.path.startswith(prefix) and len(segments) == len(prefix.split("/")) + 1
 
 
+def _attestation(path, profile, version, tag, commit):
+    """Verify a policy-selected release before its archive can be unpacked."""
+    if profile.attest_from is None or newer(profile.attest_from, version):
+        return "digest and build info (attestation not required)"
+    gh = shutil.which("gh")
+    if gh is None:
+        return "digest and build info (gh unavailable)"
+    try:
+        checked = subprocess.run(
+            [gh, "attestation", "verify", str(path), "--repo", profile.repo,
+             "--signer-workflow", f"{profile.repo}/{profile.attest_workflow}",
+             "--source-ref", f"refs/tags/{tag}", "--source-digest", commit, "--deny-self-hosted-runners"],
+            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            timeout=TIMEOUT, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise ValueError(f"could not verify the release attestation ({type(exc).__name__})") from exc
+    if checked.returncode != 0:
+        raise ValueError("release attestation verification failed for the expected tag, commit and workflow")
+    return "digest, build info and GitHub attestation"
+
+
 def fetch(root, profile, http=http_get, environ=None):
     """Download, verify and unpack the latest release aside; write its candidate inventory. Changes nothing installed.
 
@@ -345,7 +370,7 @@ def fetch(root, profile, http=http_get, environ=None):
     work = updates_home(root, environ) / found["version"]
     work.mkdir(parents=True, exist_ok=True)
     zip_path = work / asset["name"]
-    part = work / (asset["name"] + ".part")
+    part = work / (asset["name"] + "." + uuid.uuid4().hex + ".part")
     try:
         with part.open("wb") as stream:
             sha, size = http(asset["url"], limit=MAX_ZIP, accept="application/octet-stream", stream_to=stream)
@@ -353,6 +378,7 @@ def fetch(root, profile, http=http_get, environ=None):
             raise ValueError("the download's SHA-256 does not match the digest GitHub publishes for it")
         if isinstance(asset["size"], int) and size != asset["size"]:
             raise ValueError("the download's size does not match the release asset")
+        provenance = _attestation(part, profile, found["version"], found["tag"], commit)
         os.replace(part, zip_path)
     finally:
         part.unlink(missing_ok=True)
@@ -398,6 +424,7 @@ def fetch(root, profile, http=http_get, environ=None):
     bundle = work / ("bundle-" + uuid.uuid4().hex[:12])
     return {"version": found["version"], "installed": installed, "tag": found["tag"], "commit": commit,
             "zip": str(zip_path), "sha256": sha, "source": str(source), "candidate": str(candidate_path),
+            "provenance": provenance,
             "previous": previous, "previous_note": why, "bundle": str(bundle),
             "files": len(candidate["files"]), "installed_changed": False}
 

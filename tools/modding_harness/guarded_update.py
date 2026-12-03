@@ -52,6 +52,7 @@ class Staged:
     text: str
     from_version: str
     to_version: str
+    provenance: str = ""
 
 
 # --- stage half -------------------------------------------------------------------------------------------------
@@ -150,7 +151,8 @@ def _write_meta(path, meta):
         part.unlink(missing_ok=True)
 
 
-def stage_update(root, profile, policy, *, notes_files=(), http=None, candidate_preparer=None, generated_paths=()):
+def stage_update(root, profile, policy, *, notes_files=(), http=None, candidate_preparer=None, generated_paths=(),
+                 candidate_filter=None):
     """Fetch the newest release and stage it for review. Returns `Staged`; installs and authorizes nothing.
 
     `candidate_preparer` and `generated_paths` are the toolkit's own renderer hooks, exactly as `installation.handle`
@@ -175,16 +177,18 @@ def stage_update(root, profile, policy, *, notes_files=(), http=None, candidate_
             config = _read_json(render_path)
             transform = lambda installed, staged, files: candidate_preparer(installed, staged, files, config)
         bundle = Path(fetched["bundle"])
+        provenance = fetched.get("provenance", "")
         upgrade.stage_review_bundle(
             root, fetched["source"], bundle, _read_json(fetched["candidate"]),
             _read_json(fetched["previous"]) if fetched["previous"] else None,
             local_files=tuple(sorted(notes)), candidate_transform=transform,
-            generated_paths=tuple(generated_paths) if transform is not None else ())
+            generated_paths=tuple(generated_paths) if transform is not None else (), candidate_filter=candidate_filter,
+            release_provenance=provenance or None)
         review_sha256 = hashlib.sha256((bundle / "complete.json").read_bytes()).hexdigest()
         text, requires_accept = update_review.render_review(
             bundle=bundle, installed_root=root, source=fetched["source"], policy=policy, review_sha256=review_sha256)
         staged = Staged(bundle, review_sha256, requires_accept, text, str(fetched["installed"]),
-                        str(fetched["version"]))
+                        str(fetched["version"]), provenance)
         _write_meta(bundle.parent / META, {"requires_guard_accept": requires_accept, "review_sha256": review_sha256,
                                            "from_version": staged.from_version, "to_version": staged.to_version})
         return staged
@@ -836,7 +840,7 @@ def _choices(path):
 
 
 def handle(args, root, profile, policy, *, notes_files=(), candidate_preparer=None, candidate_validator=None,
-           generated_paths=(), new_policy=None, http=None):
+           generated_paths=(), new_policy=None, http=None, candidate_filter=None):
     """Run one parsed `update-*` command and return a JSON-able dict, or raise `UpdateRefused` / `OSError`.
 
     The toolkit supplies `profile` (`release.ReleaseProfile`), `policy` (`UpdatePolicy`) and its renderer hooks
@@ -846,10 +850,12 @@ def handle(args, root, profile, policy, *, notes_files=(), candidate_preparer=No
     root = Path(args.installed_root or root)
     if args.command == "update-stage":
         staged = stage_update(root, profile, policy, notes_files=notes_files, http=http,
-                              candidate_preparer=candidate_preparer, generated_paths=generated_paths)
+                              candidate_preparer=candidate_preparer, generated_paths=generated_paths,
+                              candidate_filter=candidate_filter)
         return {"bundle": str(staged.bundle), "review_sha256": staged.review_sha256,
                 "requires_guard_accept": staged.requires_guard_accept, "from_version": staged.from_version,
-                "to_version": staged.to_version, "application_authorized": False, "review": staged.text}
+                "to_version": staged.to_version, "provenance": staged.provenance,
+                "application_authorized": False, "review": staged.text}
     if args.command == "update-apply":
         applied = apply_update(root, policy, args.bundle, args.review_sha256, _choices(args.choices),
                                accept_guard_changes=args.accept_guard_changes, quiescent=args.quiescent,
