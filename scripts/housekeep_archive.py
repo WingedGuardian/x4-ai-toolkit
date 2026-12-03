@@ -311,7 +311,16 @@ def reads_recorded(folder, cache):
         dev = folder.stat().st_dev
         if dev not in cache:
             cache[dev] = False
-            base = Path(tempfile.gettempdir()).resolve()
+            base = Path(tempfile.gettempdir())
+            if str(base).startswith((chr(92)*2,'//')):
+                return False
+            if os.name == 'nt':
+                import ctypes
+                if ctypes.windll.kernel32.GetDriveTypeW(base.anchor) == 4:
+                    return False
+            base = base.resolve()
+            if str(base).startswith((chr(92)*2,'//')):
+                return False
             if base.stat().st_dev != dev:
                 if os.name != 'nt':
                     return False
