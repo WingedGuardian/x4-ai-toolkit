@@ -56,7 +56,8 @@ options:
                         driver records the process or the launch attempt ends
   --mode {menu-only,load-save,new-game}
                         the approved launch mode
-  --target WHAT         the approved save or new game to reach (e.g. 'main menu' for menu-only)
+  --target WHAT         the approved manual slot for load-save (e.g. save_010), or the approved
+                        launch target
   --desktop WHERE       the desktop the user approved; only 'main' is accepted: the driver cannot
                         choose a desktop: the game appears on the current desktop and takes focus
   --no-ready-check      treat the game as ready the moment its process appears: the real readiness

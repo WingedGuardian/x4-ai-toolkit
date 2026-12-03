@@ -60,7 +60,7 @@ local PROTO = 1
 --:
 --: Kept honest by `test_the_BUILD_constant_matches_the_file`, so editing the lua and
 --: forgetting to re-stamp this fails the suite rather than silently lying in game.
-local BUILD = "5095314e"
+local BUILD = "f1355eeb"
 local TAG_CMD, TAG_REPLY = "MQ", "MR"
 
 -- Cap on echo, the ramp instrument. Generous: the point of the ramp is to FIND the
@@ -4123,7 +4123,7 @@ if type(ui_bundle)=="table" and type(ui_bundle.start_ui)=="function" then
         assert(ffi and C,"native UI FFI unavailable")
         -- Native helper.lua declares this exact signature; declare our own dependency
         -- before the first lookup instead of relying on another addon having run.
-        ffi.cdef([[ bool IsStartmenu(void); ]])
+        ffi.cdef([[ bool IsStartmenu(void); bool IsSaveValid(const char* filename); ]])
         if C.IsStartmenu()~=true then return "NOT_START_MENU" end
         local direct=require("extensions.sn_mod_support_apis.ui.named_pipes.Pipes")
         pipe_guard=guard_pipes(direct)

@@ -36,7 +36,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from threading import local
 
-from . import _harness, _paths, _x4runsaves
+from . import _harness, _paths, _x4runload, _x4runsaves
 
 #: Flag every child process is started with. 0 where the platform has no such flag, so the
 #: module still imports on a non-Windows host (the logic is tested there through the fake).
@@ -684,7 +684,7 @@ def _forward_steam(argv, *, timeout, **options):
 
 def start(game_root: Path, approval: Approval | None, store: StateStore, *,
           run=subprocess.run, sleep=time.sleep, clock=time.monotonic,
-          timeout_s: float = START_TIMEOUT_S, protect_saves: bool = False) -> RunState:
+          timeout_s: float = START_TIMEOUT_S, protect_saves: bool = False, profile_id: str | None = None) -> RunState:
     """Start X4 through Steam ONCE, wait for its process, record it. Never retries.
 
     Order: approval (before any call at all) -> the launch argv (a game root too shallow to
@@ -724,6 +724,10 @@ def start(game_root: Path, approval: Approval | None, store: StateStore, *,
             f"cannot find the Steam folder above the game root {str(game_root)!r} (the game "
             f"root must sit three folders below it). Refused: nothing was started and no run "
             f"record was written.") from None
+    if profile_id is not None:
+        if not re.fullmatch(r"[0-9]{1,20}", profile_id):
+            raise before_launch("invalid startup profile identity")
+        argv += ["-personalfolderid", profile_id]
     own_exe = Path(game_root) / _GAME_EXE
 
     # A failed read refuses the start (the third state is never "no game"). In particular a
@@ -1302,7 +1306,7 @@ def _check_cycle_args(close_kw: dict, ready_timeout_s, command_timeout_s) -> Non
 def run_cycle(game_root: Path, approval: Approval | None, store: StateStore, command: list[str],
               *, ready_probe, run=subprocess.run, sleep=time.sleep, clock=time.monotonic,
               ready_timeout_s: float = 300.0, command_timeout_s: float = 3600.0,
-              protect_saves: bool = False, **close_kw) -> CycleReport:
+              protect_saves: bool = False, world_loader=None, **close_kw) -> CycleReport:
     """Start the game, wait until it is ready, run `command`, ALWAYS close the game.
 
     `command` is an argv list, started hidden (`creationflags=NO_WINDOW`), never through a
@@ -1331,16 +1335,22 @@ def run_cycle(game_root: Path, approval: Approval | None, store: StateStore, com
         except (OSError, ValueError, _harness.HarnessMissing) as exc:
             raise StartRefused(f"save backup could not be verified: {exc}; nothing was started",
                                launch_attempted=False) from exc
-    with store._locked():
+    with store._locked(), ExitStack() as stack:
+        if world_loader is not None:
+            try:
+                stack.enter_context(world_loader)
+            except _x4runload.SaveLoadUnavailable as exc:
+                raise StartRefused(str(exc), launch_attempted=False) from exc
         return _run_cycle_locked(game_root, approval, store, command, ready_probe, run, sleep,
-                                 clock, ready_timeout_s, command_timeout_s, close_kw, protect_saves)
+                                 clock, ready_timeout_s, command_timeout_s, close_kw, protect_saves, world_loader)
 
 
 def _run_cycle_locked(game_root, approval, store, command, ready_probe, run, sleep,
-                      clock, ready_timeout_s, command_timeout_s, close_kw, protect_saves):
+                      clock, ready_timeout_s, command_timeout_s, close_kw, protect_saves, world_loader):
     try:
         state = start(game_root, approval, store, run=run, sleep=sleep, clock=clock,
-                      protect_saves=protect_saves)
+                      protect_saves=protect_saves,
+                      profile_id=world_loader.profile_id if world_loader is not None else None)
     except StartRefused as exc:
         notes = [str(exc)]
         if store.path.exists():
@@ -1368,7 +1378,14 @@ def _run_cycle_locked(game_root, approval, store, command, ready_probe, run, sle
         except OSError as exc:
             notes.append(f"the command's output files in {store.folder} could not be opened "
                          f"({exc}); the command will not be run")
-        ready = _wait_ready(ready_probe, sleep, clock, ready_timeout_s, notes)
+        if world_loader is not None:
+            try:
+                notes.append(world_loader.load(state))
+                ready = True
+            except (OSError, ValueError, RuntimeError) as exc:
+                notes.append(f"automatic save load or world readiness could not be verified: {exc}")
+        else:
+            ready = _wait_ready(ready_probe, sleep, clock, ready_timeout_s, notes)
         if ready and opened:
             try:
                 res = run(command, stdin=subprocess.DEVNULL, stdout=out_fh, stderr=err_fh,

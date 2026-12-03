@@ -147,6 +147,61 @@ local function new(d)
         end)
         return ok and out or refuse(out)
     end
+    local load_requested=false
+    local function load_target(slot)
+        local b,t=binding()
+        assert(type(slot)=="string" and slot:match("^save_%d%d%d$"),"manual save slot required")
+        local m=menu()
+        assert(m.currentOption=="main" and not m.userQuestion and not m.delayedLoadGame,
+            "startup menu is not ready to load")
+        assert(type(m.loadSaveCallback)=="function","native save callback unavailable")
+        local catalogue=d.saves(slot)
+        if catalogue==nil then return nil end
+        seq(catalogue,256)
+        local match
+        for _,row in ipairs(catalogue) do
+            assert(type(row)=="table" and type(row.filename)=="string","unreadable native save row")
+            if row.filename==slot then
+                assert(not match,"ambiguous native save slot")
+                match=row
+            end
+        end
+        assert(match and not match.empty and not match.isonline and d.save_valid(slot)==true,
+            "offline save unavailable")
+        assert(not (match.error or match.invalidpatches or match.invalidversion or match.invalidgameid),
+            "native load menu reports an incompatible save")
+        return m,b,t
+    end
+    function api.load_candidate(slot)
+        local ok,result=pcall(function()
+            local m=load_target(slot)
+            return {status=m and "SAVE_AVAILABLE" or "SAVE_LIST_PENDING",slot=slot}
+        end)
+        return ok and result or refuse(result)
+    end
+    function api.request_load(slot)
+        assert(not load_requested,"a load has already been requested for this UI")
+        local m,b,t=load_target(slot)
+        assert(m,"native save list unavailable")
+        local callback=m.loadSaveCallback
+        load_requested=true
+        local scheduling,attempted=true,false
+        d.schedule(function()
+            if scheduling then error("synchronous native load scheduling refused") end
+            if attempted then return end
+            attempted=true
+            local ok,err=pcall(function()
+                local current,current_binding=load_target(slot)
+                assert(current==m and current_binding==b and current.loadSaveCallback==callback,
+                    "native load target changed before dispatch")
+                callback(nil,slot)
+            end)
+            if not ok then d.log("X4TOOLKIT_STARTUP_LOAD_UNCERTAIN "..tostring(err))
+            else d.log("X4TOOLKIT_STARTUP_LOAD_REQUESTED "..slot) end
+        end,false,t+0.2)
+        scheduling=false
+        return {status="LOAD_SCHEDULED",slot=slot,world_started=false}
+    end
     function api.prepare(id,action,option)
         local ok,out=pcall(function()
             assert(type(id)=="string" and #id==32 and id:match("^[0-9a-f]+$") and not records[id],"fresh request ID required")
@@ -262,6 +317,14 @@ local function native(g,C,Helper,ui_binding,authorize_start)
         is_startmenu=function() return C.IsStartmenu() end,cell_id=g.GetCellContent,
         button_active=g.IsButtonActive,valid_widget=g.IsValidWidgetElement,
         current_row=function(id) return Helper.currentTableRow[id] end,
-        select_row=g.SelectRow,open_menu=g.OpenMenu,read_text=g.ReadText,authorize_start=authorize_start})
+        select_row=g.SelectRow,open_menu=g.OpenMenu,read_text=g.ReadText,authorize_start=authorize_start,
+        saves=function(slot)
+            if C.IsSaveListLoadingComplete()~=true then return nil end
+            assert(type(g.GetSaveList)=="function" and type(Helper.validSaveFilenames)=="table" and
+                Helper.validSaveFilenames[slot]==true,"slot outside native manual catalogue")
+            return g.GetSaveList(Helper.validSaveFilenames)
+        end,
+        save_valid=function(slot) return C.IsSaveValid(slot) end,
+        schedule=Helper.addDelayedOneTimeCallbackOnUpdate,log=g.DebugError or function() end})
 end
 return {new=new,native=native}

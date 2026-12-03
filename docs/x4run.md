@@ -93,7 +93,7 @@ No launch happens inside a test, and the driver never retries a launch.
    launch may still arrive. **Only `<game root>/X4.exe` is recorded**; a new `X4.exe` from
    any other folder, a process born before the request, or several processes at once leave
    the record in phase starting for manual recovery.
-3. **Ready.** Polls a readiness probe. **The real probe is a stub in this step**, so
+3. **Ready.** The load-save path waits for a live player. Other modes use the readiness probe stub, so
    `x4run run` refuses (exit `2`, nothing started) unless `--no-ready-check` is given, which
    treats the game as ready at once. Step 3 wires the real probe.
 4. **Run.** Starts your command (an argv list, never through a shell) with no input and its
@@ -116,6 +116,29 @@ written. Pass `--hold` (at least `600` when a dump writer such as procdump is at
 
 Steam does not report which request caused a new `X4.exe` to appear. The exclusive launch
 agreement protects against recording a game launched by someone else from the same folder.
+
+## Automatic save loading
+
+Use `--mode load-save` with a standard manual slot from `save_001` through
+`save_010`. The installed toolkit helper needs the startup save-load capability,
+and the configured X4 profile must have a numeric personal-folder ID. The driver passes that profile to Steam and checks
+the actual process arguments before sending the request. It accepts one disk file
+matching the slot and checks its bytes against the verified save receipt.
+
+The startup pipe opens before launch. It waits for the native main-menu catalogue,
+binds the request to the owned game process, and requests one load. The startup
+reply acknowledges scheduling only. The command runs once a live player answers
+in the same process. The run journal records the load request and reply. A refusal,
+lost reply or timeout closes the owned game through the usual driver cleanup.
+
+The automatic path uses the current helper's main-menu capability and does not use
+the --no-ready-check option. The new-game mode still records launch intent. Creating
+new or custom worlds is outside this startup save-load route. A saved custom world
+can use the same manual-slot load route as any other offline save.
+
+The composed-helper and driver paths are rehearsed offline. Steam's profile
+argument forwarding and the native menu-to-world transition still need to be
+measured with the staged helper in an approved run.
 
 ## Save protection
 
@@ -165,8 +188,8 @@ before the exclusive launch field was added.
 
 * The game appears on the current (main) desktop and takes focus.
 * Do not start X4 yourself while the run is starting (up to about 3.5 minutes).
-* `--no-ready-check` is required: the real readiness probe is not wired yet. It means the
-  command runs the moment `X4.exe` appears, while the game is still loading.
+* `--no-ready-check` is required for menu-only and new-game modes. It runs the
+  command when `X4.exe` appears. Load-save requires the live player check.
 * `x4live` will not answer at the main menu (the helper arms only after a world loads), so a
   check that needs the pipe gets no answer at the main menu.
 * Run `x4run run` in the background: an agent's foreground shell call is limited to 10
@@ -228,7 +251,7 @@ and refused a mismatched identity. That probe sent no close or terminate request
 * the close request while a world is loaded, or while a crash dump is written;
 * whether `steam.exe -applaunch 392160 [args]` appends arguments to the saved launch options;
 * what the `steam.exe -applaunch` forwarder's exit codes mean, and how long the call takes;
-* how to load a named save or start a new game from the command line;
+* the real native startup transition for a named save and autonomous new-game creation;
 * whether X4 renders on a private background desktop;
 * the terminate request on this machine (the close request sufficed, so it never ran);
 * the 30 s terminate wait and 180 s start wait are defaults: the start was measured at about

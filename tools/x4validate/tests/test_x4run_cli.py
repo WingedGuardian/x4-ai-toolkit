@@ -1128,3 +1128,62 @@ def test_protection_rejects_a_linked_member(tmp_path, capsys):
     assert _main(fake, state, _run_argv(), probe=lambda: True) == 2
     assert "hardlinked" in capsys.readouterr().err
     assert all("-applaunch" not in call.argv for call in fake.calls)
+
+
+def _load_args():
+    args = _run_argv()
+    args[args.index("--mode") + 1] = "load-save"
+    args[args.index("--target") + 1] = "save_010"
+    return args
+
+
+@pytest.mark.parametrize("world_reached", [True, False])
+def test_load_save_owns_backup_launch_readiness_command_and_close(
+        tmp_path, monkeypatch, capsys, world_reached):
+    fake, store = _world(tmp_path)
+    (tmp_path / "profile" / "save" / "save_010.xml.gz").write_bytes(b"test save")
+    events = []
+
+    class Loader:
+        profile_id = "9000000"
+
+        def __init__(self, root, state_dir, approval, **timing):
+            assert approval.target == "save_010"
+
+        def __enter__(self):
+            events.append("startup pipe")
+
+        def __exit__(self, *exc):
+            events.append("pipe closed")
+
+        def load(self, state):
+            assert store.read() == state and state.save_receipt
+            launches = [call for call in fake.calls if "-applaunch" in call.argv]
+            assert len(launches) == 1
+            assert launches[0].argv[-2:] == ("-personalfolderid", "9000000")
+            events.append("load")
+            if not world_reached:
+                raise cli._x4runload.SaveLoadUnavailable("unobservable world")
+            return "world observed"
+
+    monkeypatch.setattr(cli._x4runload, "SaveLoader", Loader)
+    fake.script_command(CMD, action=lambda _fake: events.append("command"))
+    assert _main(fake, store, _load_args()) == (0 if world_reached else 1)
+    assert bool(fake.close_calls)
+    assert events == (["startup pipe", "load", "command", "pipe closed"] if world_reached
+                      else ["startup pipe", "load", "pipe closed"])
+    assert not store.path.exists()
+    output = capsys.readouterr().out
+    assert "save comparison: unchanged" in output
+    assert ("world observed" in output) == world_reached
+
+
+def test_load_save_refuses_an_ambiguous_backed_up_slot(tmp_path):
+    from x4validate._x4runload import _selected_input, SaveLoadUnavailable
+
+    selected = tmp_path / "save_010.xml.gz"
+    selected.write_bytes(b"one")
+    inventory = {selected.name: {"size": 3, "sha256": "a" * 64}}
+    (tmp_path / "save_010.xml").write_bytes(b"two")
+    with pytest.raises(SaveLoadUnavailable, match="membership changed"):
+        _selected_input(tmp_path, "save_010", inventory)

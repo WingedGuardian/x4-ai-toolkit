@@ -7,7 +7,7 @@ import pytest
 import os
 import subprocess
 import sys
-from x4validate._livestartmenu import StartClient,ConversationAuthority,SessionUnavailable,digest
+from x4validate._livestartmenu import NEW_WORLD_SCOPE,StartClient,ConversationAuthority,SessionUnavailable,digest
 
 ROOT=Path(__file__).resolve().parents[3]
 BUILD="b"*64
@@ -25,13 +25,19 @@ class ActualLuaPipe:
         self.rt.execute(r'''
 g={Menus=menus,GetCellContent=deps.cell_id,IsButtonActive=deps.button_active,
 IsValidWidgetElement=deps.valid_widget,ReadText=deps.read_text,OpenMenu=deps.open_menu,
-getElapsedTime=deps.now}
-H={currentTableRow={[20]=1}}
+getElapsedTime=deps.now,GetSaveList=function() return saves end}
+saves={{filename="save_010",isonline=false}}
+menu.loadSaveCallback=function(_,slot) calls[#calls+1]="load:"..slot end
+H={currentTableRow={[20]=1},validSaveFilenames={save_010=true}}
 g.SelectRow=function(t,r) deps.select_row(t,r);H.currentTableRow[t]=currentrow end
-C={IsStartmenu=deps.is_startmenu}
-inputs,outputs,pending={},{},{}
+C={IsStartmenu=deps.is_startmenu,IsSaveListLoadingComplete=function() return not saves_pending end,
+   IsSaveValid=function() return not invalid_save end}
+inputs,outputs,pending,native_loads={},{},{},{}
 H.addDelayedOneTimeCallbackOnUpdate=function(cb,block,when)
-    assert(block==false and when>age);pending[#pending+1]=cb
+    assert(when>age)
+    assert(not block, "startup wrapper must leave input control to the native callback")
+    local queue=when-age > 0.15 and native_loads or pending
+    queue[#queue+1]=cb
 end
 pipes={
     Read_Pipe=function(name) assert(name=="x4live_startmenu");return true,table.remove(inputs,1) end,
@@ -62,7 +68,7 @@ def make_case(tmp_path):
     def decide(context):
         if not state["approved"]:return False
         return {"source":"AGENT_RECORDED_CONVERSATION","reference":"synthetic conversation only",
-                "scope":"NEW_WORLD_IN_APPROVED_RUNNING_DISPOSABLE_CAMPAIGN","context_sha256":digest(context)}
+                "scope":context["scope"],"context_sha256":digest(context)}
     authority=ConversationAuthority(authroot,decide,clock=lambda:state["now"])
     pipe=ActualLuaPipe()
     client=StartClient(pipe,root,lambda:copy.deepcopy(state["peer"]),"9000000",BUILD,authority,
@@ -166,7 +172,7 @@ def check_new_client_can_only_observe_consumed_start(case):
 
 def check_authority_is_opaque_exact_one_use(case):
     c,p,a,s=case
-    context={"test":"bound observation only"}
+    context={"scope":NEW_WORLD_SCOPE,"test":"bound observation only"}
     handle=a.issue(context)
     for invalid in (True,{},json.loads(next(a.root.glob("*issued.json")).read_text(encoding="utf-8")),object()):
         with pytest.raises(SessionUnavailable):a.consume(invalid,context)
@@ -176,7 +182,7 @@ def check_authority_is_opaque_exact_one_use(case):
 
 @pytest.mark.parametrize("mutation",["expired","backward","tamper"])
 def check_authority_freshness_and_record(case,mutation):
-    c,p,a,s=case;context={"test":"x"};handle=a.issue(context)
+    c,p,a,s=case;context={"scope":NEW_WORLD_SCOPE,"test":"x"};handle=a.issue(context)
     if mutation=="expired":s["now"]=41
     elif mutation=="backward":s["now"]=9
     else:next(a.root.glob("*issued.json")).write_text("{}")
@@ -335,6 +341,144 @@ def check_immediate_presend_peer_drift_has_zero_exchanges(case):
     with pytest.raises(SessionUnavailable,match="before UI request"):c.observe()
     assert len(p.packets)==before and c.failed and c.ready is None
 
+def test_startup_save_load_uses_native_callback_once_after_ack(case):
+    client, pipe, authority, state = case
+    pipe.rt.execute('menu.currentOption="main"; saves_pending=true')
+    client.bind()
+    assert client.load_candidate("save_010") is False
+    pipe.rt.execute("saves_pending=false")
+    assert client.load_candidate("save_010") is True
+    rid = client.request_save_load("save_010", {"run_id": "fixture"})
+    assert (client.requests / (rid + "-load-reply.json")).is_file()
+    assert not list(pipe.rt.globals().calls.values())
+    pipe.rt.execute("assert(#native_loads==1); native_loads[1](); native_loads[1]()")
+    assert list(pipe.rt.globals().calls.values()) == ["load:save_010"]
+    with pytest.raises(SessionUnavailable):
+        client.request_save_load("save_010", {"run_id": "fixture"})
+    assert len(pipe.rt.globals().native_loads) == 1
+
+
+@pytest.mark.parametrize("drift", ["saves={}", "invalid_save=true", "saves[1].invalidversion=true",
+                                  'menu.currentOption="options"'])
+def test_queued_load_refuses_native_drift_before_callback(case, drift):
+    client, pipe, *_ = case
+    pipe.rt.execute('menu.currentOption="main"')
+    client.bind()
+    assert client.load_candidate("save_010")
+    client.request_save_load("save_010", {})
+    pipe.rt.execute(drift + "; native_loads[1]()")
+    assert not list(pipe.rt.globals().calls.values())
+
+
+def test_lost_load_ack_never_resends(case):
+    client, pipe, *_ = case
+    pipe.rt.execute('menu.currentOption="main"')
+    client.bind()
+    pipe.lose = "load_save"
+    with pytest.raises(SessionUnavailable):
+        client.request_save_load("save_010", {})
+    count = len(pipe.packets)
+    with pytest.raises(SessionUnavailable):
+        client.request_save_load("save_010", {})
+    assert count == len(pipe.packets)
+    assert len(pipe.rt.globals().native_loads) == 1
+
+
+@pytest.mark.parametrize("world_state", ["ready", "no-player", "wrong-process"])
+def check_run_save_loader_requires_native_dispatch_then_owned_world(tmp_path, world_state):
+    with pytest.MonkeyPatch.context() as patch:
+        exercise_run_save_loader(tmp_path, patch, world_state)
+
+
+def exercise_run_save_loader(tmp_path, monkeypatch, world_state):
+    from hashlib import sha256
+    from x4validate import _x4runload as loader
+    from x4validate._livepipe import Reply
+    from x4validate._x4run import Approval, ProcessInfo, RunState
+
+    profile = tmp_path / "personal" / "9000000"
+    saves = profile / "save"
+    saves.mkdir(parents=True)
+    selected = saves / "save_010.xml.gz"
+    selected.write_bytes(b"fixture save")
+    monkeypatch.setattr(loader._paths, "profile", lambda: profile)
+    monkeypatch.setattr(loader._paths, "savegames", lambda: saves)
+
+    game = tmp_path / "game"
+    bundle = game / "extensions/x4_toolkit_helper/ui/live_automation_bundle.lua"
+    bundle.parent.mkdir(parents=True)
+    bundle.write_text(f'local BUILD = "{BUILD}"\n-- X4RUN_STARTMENU_LOAD_V1\n', encoding="ascii")
+    state_dir = tmp_path / "state"
+    run_id = "1" * 32
+    receipt = loader._x4runsaves.receipt_path(state_dir, run_id)
+    receipt.parent.mkdir(parents=True)
+    receipt.write_text(json.dumps({"v": 1, "run_id": run_id, "folder": str(saves), "transaction": "fixture",
+        "files": {selected.name: {"size": 12, "sha256": sha256(b"fixture save").hexdigest()}}}), encoding="utf-8")
+
+    class StartupPipe(ActualLuaPipe):
+        def __init__(self, *, timeout):
+            super().__init__()
+            self.rt.execute('menu.currentOption="main"')
+            self.timeout = timeout
+            self._h = "startup"
+
+        def open(self):
+            self._connected = False
+
+        def wait_for_game(self, timeout):
+            self._connected = True
+
+        def close(self):
+            self._connected = False
+
+    class WorldPipe:
+        def __init__(self, *, timeout):
+            self._h = "world"
+
+        def __enter__(self):
+            assert not route.pipe._connected
+            route.pipe.rt.execute("assert(#native_loads==1); native_loads[1]()")
+            assert list(route.pipe.rt.globals().calls.values()) == ["load:save_010"]
+            return self
+
+        def __exit__(self, *exc):
+            pass
+
+        def wait_for_game(self, timeout):
+            pass
+
+        def ask(self, verb):
+            assert verb == "player"
+            return Reply(1, "OK", "playerid=123ULL" if world_state == "ready" else "playerid=0ULL")
+
+    def peer(handle, image, profile_id):
+        assert image == game / "X4.exe" and profile_id == profile.name
+        who = {**PEER, "pid": 456} if handle == "world" and world_state == "wrong-process" else PEER
+        return lambda: dict(who)
+
+    monkeypatch.setattr(loader, "UIStartPipe", StartupPipe)
+    monkeypatch.setattr(loader, "LivePipe", WorldPipe)
+    monkeypatch.setattr(loader, "ProfilePeer", peer)
+    monkeypatch.setattr("x4validate._livestartmenu.UIStartPipe", StartupPipe)
+    monkeypatch.setattr("x4validate._livestartmenu.ProfilePeer", peer)
+    started = "1601-01-01T00:00:00.0123456+00:00"
+    approval = Approval("fixture", "load-save", "save_010", "main", started, True)
+    state = RunState(run_id, approval, "running", ProcessInfo(123, "X4.exe", PEER["image"], started), started, True)
+    now = 0.0
+
+    def sleep(seconds):
+        nonlocal now
+        now += seconds
+
+    with loader.SaveLoader(game, state_dir, approval, timeout=1, clock=lambda: now, sleep=sleep) as route:
+        if world_state == "ready":
+            assert "a live player answered" in route.load(state)
+        else:
+            reason = "timed out" if world_state == "no-player" else "same approved game process"
+            with pytest.raises(loader.SaveLoadUnavailable, match=reason):
+                route.load(state)
+    assert len(list(receipt.parent.parent.glob(f"startup-loads/{run_id}/requests/*-load-reply.json"))) == 1
+
 def _cases():
     result=[]
     for name,fn in list(globals().items()):
@@ -357,5 +501,7 @@ def test_actual_host_lua_chain(name,args,tmp_path):
 
 if __name__=="__main__":
     assert sys.argv[1].startswith("check_")
-    globals()[sys.argv[1]](make_case(Path(sys.argv[3])),*json.loads(sys.argv[2]))
+    name, args, folder = sys.argv[1], json.loads(sys.argv[2]), Path(sys.argv[3])
+    subject = folder if name == "check_run_save_loader_requires_native_dispatch_then_owned_world" else make_case(folder)
+    globals()[name](subject, *args)
     print("CONTROL_PASSED")

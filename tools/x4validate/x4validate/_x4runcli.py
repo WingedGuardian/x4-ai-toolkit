@@ -31,7 +31,7 @@ import sys
 import time
 from datetime import datetime, timezone
 
-from . import _closedpipe, _paths, _x4runsaves
+from . import _closedpipe, _paths, _x4runload, _x4runsaves
 from . import __version__
 from ._x4run import (
     Approval,
@@ -148,7 +148,7 @@ def build_parser() -> argparse.ArgumentParser:
     pr.add_argument("--mode", required=True, choices=APPROVAL_MODES,
                     help="the approved launch mode")
     pr.add_argument("--target", required=True, metavar="WHAT",
-                    help="the approved save or new game to reach (e.g. 'main menu' for menu-only)")
+                    help="the approved manual slot for load-save (e.g. save_010), or the approved launch target")
     pr.add_argument("--desktop", required=True, metavar="WHERE",
                     help="the desktop the user approved; only 'main' is accepted: "
                          + _DESKTOP_REFUSAL)
@@ -353,9 +353,13 @@ def _cmd_run(args, command, *, run, sleep, clock, game_root, store, ready_probe,
                "`x4run run ... -- python my_check.py`; nothing was started")
         return 2
     probe = ready_probe if ready_probe is not None else stub_ready_probe
+    automatic_load = approval.mode == "load-save"
     if args.no_ready_check:
+        if automatic_load:
+            io.err("x4run: load-save requires world readiness; remove --no-ready-check")
+            return 2
         probe = lambda: True  # noqa: E731 - the documented escape from the unwired probe
-    elif probe is stub_ready_probe:
+    elif probe is stub_ready_probe and not automatic_load:
         io.err(f"x4run: refused: the readiness probe is {NOT_WIRED}; nothing was started. "
                "Pass --no-ready-check to treat the game as ready once its process appears.")
         return 2
@@ -370,6 +374,14 @@ def _cmd_run(args, command, *, run, sleep, clock, game_root, store, ready_probe,
         io.err("x4run: refused: the game root cannot be resolved (set X4_GAME or configure "
                "the toolkit); nothing was started")
         return 2
+    world_loader = None
+    if automatic_load:
+        try:
+            world_loader = _x4runload.SaveLoader(root, store.folder, approval, timeout=args.ready_timeout,
+                                                 clock=clock, sleep=sleep)
+        except (OSError, ValueError) as exc:
+            io.err(f"x4run: refused: {exc}; nothing was started")
+            return 2
     io.say(f"approval: by {approval.approved_by}; mode {approval.mode}; target "
            f"{approval.target}; desktop {approval.desktop}; recorded_at {approval.recorded_at}")
     io.say(f"launch window: exclusive by agreement. Game folder: {root}")
@@ -378,7 +390,7 @@ def _cmd_run(args, command, *, run, sleep, clock, game_root, store, ready_probe,
                            run=run, sleep=sleep, clock=clock,
                            ready_timeout_s=args.ready_timeout,
                            command_timeout_s=args.command_timeout, hold_s=args.hold,
-                           protect_saves=True)
+                           protect_saves=True, world_loader=world_loader)
     except (Exception, KeyboardInterrupt) as exc:  # every outcome becomes a message and a code
         return _failure(exc, io)
     text = _format_cycle(report, ready_checked=not args.no_ready_check)

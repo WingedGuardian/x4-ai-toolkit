@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **x4run can request a named save at startup.** With a compatible helper, it checks the backed-up slot and waits for world readiness before running the test command. The startup flow is qualified offline.
+
 - **x4run verifies a save backup before launching.** It compares save bytes and membership after exit, reports changes, and retains a recovery receipt.
 
 - **Closed output pipes finish quietly.** Commands keep their exit status and finish state changes when a stdout reader leaves.
