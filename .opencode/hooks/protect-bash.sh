@@ -242,6 +242,15 @@ else
   FACTS_RAW=$( { emit_roots; printf '%s' "$INPUT"; } | "$PY" "${X4_PYI[@]}" "$HOOK_DIR/hook_facts.py" 2>/dev/null)
   PARSE_RC=$?
 fi
+# rc 7: X4 STARTS ONLY THROUGH THE SHARED LAUNCH QUEUE (user ruling 2026-12-03: "the ONLY way to get the game
+# open for a headless run should be via the queue"). hook_facts.x4_game_launch read the ORIGINAL command text and
+# found Steam asked to start X4 (392160), or X4.exe named by a command that may run it; x4run is the launcher that
+# waits for a queue turn. Decided before every other rc, so a PowerShell command that cannot be translated is
+# still denied, not asked. Unrelaxed: X4_GUARD=off turns it into a question, never an allow.
+if [ "$PARSE_RC" = 7 ]; then
+  _X4_UNRELAXED=1
+  deny "BLOCKED: this command would start X4 itself (${FACTS_RAW:-launch text found}), outside the shared launch queue. X4 starts only through x4run, which waits for a turn in the queue (user ruling 2026-12-03). Use x4run for the approved launch. If X4.exe is only data here, use a read-only command (Get-Item, Test-Path, tasklist, a hash) on its own line, or write the text to a file with the Write tool."
+fi
 # rc 5: the PowerShell TOOL command does not PARSE as PowerShell. That is a syntax error in
 # the command I wrote, with the parser's own message to act on -- hygiene, so a DENY with
 # an actionable reason rather than a prompt spent on the user (v3.3.0 release review,

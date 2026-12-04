@@ -11099,6 +11099,164 @@ class TestF375AncestorOfARootIsDeniedLikeTheRoot(unittest.TestCase):
             self.assertFalse(F(cmd).get(self.CR), cmd)
 
 
+
+# ------------------------------------------------------------- X4 starts only through the launch queue (2026-12-03)
+_X4L_G = r"C:\Program Files (x86)\Steam\steamapps\common\X4 Foundations"
+_X4L_LAUNCH = [
+    ("steam applaunch", 'steam -applaunch 392160'),
+    ("steam exe applaunch quoted", '"C:/Program Files (x86)/Steam/steam.exe" -applaunch "392160" -skipintro'),
+    ("steam url start", 'start steam://rungameid/392160'),
+    ("steam url Start-Process", 'Start-Process "steam://run/392160"'),
+    ("steam url explorer", 'explorer.exe steam://rungameid/392160'),
+    ("x4 exe call operator", '& "%s\\X4.exe" -nosoundthrottle' % _X4L_G),
+    ("x4 exe bare path", '"%s/X4.exe"' % _X4L_G),
+    ("x4 exe var path", '"$X4_GAME/X4.exe" -skipintro'),
+    ("x4 exe after cd", 'cd "%s" && ./X4.exe' % _X4L_G),
+    ("x4 exe Start-Process", 'Start-Process -FilePath "%s\\X4.exe" -WorkingDirectory "%s"' % (_X4L_G, _X4L_G)),
+    ("x4 exe saps", 'saps X4.exe'),
+    ("x4 exe cmd start", 'cmd /c start "" "%s\\X4.exe"' % _X4L_G),
+    ("x4 exe nested powershell", 'powershell -NoProfile -Command "Start-Process \'%s\\X4.exe\'"' % _X4L_G),
+    ("x4 exe nested bash", "bash -c './X4.exe -skipintro'"),
+    ("x4 exe env prefix", 'env FOO=1 ./X4.exe'),
+    ("x4 exe background", 'nohup ./X4.exe &'),
+    ("python popen", 'python -c "import subprocess; subprocess.Popen([r\'%s\\X4.exe\', \'-skipintro\'])"' % _X4L_G),
+    ("python heredoc startfile", "python - <<'EOF'\nimport os\nos.startfile(r'%s\\X4.exe')\nEOF" % _X4L_G),
+    ("python heredoc steam", "python - <<'EOF'\nimport subprocess\nsubprocess.run(['steam', '-applaunch', '392160'])\nEOF"),
+    # Review 2026-12-03 bypasses (each MEASURED missed by the first design):
+    ("cmd c default x86 path", 'cmd /c "%s\\X4.exe"' % _X4L_G),
+    ("git bash cmd //c start", 'cmd //c start X4.exe'),
+    ("ps variable holds path", '$x = "%s\\X4.exe"; & $x' % _X4L_G),
+    ("bash variable holds path", 'X="%s/X4.exe"; "$X"' % _X4L_G),
+    ("Start-Process option first", 'Start-Process -WorkingDirectory "C:\\G" -FilePath X4.exe'),
+    ("cmd start /d", 'cmd /c start "" /d "C:\\G" X4.exe'),
+    ("timeout prefix", 'timeout 600 ./X4.exe'),
+    ("eval", "eval './X4.exe'"),
+    ("dot slash no ext", 'cd "%s" && ./X4 -skipintro' % _X4L_G),
+    ("Invoke-Expression", 'Invoke-Expression "& \'C:\\G\\X4.exe\'"'),
+    ("here-string to python",
+     "@'\nimport os\nos.startfile(r'C:\\G\\X4.exe')\n'@ | python -"),
+    ("python path set before call",
+     "python - <<'EOF'\nimport subprocess\np = r'C:\\G\\X4.exe'\nsubprocess.Popen([p])\nEOF"),
+    ("python os.path.join", "python - <<'EOF'\nimport os, subprocess\nsubprocess.Popen([os.path.join(G, 'X4.exe')])\nEOF"),
+    ("bash heredoc to sh", "bash <<'EOF'\n./X4.exe -skipintro\nEOF"),
+    ("call wrapper", 'call "C:\\G\\X4.exe"'),
+    ("ii wrapper", 'ii "C:\\G\\X4.exe"'),
+    ("pwsh -Command nested", 'pwsh -NoProfile -Command "& \'%s\\X4.exe\'"' % _X4L_G),
+    # Review round 2 (2026-12-03): shell keywords, pipes, X4 without .exe, find -exec, cat | python.
+    ("then keyword", "if [ -f ./X4.exe ]; then ./X4.exe -skipintro; fi"),
+    ("do keyword", "for i in 1; do ./X4.exe; done"),
+    ("else keyword", "if false; then :; else ./X4.exe; fi"),
+    ("pipe invoke-item", 'Get-Item "%s\\X4.exe" | Invoke-Item' % _X4L_G),
+    ("pipe foreach", 'Get-ChildItem "%s" -Filter X4.exe | ForEach-Object { & $_.FullName }' % _X4L_G),
+    ("pipe percent start", 'Resolve-Path "%s\\X4.exe" | %% { Start-Process $_ }' % _X4L_G),
+    ("no ext call", '& "%s\\X4"' % _X4L_G),
+    ("no ext start-process", 'Start-Process "%s\\X4"' % _X4L_G),
+    ("no ext git bash", '"/c/Program Files (x86)/Steam/steamapps/common/X4 Foundations/X4" -skipintro'),
+    ("no ext dot slash", "./X4 -skipintro"),
+    ("cmd start bare", 'cmd /c start "" /d "%s" X4' % _X4L_G),
+    ("cat heredoc pipe python", "cat <<'EOF' | python -\nimport os\nos.startfile(r'C:\\G\\X4.exe')\nEOF"),
+    ("find exec", 'find "%s" -name X4.exe -exec {} \\;' % _X4L_G),
+    ("echo pipe bash", "echo './X4.exe' | bash"),
+    ("bare X4 after a keyword", "for i in 1; do ./X4 -skipintro; done"),
+    ("bare X4 after a wrapper", "timeout 60 ./X4 -skipintro"),
+]
+_X4L_NOT_LAUNCH = [
+    ("x4run run", 'uv run --frozen x4run run --mode load-save --target save_001'),
+    ("tasklist", 'tasklist /FI "IMAGENAME eq X4.exe"'),
+    ("taskkill", 'taskkill /IM X4.exe /F'),
+    ("get-process", 'Get-Process -Name X4 -ErrorAction SilentlyContinue'),
+    ("get-item", 'Get-Item "%s\\X4.exe" | Select-Object Length' % _X4L_G),
+    ("ls exe", 'ls -la "%s/X4.exe"' % _X4L_G),
+    ("grep applaunch", 'grep -rn "-applaunch 392160" tools/x4validate'),
+    ("rg url", "rg -n 'steam://rungameid/392160' docs"),
+    ("select-string", "Select-String -Path *.py -Pattern 'applaunch 392160'"),
+    ("git commit heredoc", "git commit -q -F - <<'EOF'\nx4run: start X4 via steam -applaunch 392160\n\nruns X4.exe\nEOF"),
+    ("git commit m", 'git commit -m "document: Start-Process X4.exe is refused"'),
+    ("cd then git commit heredoc", "cd repo && git commit -F - <<'EOF'\nsteam://rungameid/392160\nEOF\ngit log -1"),
+    ("python tasklist", 'python -c "import subprocess; subprocess.run([\'tasklist\', \'/FI\', \'IMAGENAME eq X4.exe\'])"'),
+    ("game id alone", 'echo app 392160 is X4'),
+    ("x4 exe hash", 'sha256sum "%s/X4.exe"' % _X4L_G),
+    ("copy exe name", 'Copy-Item "%s\\X4.exe.bak" x' % _X4L_G),
+    ("pytest", 'uv run --frozen python -B -m pytest -q tests/test_x4run_cli.py'),
+    # Review round 2: ordinary filters, and names that only mention X4.
+    ("where-object", "Get-Process | Where-Object Name -eq 'X4.exe'"),
+    ("where-object like", 'Get-ChildItem C:\\G | Where-Object { $_.Path -like "*X4.exe" }'),
+    ("bak", 'Remove-Item "%s\\X4.exe.bak"' % _X4L_G),
+    ("uv pytest", 'uv run --frozen python -m pytest -q -k "X4.exe"'),
+    ("versioninfo", '[System.Diagnostics.FileVersionInfo]::GetVersionInfo("%s\\X4.exe")' % _X4L_G),
+    ("get-process foreach", "Get-Process X4 | ForEach-Object { $_.Id }"),
+    ("get-process assigned", "$p = Get-Process -Name X4 -ErrorAction SilentlyContinue"),
+    ("cd modding x4", "cd C:/Users/Someone/Desktop/Modding/X4 && ls"),
+    ("for over folders", 'for d in "/c/Users/Someone/Desktop/Modding/X4" /c/x; do ls "$d"; done'),
+    ("find name", 'find "%s" -maxdepth 1 -name X4.exe' % _X4L_G),
+    ("script on game folder", '& "C:\\Tools\\thing.exe" "%s"' % _X4L_G),
+    ("uv tool on game folder", 'uv run --frozen x4validate check "%s"' % _X4L_G),
+    ("read after a keyword", 'if [ -f "%s/X4.exe" ]; then ls -la "%s/X4.exe"; fi' % (_X4L_G, _X4L_G)),
+    ("read after a wrapper", 'timeout 60 sha256sum "%s/X4.exe"' % _X4L_G),
+]
+
+
+class TestX4StartsOnlyThroughTheQueue(unittest.TestCase):
+    """x4_game_launch: a command that starts X4 itself is named; text that only mentions it is not.
+    Priced before shipping over 39,770 distinct real Bash/PowerShell commands of this install's sessions
+    (2026-12-03, hand classified): 48 judged a launch; 33 real launches (31 Steam, 2 Start-Process X4.exe)
+    and 15 false refusals (eval'd ledger notes, setx, Python heredocs that edit this guard), each one reworded
+    retry."""
+
+    def test_every_launch_shape_is_named(self):
+        for label, cmd in _X4L_LAUNCH:
+            with self.subTest(label):
+                self.assertTrue(H.x4_game_launch(cmd), cmd)
+
+    def test_text_that_only_mentions_x4_is_not_a_launch(self):
+        for label, cmd in _X4L_NOT_LAUNCH:
+            with self.subTest(label):
+                self.assertEqual(H.x4_game_launch(cmd), "", cmd)
+                self.assertEqual(H.x4_game_launch(cmd, powershell=True), "", cmd)
+
+    def test_ipc_returns_rc7_from_the_powershell_tools_own_text(self):
+        rc, out, _f = H.ipc({"tool_name": "PowerShell",
+                             "tool_input": {"command": 'Start-Process "steam://rungameid/392160"'}}, {})
+        self.assertEqual(rc, 7)
+        self.assertIn(b"392160", out)
+
+    def test_rc7_comes_before_powershell_translation(self):
+        """Review 2026-12-03: an untranslatable PowerShell launch reached the user as a question (rc 4)."""
+        real = H.powershell_to_sh
+        H.powershell_to_sh = lambda cmd: (None, [], "no PowerShell was found", "")
+        try:
+            rc, _out, _f = H.ipc({"tool_name": "PowerShell", "tool_input": {"command": "& 'C:\\G\\X4.exe'"}}, {})
+        finally:
+            H.powershell_to_sh = real
+        self.assertEqual(rc, 7)
+
+    def test_an_ordinary_command_is_not_rc7(self):
+        rc, _out, _f = H.ipc({"tool_name": "Bash", "tool_input": {"command": "ls -la"}}, {})
+        self.assertNotEqual(rc, 7)
+
+    def test_powershell_paths_ending_in_a_backslash_do_not_hide_a_launch(self):
+        cmd = 'Copy-Item "C:\\G\\" x; & "C:\\G\\X4.exe"'
+        self.assertTrue(H.x4_game_launch(cmd, powershell=True))
+
+    def test_a_path_assigned_far_from_the_call_still_counts(self):
+        """The 300-character window alone misses `p = ...X4.exe` set long before `Popen([p])`."""
+        filler = "\n".join("# setting up %d" % i for i in range(40))
+        cmd = "python - <<'EOF'\nimport subprocess\np = r'C:\\G\\X4.exe'\n" + filler + "\nsubprocess.Popen([p])\nEOF"
+        self.assertTrue(H.x4_game_launch(cmd))
+        data = "python - <<'EOF'\np = r'C:\\G\\X4.exe'\n" + filler + "\nprint(len(p))\nEOF"
+        self.assertEqual(H.x4_game_launch(data), "")
+
+    def test_a_bash_escaped_quote_opens_no_string(self):
+        self.assertTrue(H.x4_game_launch('echo \\" ; ./X4.exe'))
+        self.assertTrue(H.x4_game_launch("echo it\\'s; ./X4.exe"))
+
+    def test_a_heredoc_written_to_a_file_is_text_but_one_fed_to_python_is_code(self):
+        written = "cat > note.md <<'EOF'\nsteam -applaunch 392160\nEOF"
+        run = "python - <<'EOF'\nimport subprocess\nsubprocess.run(['steam', '-applaunch', '392160'])\nEOF"
+        self.assertEqual(H.x4_game_launch(written), "")
+        self.assertTrue(H.x4_game_launch(run))
+
+
 if __name__ == "__main__":
     _run = unittest.main(verbosity=2, exit=False)
     sys.exit((0 if _run.result.wasSuccessful() else 1) or translator_skip_ceiling(len(_TRANSLATOR_SKIPS)))

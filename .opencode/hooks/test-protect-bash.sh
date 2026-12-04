@@ -253,5 +253,14 @@ probe allow "subst-arg-date"       'echo $(date)'
 probe allow "subst-arg-cd"         'cd $(git rev-parse --show-toplevel) && ls'
 probe allow "var-verb-path"        'JQ=/x/jq.exe; $JQ -n 1'
 
+echo
+echo "--- X4 starts only through the shared launch queue (user ruling 2026-12-03) ---"
+probe deny  "x4-launch-applaunch"   '"C:/Program Files (x86)/Steam/steam.exe" -applaunch 392160 -skipintro'
+probe deny  "x4-launch-steam-url"   'start steam://rungameid/392160'
+probe deny  "x4-launch-exe"         'cd "/c/Program Files (x86)/Steam/steamapps/common/X4 Foundations" && ./X4.exe'
+probe allow "x4-launch-tasklist"    'tasklist //FI "IMAGENAME eq X4.exe"'
+probe allow "x4-launch-git-commit"  'git commit -q -m "steam -applaunch 392160 is refused"'
+probe allow "x4-launch-grep"        'grep -rn "applaunch 392160" docs'
+
 if [ "$F" = "0" ]; then echo "All hook guards behave. ($F failures, $S skipped)"; else echo "HOOK REGRESSIONS: $F ($S skipped)"; fi
 exit $F
