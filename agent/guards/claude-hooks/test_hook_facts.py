@@ -11288,14 +11288,25 @@ class TestX4StartsOnlyThroughTheQueue(unittest.TestCase):
     def test_no_double_quoted_refusal_runs_a_command(self):
         """2026-12-04: a backquoted `x4run run` inside the double-quoted deny text was COMMAND SUBSTITUTION: the
         deployed hook ran x4run on every launch refusal and printed 'Use  for'. No deny/advise string in the
-        guard may hold a backquote or a $( ) the shell would run."""
+        guard may hold a backquote or a $( ) the shell would run. The same review found protect-files.sh's
+        content.xml advice (after `&&` on its line) dropping a backquoted `save="1"`, so the string is found
+        anywhere on a line, for deny, advise and ask. Limit: only the first line of a multi-line string is read."""
+        import re
         here = pathlib.Path(__file__).resolve().parent
-        bad = []
+        opener = re.compile(r'(?:^|[\s;&|(])(?:deny|advise|ask) "')
+        bad, seen = [], 0
         for name in ("protect-bash.sh", "protect-files.sh"):
             for no, line in enumerate((here / name).read_text(encoding="utf-8").splitlines(), 1):
-                text = line.strip().replace("\\`", "").replace("\\$", "")   # escaped forms print as text
-                if text.startswith(("deny \"", "advise \"")) and ("`" in text or "$(" in text):
+                if line.lstrip().startswith("#"):
+                    continue
+                m = opener.search(line)
+                if not m:
+                    continue
+                seen += 1
+                text = line[m.end():].replace("\\\\", "").replace("\\`", "").replace("\\$", "")  # escaped = text
+                if "`" in text or "$(" in text:
                     bad.append("%s:%d" % (name, no))
+        self.assertGreater(seen, 30, "the scan found too few guard messages to mean anything")
         self.assertEqual(bad, [])
 
     def test_the_launch_refusal_names_both_x4run_commands(self):
