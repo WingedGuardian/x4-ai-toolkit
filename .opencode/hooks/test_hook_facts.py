@@ -11242,6 +11242,23 @@ _X4L_ROUND3 = [
     ("FD eval unrelated", _X4L_B, "eval \"$(ssh-agent -s)\" && ls X4.exe"),
 ]
 
+#: Review round 4 (2026-12-03): variables filled from groups, quoted separators, iex, nested Bash quotes.
+_X4L_ROUND3 += [
+    ("var from group &", _X4L_P, '$p = (Get-Item "%s\\X4.exe").FullName; & $p' % _X4L_G),
+    ("var from group start", _X4L_P, '$p = (Resolve-Path "%s\\X4.exe").Path; Start-Process $p' % _X4L_G),
+    ("bash var from subst", _X4L_B, 'X=$(ls "%s"/X4.exe); "$X" -skipintro' % _X4L_GB),
+    ("quoted brace prefix", _X4L_P, 'Start-Process -ArgumentList "{x}" -FilePath (Get-Item "%s\\X4.exe").FullName' % _X4L_G),
+    ("quoted semicolon prefix", _X4L_P, 'Start-Process -ArgumentList "-a;b" -FilePath (Get-Item "%s\\X4.exe").FullName' % _X4L_G),
+    ("iex group", _X4L_P, 'Invoke-Expression ("& \'" + (Get-Item "%s\\X4.exe").FullName + "\'")' % _X4L_G),
+    ("foreach iex", _X4L_P, 'Get-Item "%s\\X4.exe" | %% { iex "& \'$($_.FullName)\'" }' % _X4L_G),
+    ("FD dirname", _X4L_B, 'cd "$(dirname "%s/X4.exe")"' % _X4L_GB),
+    ("FD stat in echo", _X4L_B, 'echo "size: $(stat -c %%s "%s/X4.exe")"' % _X4L_GB),
+    ("FD cygpath test", _X4L_B, '[ -f "$(cygpath -u "%s\\X4.exe")" ] && echo yes' % _X4L_G),
+    ("FD hash var", _X4L_P, '$h = (Get-FileHash "%s\\X4.exe").Hash; Write-Output $h' % _X4L_G),
+    ("FD length", _X4L_P, '(Get-Item "%s\\X4.exe").Length' % _X4L_G),
+    ("FD bash hash var", _X4L_B, 'H=$(sha256sum "%s/X4.exe"); echo "$H"' % _X4L_GB),
+]
+
 
 class TestX4StartsOnlyThroughTheQueue(unittest.TestCase):
     """x4_game_launch: a command that starts X4 itself is named; text that only mentions it is not.
@@ -11299,6 +11316,21 @@ class TestX4StartsOnlyThroughTheQueue(unittest.TestCase):
         big = "echo " + "a" * (H._X4_MAX_TEXT + 1)
         self.assertIn("too large", H.x4_game_launch(big + " X4.exe"))
         self.assertEqual(H.x4_game_launch(big + " x4"), "")
+        many = "; ".join('(Get-Item "C:\\G\\X4.exe").Length' for _ in range(600))
+        self.assertIn("too many", H.x4_game_launch(many, powershell=True))
+
+    def test_a_runner_in_an_earlier_statement_does_not_reach_a_later_group(self):
+        cmd = 'Start-Process notepad.exe; (Get-Item "%s\\X4.exe").Length' % _X4L_G
+        self.assertEqual(H.x4_game_launch(cmd, powershell=True), "")
+
+    def test_hostile_parentheses_stay_linear(self):
+        """Round 4: the old per-group scan took 8.8 s on 20 KB of unclosed `(`; a hook that times out does
+        not block. 390 KB now takes about half a second (MEASURED 2026-12-03); the bound is generous."""
+        import time
+        for text in ("echo X4.exe " + "(" * 390000, "echo " + "(ls X4.exe) " * 32000):
+            t0 = time.perf_counter()
+            H.x4_game_launch(text)
+            self.assertLess(time.perf_counter() - t0, 10.0)
 
     def test_a_detector_crash_denies_only_x4_text(self):
         """A raising detector must not reach protect-bash as a non-zero rc (that ASKS on every command)."""
