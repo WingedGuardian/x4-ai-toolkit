@@ -9433,9 +9433,32 @@ def _x4_groups(text: str, powershell: bool = False) -> list:
     return out
 
 
-#: A `$name` / `${name}` / `"$name"` used as a command or as what a runner runs (after a group assigned it).
-_X4_USE_AS_COMMAND = (r"(?:(?:^|[;\n|{(])\s*(?:&\s*)?|&\s*|\b(?:start-process|saps|invoke-item|ii|start"
-                      r"|invoke-expression|iex|exec|eval|xargs)\s+(?:-\w+\s+)*)[\"']?\$\{?%s\}?(?!\w)")
+_X4_NAME_RUNNERS = (r"\b(?:start-process|saps|invoke-item|ii|start|invoke-expression|iex|exec|eval|xargs)\s+"
+                    r"(?:-\w+\s+)*")
+
+
+def _x4_name_runs(tail: str, name: str, powershell: bool) -> bool:
+    """A name that holds X4.exe's path (assigned from a group) is used later by something that may run it. The
+    same DEFAULT DENY as a literal path (review round 5): any later segment using `$name` whose command is not a
+    data tool counts (`cmd //c start "" "$X"`, `timeout 600 "$X"`, `python -c ... "$X"`). Not a use: member
+    access (`$p.Length`; `.Invoke(` still counts), and in PowerShell a bare `$p` statement, which only outputs
+    the value (`& $p` runs it)."""
+    ref = r"[\"']?\$\{?%s\}?(?!\w|\.(?!invoke\s*\())" % re.escape(name)
+    position = r"(?:(?:^|[;\n|{(])\s*&\s*|&\s*)" if powershell else r"(?:(?:^|[;\n|{(])\s*(?:&\s*)?|&\s*)"
+    if re.search("(?:%s|%s)%s" % (position, _X4_NAME_RUNNERS, ref), tail, re.I):
+        return True
+    ref_re = re.compile(ref, re.I)
+    for seg in _x4_segments(tail, powershell):
+        if not ref_re.search(seg):
+            continue
+        cmd, i, words = _x4_command_at(seg)
+        if i < len(words) and ref_re.match(words[i]):
+            if powershell:
+                continue                        # `$p` alone outputs it; `& $p` was matched above
+            return True
+        if not _x4_is_data(seg):
+            return True
+    return False
 
 
 def _x4_group_launch(shell: str, powershell: bool = False) -> str:
@@ -9465,7 +9488,7 @@ def _x4_group_launch(shell: str, powershell: bool = False) -> str:
         if kind != "(" and cmd == "" and not prefix.endswith("="):
             return "a command substitution naming X4.exe is run as a command (%s)" % shown
         assigned = re.search(r"(?:\$|\b)([A-Za-z_]\w*)\s*=$", prefix)
-        if assigned and re.search(_X4_USE_AS_COMMAND % re.escape(assigned.group(1)), shell[end:end + 20000], re.I):
+        if assigned and _x4_name_runs(shell[end + 1:end + 20000], assigned.group(1), powershell):
             return "a name assigned from an expression naming X4.exe is run (%s)" % shown
         # `(Get-Item ...X4.exe).FullName.ForEach({ & $_ })` / `.Invoke()`: a method on the result runs it.
         tail = re.split(r"[;\n|]", shell[end + 1:end + 400], maxsplit=1)[0]

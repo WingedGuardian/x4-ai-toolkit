@@ -11259,6 +11259,24 @@ _X4L_ROUND3 += [
     ("FD bash hash var", _X4L_B, 'H=$(sha256sum "%s/X4.exe"); echo "$H"' % _X4L_GB),
 ]
 
+#: Review round 5: a name filled from a group, then used (default deny), and member access (not a use).
+_X4L_ROUND3 += [
+    ("cygpath then cmd start", _X4L_B, 'X=$(cygpath -w "%s/X4.exe"); cmd //c start "" "$X"' % _X4L_GB),
+    ("subst then cmd", _X4L_B, 'X=$(ls "%s"/X4.exe); cmd //c "$X"' % _X4L_GB),
+    ("subst then timeout", _X4L_B, 'X=$(ls "%s"/X4.exe); timeout 600 "$X"' % _X4L_GB),
+    ("subst then nohup", _X4L_B, 'X=$(ls "%s"/X4.exe); nohup "$X" &' % _X4L_GB),
+    ("subst then python argv", _X4L_B, 'X=$(ls "%s"/X4.exe); python -c "import subprocess,sys; subprocess.Popen(sys.argv[1])" "$X"' % _X4L_GB),
+    ("group then Start-Process options", _X4L_P, '$p = (Get-Item "%s\\X4.exe").FullName; Start-Process -ArgumentList "-skipintro" -FilePath $p' % _X4L_G),
+    ("group then .Invoke", _X4L_P, '$p = (Get-Command "%s\\X4.exe"); $p.Invoke()' % _X4L_G),
+    ("FD member access", _X4L_P, '$p = (Get-Item "%s\\X4.exe"); $p.Length' % _X4L_G),
+    ("FD pipe to hash", _X4L_P, '$p = (Get-Item "%s\\X4.exe"); $p | Get-FileHash' % _X4L_G),
+    ("FD bash stat", _X4L_B, 'X=$(ls "%s"/X4.exe); stat "$X"' % _X4L_GB),
+    ("FD bash echo", _X4L_B, 'X=$(ls "%s"/X4.exe); echo "$X"' % _X4L_GB),
+    ("FD test-path var", _X4L_P, '$p = (Join-Path "%s" "X4.exe"); if (Test-Path $p) { Write-Host "found $p" }' % _X4L_G),
+]
+
+_X4L_ROUND3.append(("FD bash suffix is another file", _X4L_B, 'X=$(ls "%s"/X4.exe); tar -cf backup.tar "$X.bak"' % _X4L_GB))
+
 
 class TestX4StartsOnlyThroughTheQueue(unittest.TestCase):
     """x4_game_launch: a command that starts X4 itself is named; text that only mentions it is not.
