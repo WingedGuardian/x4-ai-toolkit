@@ -11195,6 +11195,53 @@ _X4L_NOT_LAUNCH = [
     ("read after a wrapper", 'timeout 60 sha256sum "%s/X4.exe"' % _X4L_G),
 ]
 
+_X4L_GB = "/c/Program Files (x86)/Steam/steamapps/common/X4 Foundations"
+_X4L_B, _X4L_P = False, True
+#: Review round 3 (2026-12-03): (label, PowerShell?, command). Labels starting `FD` must NOT be a launch.
+_X4L_ROUND3 = [
+    # expect LAUNCH
+    ("eval multi", _X4L_B, "eval 'cd \"%s\"; ./X4.exe'" % _X4L_GB),
+    ("eval ls then run", _X4L_B, "eval \"ls X4.exe && ./X4.exe\""),
+    ("Invoke-Item (Get-Item)", _X4L_P, 'Invoke-Item (Get-Item "%s\\X4.exe")' % _X4L_G),
+    ("Start-Process (gci).FullName", _X4L_P, 'Start-Process (Get-ChildItem "%s" -Filter X4.exe).FullName' % _X4L_G),
+    ("Start-Process (Resolve-Path)", _X4L_P, 'Start-Process (Resolve-Path "%s\\X4.exe")' % _X4L_G),
+    ("& (Get-Command)", _X4L_P, '& (Get-Command "%s\\X4.exe")' % _X4L_G),
+    ("& (gi).FullName", _X4L_P, '& (Get-Item "%s\\X4.exe").FullName' % _X4L_G),
+    ("bash $(ls)", _X4L_B, '$(ls "%s"/X4.exe) -skipintro' % _X4L_GB),
+    ("bash backtick find", _X4L_B, '`find "%s" -name X4.exe`' % _X4L_GB),
+    ("bash $(find) start", _X4L_B, 'cmd //c start "" "$(cygpath -w "$(ls "%s"/X4.exe)")"' % _X4L_GB),
+    ("env -C dir", _X4L_B, 'env -C "%s" ./X4.exe' % _X4L_GB),
+    ("env -S", _X4L_B, "env -S './X4.exe -skipintro'"),
+    ("nice -n", _X4L_B, 'nice -n 10 ./X4.exe'),
+    ("timeout -k", _X4L_B, 'timeout -k 5 600 ./X4.exe'),
+    ("ps ForEach no pipe", _X4L_P, 'ForEach ($e in Get-ChildItem "%s" -Filter X4.exe) { & $e.FullName }' % _X4L_G),
+    ("ps foreach method", _X4L_P, '(Get-Item "%s\\X4.exe").FullName.ForEach({ & $_ })' % _X4L_G),
+    ("ps ii alias pipe", _X4L_P, 'gi "%s\\X4.exe" | ii' % _X4L_G),
+    ("ps Start-Process -FilePath (gi)", _X4L_P, 'Start-Process -FilePath (Get-Item "%s\\X4.exe").FullName -WorkingDirectory "%s"' % (_X4L_G, _X4L_G)),
+    ("cmd for /f", _X4L_P, 'cmd /c for %%f in ("%s\\X4.exe") do start "" %%f' % _X4L_G),
+    ("then X4 bare", _X4L_B, 'cd "%s" && if true; then ./X4; fi' % _X4L_GB),
+    ("Start-Process X4 -WD", _X4L_P, 'Start-Process X4 -WorkingDirectory "%s"' % _X4L_G),
+    ("Start-Process -WD X4", _X4L_P, 'Start-Process -WorkingDirectory "%s" -FilePath X4' % _X4L_G),
+    # expect PASS
+    ("FD ls | sort ; bash", _X4L_B, 'ls X4.exe | sort; echo hi | bash'),
+    ("FD Test-Path; gps | %", _X4L_P, 'Test-Path "%s\\X4.exe"; Get-Process | %% { $_.Name }' % _X4L_G),
+    ("FD gci X4.exe | %", _X4L_P, 'Get-ChildItem "%s" -Filter X4.exe | ForEach-Object { $_.Length }' % _X4L_G),
+    ("FD hash | % ", _X4L_P, 'Get-FileHash "%s\\X4.exe" | ForEach-Object Hash' % _X4L_G),
+    ("FD ls | xargs sha", _X4L_B, 'ls "%s"/X4.exe | xargs sha256sum' % _X4L_GB),
+    ("FD find | xargs ls", _X4L_B, 'find "%s" -name X4.exe | xargs ls -la' % _X4L_GB),
+    ("FD echo | python json", _X4L_B, 'echo \'{"exe":"X4.exe"}\' | python -m json.tool'),
+    ("FD cat | py", _X4L_B, "cat notes.md | py -3 tools/count.py  # mentions X4.exe"),
+    ("FD tasklist|findstr; ps|py", _X4L_B, 'tasklist | findstr X4.exe ; git log | python summarize.py'),
+    ("FD Get-Process X4", _X4L_P, 'Get-Process X4 -ErrorAction SilentlyContinue | ForEach-Object { $_.Id }'),
+    ("FD Stop-Process X4", _X4L_P, 'Stop-Process -Name X4 -Force'),
+    ("FD Modding/X4", _X4L_B, 'ls /c/Users/Someone/Desktop/Modding/X4'),
+    ("FD cd Modding\\X4", _X4L_P, 'cd C:\\Users\\Someone\\Desktop\\Modding\\X4; dir'),
+    ("FD start X4 folder", _X4L_P, 'Start-Process C:\\Users\\Someone\\Desktop\\Modding\\X4'),
+    ("FD explorer X4", _X4L_B, 'start "" "C:/Users/Someone/Desktop/Modding/X4"'),
+    ("FD uv run pytest X4", _X4L_B, 'uv run --frozen python -m pytest -q -k "X4.exe"'),
+    ("FD eval unrelated", _X4L_B, "eval \"$(ssh-agent -s)\" && ls X4.exe"),
+]
+
 
 class TestX4StartsOnlyThroughTheQueue(unittest.TestCase):
     """x4_game_launch: a command that starts X4 itself is named; text that only mentions it is not.
@@ -11229,6 +11276,29 @@ class TestX4StartsOnlyThroughTheQueue(unittest.TestCase):
         finally:
             H.powershell_to_sh = real
         self.assertEqual(rc, 7)
+
+    def test_review_round3_cases_in_their_own_shell(self):
+        for label, ps, cmd in _X4L_ROUND3:
+            with self.subTest(label):
+                got = H.x4_game_launch(cmd, powershell=ps)
+                if label.startswith("FD "):
+                    self.assertEqual(got, "", cmd)
+                else:
+                    self.assertTrue(got, cmd)
+
+    def test_runner_order_bare_xargs_and_substitution_in_an_assignment(self):
+        g = _X4L_GB
+        # A runner stage BEFORE the stage naming X4.exe runs nothing of it.
+        self.assertEqual(H.x4_game_launch("printf 'echo ok' | bash | cat - \"%s/X4.exe\"" % g), "")
+        # Bare xargs runs echo.
+        self.assertEqual(H.x4_game_launch('find "%s" -name X4.exe | xargs' % g), "")
+        # A substitution assigned to a name is a value, not a command.
+        self.assertEqual(H.x4_game_launch('EXE=$(ls "%s"/X4.exe); echo "$EXE"' % g), "")
+
+    def test_an_oversized_command_naming_x4_is_refused_unread(self):
+        big = "echo " + "a" * (H._X4_MAX_TEXT + 1)
+        self.assertIn("too large", H.x4_game_launch(big + " X4.exe"))
+        self.assertEqual(H.x4_game_launch(big + " x4"), "")
 
     def test_a_detector_crash_denies_only_x4_text(self):
         """A raising detector must not reach protect-bash as a non-zero rc (that ASKS on every command)."""
