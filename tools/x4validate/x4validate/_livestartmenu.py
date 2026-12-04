@@ -191,6 +191,8 @@ class StartClient:
             return value["result"]
         except Exception as exc:
             self.failed=True;self.ready=None
+            # Name the exchange that failed: the outer message alone cannot tell a stalled UI from a refusal.
+            exc.add_note(f"during UI action {action!r}")
             if isinstance(exc,SessionUnavailable):raise
             raise SessionUnavailable("UI request uncertain; preserve journal, do not resend") from exc
 

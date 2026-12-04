@@ -1303,6 +1303,18 @@ def _check_cycle_args(close_kw: dict, ready_timeout_s, command_timeout_s) -> Non
             _check_seconds(label, value)
 
 
+def _cause_chain(exc: BaseException) -> str:
+    """The message, notes and every chained cause, so an outer 'uncertain' never hides what failed underneath."""
+    parts, seen = [], set()
+    while exc is not None and id(exc) not in seen:
+        seen.add(id(exc))
+        text = f"{type(exc).__name__}: {exc}" if parts else str(exc)
+        notes = "; ".join(getattr(exc, "__notes__", ()))
+        parts.append(text + (f" [{notes}]" if notes else ""))
+        exc = exc.__cause__ or exc.__context__
+    return " <- ".join(parts)
+
+
 def run_cycle(game_root: Path, approval: Approval | None, store: StateStore, command: list[str],
               *, ready_probe, run=subprocess.run, sleep=time.sleep, clock=time.monotonic,
               ready_timeout_s: float = 300.0, command_timeout_s: float = 3600.0,
@@ -1383,7 +1395,7 @@ def _run_cycle_locked(game_root, approval, store, command, ready_probe, run, sle
                 notes.append(world_loader.load(state))
                 ready = True
             except (OSError, ValueError, RuntimeError) as exc:
-                notes.append(f"automatic save load or world readiness could not be verified: {exc}")
+                notes.append(f"automatic save load or world readiness could not be verified: {_cause_chain(exc)}")
         else:
             ready = _wait_ready(ready_probe, sleep, clock, ready_timeout_s, notes)
         if ready and opened:
