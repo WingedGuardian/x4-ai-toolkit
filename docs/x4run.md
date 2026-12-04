@@ -132,12 +132,16 @@ The driver releases its claims after cleanup clears the run record. It retains
 ownership if a run is still recorded and needs recovery.
 
 A test that changes something before the launch and must undo it afterwards
-(for example a temporary live helper) claims both slots itself first, then sets
-`X4RUN_SHARED_OWNER` to that owner name. x4run then runs under that claim: it
-checks that the owner holds both slots, records activity before and after the
-run, and neither queues nor releases. The test releases both slots only after it
-has restored what it changed. If the owner does not hold both slots, x4run
-refuses before any launch.
+(for example a temporary live helper) takes its own turn in the same queue first
+(`enqueue`, then `take_turn` until it returns a turn), then sets
+`X4RUN_SHARED_OWNER` to that owner name. x4run then runs under that turn: it
+checks that the owner holds both slots as a queue turn, that no game or VR
+process is running, records activity before and after the run, and neither
+queues again nor releases. The test releases both slots only after it has
+restored what it changed. x4run refuses before any launch if the owner holds
+the slots through a direct `claim` instead of a queue turn (a direct claim
+checks neither the queue nor running games), holds fewer than both, or a game
+is running.
 
 ## Automatic save loading
 

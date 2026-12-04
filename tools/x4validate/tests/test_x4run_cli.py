@@ -1259,9 +1259,27 @@ def test_configured_shared_queue_orders_and_releases_the_run(tmp_path, monkeypat
                                      else ([], set(queue.SLOTS)))
 
 
-def _outer_provider(ledger, events, holder_of):
+def _outer_provider(ledger, events, holder_of, *, how="queued", games=()):
+    """HOW the holder got each slot: "queued" (a launch-queue turn) or "direct" (a plain claim)."""
     from types import SimpleNamespace
     from x4validate import _x4runqueue as queue
+
+    def detail(slot):
+        owner = holder_of(slot)
+        if owner is None:
+            return None
+        kind, reason = {"queued": ("process", "queued launch: x4 helper qualification"),
+                        "direct": ("session", "x4 helper qualification"),
+                        "process-unqueued": ("process", "x4 helper qualification"),
+                        "session-queued": ("session", "queued launch: x4 helper qualification")}[how]
+        return {"owner": owner, "kind": kind, "reason": reason}
+
+    class Book:
+        def __init__(self, path):
+            assert path == ledger
+
+        def details(self, slot):
+            return detail(slot)
 
     def forbidden(name):
         def call(*args, **kwargs):
@@ -1278,6 +1296,8 @@ def _outer_provider(ledger, events, holder_of):
         check=lambda slot, owner, path: events.append(("checked", slot, owner)),
         touch=lambda owner, path: events.append(("touched", owner)),
         status=lambda path: [{"slot": slot, "owner": holder_of(slot)} for slot in queue.SLOTS],
+        Ledger=Book,
+        running_games=lambda: list(games),
     )
 
 
@@ -1321,6 +1341,45 @@ def test_an_outer_owner_without_both_slots_refuses_before_any_launch(tmp_path, m
     assert not any("-applaunch" in " ".join(call.argv) for call in fake.calls)
 
 
+@pytest.mark.parametrize("how", ["direct", "process-unqueued", "session-queued"])
+def test_an_outer_owner_that_claimed_directly_is_a_queue_bypass_and_refused(tmp_path, monkeypatch, capsys, how):
+    """Both slots held, but not as a queue turn (each clause of the turn test alone): refused before launch."""
+    from x4validate import _x4runqueue as queue
+
+    fake, store = _world(tmp_path)
+    ledger = tmp_path / "launch-ledger.json"
+    ledger.write_text("{}", encoding="utf-8")
+    events = []
+    provider = _outer_provider(ledger, events, lambda slot: "helper-test", how=how)
+    monkeypatch.setenv(queue.PROVIDER_ENV, "synthetic")
+    monkeypatch.setenv(queue.OWNER_ENV, "helper-test")
+    monkeypatch.setattr(queue, "_provider", lambda _: provider)
+
+    assert _main(fake, store, _run_argv(), probe=lambda: True) == 2
+    assert "through a launch queue turn" in capsys.readouterr().err
+    assert events == []
+    assert not any("-applaunch" in " ".join(call.argv) for call in fake.calls)
+
+
+def test_an_outer_owner_refuses_while_a_game_runs(tmp_path, monkeypatch, capsys):
+    """A queue turn that has gone stale (a game started since) must not launch beside it."""
+    from x4validate import _x4runqueue as queue
+
+    fake, store = _world(tmp_path)
+    ledger = tmp_path / "launch-ledger.json"
+    ledger.write_text("{}", encoding="utf-8")
+    events = []
+    provider = _outer_provider(ledger, events, lambda slot: "helper-test", games=("x4.exe",))
+    monkeypatch.setenv(queue.PROVIDER_ENV, "synthetic")
+    monkeypatch.setenv(queue.OWNER_ENV, "helper-test")
+    monkeypatch.setattr(queue, "_provider", lambda _: provider)
+
+    assert _main(fake, store, _run_argv(), probe=lambda: True) == 2
+    assert "a game or VR process is running (x4.exe)" in capsys.readouterr().err
+    assert events == []
+    assert not any("-applaunch" in " ".join(call.argv) for call in fake.calls)
+
+
 _PROVIDER_TEXT = '''
 SLOTS = ("active_shared_config_owner", "active_live_test_owner")
 GAME_IMAGES = {images!r}
@@ -1332,6 +1391,8 @@ def check(*a, **k): pass
 def release(*a, **k): pass
 def dequeue(*a, **k): pass
 def status(*a, **k): pass
+def running_games(*a, **k): pass
+class Ledger: pass
 '''
 
 

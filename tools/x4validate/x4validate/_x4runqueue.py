@@ -21,7 +21,8 @@ def _provider(configured):
         raise ValueError(f"cannot load shared launch queue provider {path}")
     provider = module_from_spec(spec)
     spec.loader.exec_module(provider)
-    methods = ("ledger_path", "enqueue", "take_turn", "touch", "check", "release", "dequeue", "status")
+    methods = ("ledger_path", "enqueue", "take_turn", "touch", "check", "release", "dequeue", "status",
+               "running_games", "Ledger")
     if (any(not callable(getattr(provider, name, None)) for name in methods)
             or tuple(getattr(provider, "SLOTS", ())) != SLOTS
             or "x4.exe" not in getattr(provider, "GAME_IMAGES", ())):
@@ -29,10 +30,27 @@ def _provider(configured):
     return provider
 
 
+QUEUED = "queued launch:"
+
+
 def _outer_holdings(provider, ledger, owner):
-    """Which slots OWNER already holds, from the provider's read-only status."""
+    """Which slots OWNER holds AS A QUEUE TURN, from the provider's read-only status and claim details.
+
+    Only a queue turn counts: take_turn claims a slot for a live process ticket after checking that no
+    other ticket is ahead, no slot is held and no game runs. A direct `claim` checks none of that, so an
+    outer owner that claimed directly is a queue bypass and is refused (user ruling 2026-12-03: "the queue
+    is the way you should work"; a direct claim let a run start beside another session's X4 that day).
+    """
     rows = provider.status(ledger)
-    return {row.get("slot") for row in rows if row.get("owner") == owner} & set(SLOTS)
+    named = {row.get("slot") for row in rows if row.get("owner") == owner} & set(SLOTS)
+    book = provider.Ledger(ledger)
+    queued = set()
+    for slot in named:
+        detail = book.details(slot) or {}
+        if (detail.get("owner") == owner and detail.get("kind") == "process"
+                and str(detail.get("reason", "")).startswith(QUEUED)):
+            queued.add(slot)
+    return queued
 
 
 @contextmanager
@@ -52,8 +70,13 @@ def shared_turn(approval, state_file, *, say, sleep):
         # launches) already owns both slots: run under its claim, renew it, never queue and never release it.
         held = _outer_holdings(provider, ledger, outer)
         if held != set(SLOTS):
-            raise ValueError(f"{OWNER_ENV}={outer} must already hold both ownership slots "
-                             f"(holds {sorted(held) or 'none'}); claim them before running x4run")
+            raise ValueError(f"{OWNER_ENV}={outer} must already hold both ownership slots through a launch "
+                             f"queue turn (holds {sorted(held) or 'none'} that way); join the queue "
+                             "(enqueue + take_turn) before running x4run, never claim the slots directly")
+        running = provider.running_games()  # raises when the process list cannot be read: refuse, never assume
+        if running:
+            raise ValueError(f"a game or VR process is running ({', '.join(running)}); "
+                             "the queue turn is stale, nothing was started")
         for slot in SLOTS:
             provider.check(slot, outer, path=ledger)
         provider.touch(outer, path=ledger)
