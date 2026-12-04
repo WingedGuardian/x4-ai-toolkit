@@ -11285,6 +11285,27 @@ class TestX4StartsOnlyThroughTheQueue(unittest.TestCase):
     and 15 false refusals (eval'd ledger notes, setx, Python heredocs that edit this guard), each one reworded
     retry."""
 
+    def test_no_double_quoted_refusal_runs_a_command(self):
+        """2026-12-04: a backquoted `x4run run` inside the double-quoted deny text was COMMAND SUBSTITUTION: the
+        deployed hook ran x4run on every launch refusal and printed 'Use  for'. No deny/advise string in the
+        guard may hold a backquote or a $( ) the shell would run."""
+        here = pathlib.Path(__file__).resolve().parent
+        bad = []
+        for name in ("protect-bash.sh", "protect-files.sh"):
+            for no, line in enumerate((here / name).read_text(encoding="utf-8").splitlines(), 1):
+                text = line.strip().replace("\\`", "").replace("\\$", "")   # escaped forms print as text
+                if text.startswith(("deny \"", "advise \"")) and ("`" in text or "$(" in text):
+                    bad.append("%s:%d" % (name, no))
+        self.assertEqual(bad, [])
+
+    def test_the_launch_refusal_names_both_x4run_commands(self):
+        here = pathlib.Path(__file__).resolve().parent
+        line = [ln for ln in (here / "protect-bash.sh").read_text(encoding="utf-8").splitlines()
+                if "this command would start X4 itself" in ln]
+        self.assertEqual(len(line), 1)
+        self.assertIn("'x4run run'", line[0])
+        self.assertIn("'x4run play'", line[0])
+
     def test_every_launch_shape_is_named(self):
         for label, cmd in _X4L_LAUNCH:
             with self.subTest(label):
