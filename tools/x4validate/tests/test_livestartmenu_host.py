@@ -429,14 +429,18 @@ def exercise_run_save_loader(tmp_path, monkeypatch, world_state):
             self._connected = True
 
         def close(self):
+            # Like the real pipe: once x4run closes its end, the helper's next read fails.
             self._connected = False
+            self.rt.execute("inputs=nil")
 
     class WorldPipe:
         def __init__(self, *, timeout):
             self._h = "world"
 
         def __enter__(self):
-            assert not route.pipe._connected
+            # Real timing: the helper's pump polls (~0.1 s) before the queued native load runs (~0.2 s).
+            assert route.pipe._connected, "the startup pipe must stay open until the world answers"
+            route.pipe.rt.execute("age=age+0.2; local cb=table.remove(pending,1); if cb then cb() end")
             route.pipe.rt.execute("assert(#native_loads==1); native_loads[1]()")
             assert list(route.pipe.rt.globals().calls.values()) == ["load:save_010"]
             return self

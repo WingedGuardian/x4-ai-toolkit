@@ -132,7 +132,10 @@ class SaveLoader:
             self.sleep(min(0.25, self._remaining(deadline)))
         self.pipe.timeout = min(5.0, self._remaining(deadline))
         request_id = client.request_save_load(self.slot, evidence)
-        self.pipe.close()
+        # Keep the startup pipe open until the world answers (closed in __exit__). The helper runs the native
+        # load ~0.2 s after acknowledging it and polls this pipe every ~0.1 s; a closed pipe faults its pump,
+        # which retires the menu adapter, so the delayed load then refuses ("adapter disposed") and no load
+        # ever starts. MEASURED in a real run 2026-12-03 20:10 (debug.txt X4TOOLKIT_STARTUP_LOAD_UNCERTAIN).
 
         # The UI acknowledgement only confirms dispatch. A live player in the
         # same process is the independent signal that a world was reached.
