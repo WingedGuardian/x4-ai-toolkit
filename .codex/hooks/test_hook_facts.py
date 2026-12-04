@@ -11230,6 +11230,22 @@ class TestX4StartsOnlyThroughTheQueue(unittest.TestCase):
             H.powershell_to_sh = real
         self.assertEqual(rc, 7)
 
+    def test_a_detector_crash_denies_only_x4_text(self):
+        """A raising detector must not reach protect-bash as a non-zero rc (that ASKS on every command)."""
+        real = H.x4_game_launch
+
+        def boom(*_a, **_k):
+            raise ValueError("probe")
+        H.x4_game_launch = boom
+        try:
+            rc, out, _f = H.ipc({"tool_name": "Bash", "tool_input": {"command": "ls; ./X4.exe"}}, {})
+            rc2, _o, _f2 = H.ipc({"tool_name": "Bash", "tool_input": {"command": "ls -la"}}, {})
+        finally:
+            H.x4_game_launch = real
+        self.assertEqual(rc, 7)
+        self.assertIn(b"launch check failed", out)
+        self.assertEqual(rc2, 0)
+
     def test_an_ordinary_command_is_not_rc7(self):
         rc, _out, _f = H.ipc({"tool_name": "Bash", "tool_input": {"command": "ls -la"}}, {})
         self.assertNotEqual(rc, 7)

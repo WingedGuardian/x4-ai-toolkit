@@ -10735,7 +10735,12 @@ def ipc(payload: dict, roots: dict, *, evidence: list | None = None, protected_s
     # X4 itself (outside x4run and its launch queue) is DENIED by the caller whatever else is true of it
     # (review 2026-12-03: an untranslatable PowerShell launch used to reach the user as a question).
     tool_input = payload.get("tool_input") or {}
-    launch = x4_game_launch(tool_input.get("command") or "", payload.get("tool_name") == "PowerShell")
+    try:
+        launch = x4_game_launch(tool_input.get("command") or "", payload.get("tool_name") == "PowerShell")
+    except Exception as exc:  # noqa: BLE001 -- a detector crash must neither prompt on every command nor allow a launch
+        text = (tool_input.get("command") or "").lower()
+        launch = ("the launch check failed (%s: %s) on a command that names X4.exe or Steam app 392160"
+                  % (type(exc).__name__, exc)) if ("x4.exe" in text or "392160" in text) else ""
     if launch:
         return 7, launch.encode("utf-8", "replace"), {"command": tool_input.get("command") or "",
                                                       "x4_game_launch": launch}
