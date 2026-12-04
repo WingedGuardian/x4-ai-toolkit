@@ -656,6 +656,10 @@ UNSWEPT: dict[tuple[str, str], str] = {
     ("x4run", "forget"):
         "can remove the user's run record. Its removal and refusal paths are exercised "
         "offline with a temporary run record in tests/test_x4run_cli.py.",
+    ("x4run", "play"):
+        "launches the game for the user to play and requires explicit approval for that launch. "
+        "Its start, queue handover, leftover-record clearing and refusal paths are exercised "
+        "offline with fake processes and a fake queue in tests/test_x4run_play.py.",
 }
 
 

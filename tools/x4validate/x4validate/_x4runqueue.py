@@ -63,6 +63,7 @@ MACHINE_FILE = "shared-queue.json"
 def _default_dir():
     """x4run's DEFAULT state folder, ignoring $X4RUN_STATE_DIR, so moving the run record cannot hide the setting."""
     from . import _x4run
+    # env-ok: a copy of the whole environment minus one key, handed to state_folder (which resolves it)
     environ = {k: v for k, v in os.environ.items() if k != _x4run.STATE_DIR_ENV}
     try:
         return _x4run.state_folder(environ=environ)
@@ -111,6 +112,7 @@ def configured_provider(state_dir):
     SHARED_CLAIMS_LEDGER pointing at a second ledger. So the machine file, not the environment, is the
     authority: it names the provider AND the one ledger; a disagreeing environment value refuses.
     """
+    # env-ok: a per-run override that must agree with the machine file; the machine file is the authority
     env = os.getenv(PROVIDER_ENV)
     setting = _machine_setting(state_dir)
     if setting is None:
@@ -196,6 +198,7 @@ def shared_turn(approval, state_file, *, say, sleep):
                          f"{required_ledger} (is SHARED_CLAIMS_LEDGER set?); a private queue is not the "
                          "queue, nothing was started")
     _route(ledger)
+    # env-ok: a per-run handoff from the outer queue holder that started this process, not configuration
     outer = os.getenv(OWNER_ENV)
     if outer:
         # An outer holder (for example a test that swaps the helper and must restore it before anyone else

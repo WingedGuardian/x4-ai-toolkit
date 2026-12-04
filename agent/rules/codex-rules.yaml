@@ -31,6 +31,7 @@
 
 - {id: ps-unparseable, source: protect-bash.sh, anchor: "This PowerShell command does not parse", verdict: deny, bucket: hook_only, reason: "depends on parsing the whole command"}
 - {id: bash-unparseable, source: protect-bash.sh, anchor: "This command does not PARSE", bucket: hook_only, reason: "depends on parsing the whole command (verdict changed ask->deny on 2026-10-02)"}
+- {id: x4-launch-outside-queue, source: protect-bash.sh, anchor: "this command would start X4 itself", verdict: deny, bucket: hook_only, reason: "depends on parsing the whole command (Steam app id, X4.exe in command position through wrappers, groups, variables and interpreters); no argv prefix can name every launch shape (user ruling 2026-12-03)"}
 - {id: substituted-command-name, source: protect-bash.sh, anchor: "A command name here arrives through substitution", verdict: deny, bucket: hook_only, reason: "depends on parsing substitutions"}
 - {id: part-not-analysed, source: protect-bash.sh, anchor: "Part of this command could not be analysed", verdict: ask, bucket: hook_only, reason: "depends on parsing nested PowerShell"}
 - {id: over-nested, source: protect-bash.sh, anchor: "This command nests so many substitutions", bucket: hook_only, reason: "depends on expansion depth (verdict changed ask->deny on 2026-10-02)"}
