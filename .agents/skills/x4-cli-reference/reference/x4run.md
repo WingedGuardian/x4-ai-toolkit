@@ -96,9 +96,9 @@ options:
 ## `x4run play`
 
 ```text
-usage: x4run play [-h] --approved-by WHO --exclusive-launch --desktop WHERE [--poll SECONDS]
+usage: x4run play [-h] --approved-by WHO --exclusive-launch --desktop WHERE
 
-Start X4 through Steam, through the shared launch queue like `run`, and leave it running for the user. The driver never closes, terminates or times out the game: it waits (reading the process list every --poll seconds) until the user closes it, then clears the run record and releases the queue turn. While the game runs no other x4run launch can begin. Saves are not backed up or compared (play changes them on purpose). Run it in the background: it returns only when the game has closed.
+Start X4 through Steam, through the shared launch queue like `run`, record it and return. The driver never closes the game and does not wait for it, so it works from any coding agent. While the game runs, other launches refuse and the queue holds other launchers back; after the user closes it, the next x4run launch clears the leftover run record, and the queue turn frees under the queue's own quiet rule. Saves are not backed up or compared (play changes them on purpose).
 
 options:
   -h, --help          show this help message and exit
@@ -108,9 +108,8 @@ options:
                       records the process or the launch attempt ends
   --desktop WHERE     only 'main' is accepted: the driver cannot choose a desktop: the game
                       appears on the current desktop and takes focus
-  --poll SECONDS      seconds between process reads while the game runs (default 15)
 
-exit: 0 the game started and later closed; 2 refused before any launch call, nothing started; 1 a launch call was made and no game was recorded, or the driver was interrupted while the game ran (the record and queue turn stay: `x4run status`, then `x4run forget` once the game is closed).
+exit: 0 the game started and was recorded; 2 refused before any launch call, nothing started; 1 a launch call was made and no game was recorded (check by hand: `x4run status`).
 ```
 
 ## `x4run forget`

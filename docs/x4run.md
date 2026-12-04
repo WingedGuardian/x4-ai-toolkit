@@ -17,8 +17,8 @@ no `X4.exe` is left. See the
 ```text
 x4run status                      the recorded run (if any) and the live X4.exe list; read-only
 x4run run --approved-by WHO --exclusive-launch --mode MODE --target WHAT --desktop main [--no-ready-check] -- COMMAND...
-x4run play --approved-by WHO --exclusive-launch --desktop main [--poll SECONDS]
-                                  start X4 through the queue for the user to play; never closes it
+x4run play --approved-by WHO --exclusive-launch --desktop main
+                                  start X4 through the queue for the user to play; returns at once, never closes it
 x4run stop                        close the recorded game (the recovery path after a crash)
 x4run forget                      remove the run record, only after a read shows no X4.exe running
 ```
@@ -48,10 +48,8 @@ running is `0` ("nothing to stop/forget"), any `X4.exe` running is `1` ("nothing
 here; X4.exe is running: close it by hand, or use the checkout/host that started it"), and a
 failed read prints `unknown` and is `2`.
 
-`play`: `0` the game started and the user later closed it (the record is cleared and the queue
-turn released), `2` refused before any launch call (as for `run`), `1` a launch call was made
-and no game was recorded, or the driver was interrupted while the game ran (the record and the
-queue turn stay: `x4run status`, then `x4run forget` once the game is closed).
+`play`: `0` the game started and was recorded, `2` refused before any launch call (as for
+`run`), `1` a launch call was made and no game was recorded (check by hand: `x4run status`).
 
 `forget`: `0` removed (or nothing to forget), `2` refused (the record is younger than 270 s, a
 read failed, or an `X4.exe` is running).
@@ -163,23 +161,33 @@ is running.
 
 ## Starting the game for the user to play (`x4run play`)
 
-User decision 2026-12-04: even a launch the user asks for ("start X4 for me") goes through the
-shared launch queue, so it can never start in the middle of another session's test run. The
-agent-run hooks refuse any command that starts X4 itself; `x4run play` is the way to do it.
+User decisions 2026-12-04: even a launch the user asks for ("start X4 for me") goes through the
+shared launch queue, so it can never start in the middle of another session's test run, and it
+must work from any coding agent (Claude Code, Codex, OpenCode, others), including ones that cut
+off a command that runs for a long time. The agent-run hooks refuse any command that starts X4
+itself; `x4run play` is the way to do it.
 
 `play` takes the same approval record and queue turn as `run`, starts X4 through Steam the same
-way, and records the game. Then it only waits: it never closes, terminates or times out the
-game. Every `--poll` seconds (default 15) it reads the process list; once the recorded
-process is absent on three reads in a row it clears the run record and releases the queue
-turn. A failed read never counts as the game closing. While the game runs, the store lock and
-the queue turn are held, so no other `x4run` launch can begin and the queue makes other
-launchers wait. Saves are neither backed up nor compared: play changes them on purpose.
+way, records the game and **returns at once**. It never closes the game and nothing waits for
+it, so closing the agent changes nothing. While the game runs, every other `x4run` launch
+refuses (`X4.exe` is running) and the queue holds other launchers back (it counts a running
+`X4.exe` as busy).
 
-Run it in the background (it returns only when the game has closed). If the driver is
-interrupted while the game runs, the record and the turn stay; once the game is closed,
-`x4run forget` clears the record, and the queue program's stale-release rule frees the turn.
-A user who starts X4 from Steam directly is not affected by any of this: the hooks govern
-agents only.
+After the user closes the game:
+
+* **The run record:** the next `x4run` launch sees that the recorded game has gone (absent on
+  three successful process reads in a row; a failed read never counts) and clears the leftover
+  record itself, then goes on. Only a play record in phase `running` with a recorded process is
+  cleared this way; every other record still needs `x4run stop` or `forget`.
+* **The queue turn:** `play` keeps its turn, because its record still exists when it returns.
+  A launcher waiting in the queue asks the queue's own stale-release rule, once a minute, to
+  free a held slot. The queue frees it only when it reports the claim quiet-releasable: the
+  holding process has ended, no game or VR process runs, and the claim has been quiet for its
+  quiet period (30 minutes in the shared queue program). So the next launch after a play
+  session can wait up to that long; nothing needs a person to unstick it.
+
+Saves are neither backed up nor compared: play changes them on purpose. A user who starts X4
+from Steam directly is not affected by any of this: the hooks govern agents only.
 
 ## Automatic save loading
 

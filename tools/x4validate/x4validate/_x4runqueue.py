@@ -121,6 +121,32 @@ def configured_provider(state_dir):
     return setting["provider"], Path(setting["ledger"])
 
 
+#: While a slot is held, the queue's stale-release rule is asked once every this many waits (2 s each).
+STALE_CHECK_EVERY = 30
+
+
+def _release_stale_turns(provider, owner, ledger, say):
+    """Free a slot whose holder is gone, ONLY through the queue's own `release_stale`.
+
+    That rule releases a slot only when the queue itself reports it quiet-releasable (the
+    holding process is dead, no game or VR runs, and the claim has been quiet for its quiet
+    period); any other verdict refuses and is left alone. This is what frees the turn a finished
+    `x4run play` session (or a driver that died) retained, so the queue never needs a person to
+    unstick it. A queue program without `release_stale` is simply not asked.
+    """
+    release = getattr(provider, "release_stale", None)
+    if not callable(release):
+        return
+    for slot in SLOTS:
+        try:
+            done = release(slot, owner, path=ledger)
+        except Exception:  # noqa: BLE001 - a refusal (not releasable yet) is the normal answer
+            continue
+        if done and done.get("released"):
+            say(f"released the stale {slot} claim of {done.get('prior_owner')} through the queue's "
+                f"stale-release rule ({done.get('why')})")
+
+
 @contextmanager
 def shared_turn(approval, state_file, *, say, sleep):
     configured, required_ledger = configured_provider(Path(state_file).parent)
@@ -173,6 +199,7 @@ def shared_turn(approval, state_file, *, say, sleep):
                                   os.getpid(), approval.desktop, approved_at=approval.recorded_at, path=ledger)
         say(f"queued X4 launch {ticket['ticket']} (position {ticket['position']})")
         previous = None
+        waits = 0
         while True:
             turn = provider.take_turn(owner, path=ledger)
             if turn["turn"]:
@@ -185,6 +212,9 @@ def shared_turn(approval, state_file, *, say, sleep):
             if turn["waiting_for"] != previous:
                 previous = turn["waiting_for"]
                 say(f"X4 launch queue waiting for {previous}")
+            if str(turn["waiting_for"]).startswith("slot held") and waits % STALE_CHECK_EVERY == 0:
+                _release_stale_turns(provider, owner, ledger, say)
+            waits += 1
             sleep(2)
         yield
     finally:

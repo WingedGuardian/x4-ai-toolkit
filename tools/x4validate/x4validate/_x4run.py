@@ -687,7 +687,8 @@ def _forward_steam(argv, *, timeout, **options):
 
 def start(game_root: Path, approval: Approval | None, store: StateStore, *,
           run=subprocess.run, sleep=time.sleep, clock=time.monotonic,
-          timeout_s: float = START_TIMEOUT_S, protect_saves: bool = False, profile_id: str | None = None) -> RunState:
+          timeout_s: float = START_TIMEOUT_S, protect_saves: bool = False, profile_id: str | None = None,
+          say=None) -> RunState:
     """Start X4 through Steam ONCE, wait for its process, record it. Never retries.
 
     Order: approval (before any call at all) -> the launch argv (a game root too shallow to
@@ -747,6 +748,9 @@ def start(game_root: Path, approval: Approval | None, store: StateStore, *,
         raise before_launch(
             f"{_GAME_EXE} is already running (pid {pids}). Refused: nothing was started and no "
             f"run record was written.")
+    # No X4.exe runs: a finished `x4run play` session's leftover record can go (user decision
+    # 2026-12-04: play must not depend on the starting agent staying open).
+    _settle_play_record(store, run, sleep, say)
 
     # With no Steam running, `steam.exe -applaunch` may itself become the client.
     try:
@@ -1545,60 +1549,70 @@ def _forget_locked(store: StateStore, run, sleep, now) -> str:
 
 # ======================================================================= section: play
 
-#: Seconds between two process reads while the user plays.
-PLAY_POLL_S = 15.0
+#: Seconds between the extra reads that confirm a leftover play session's game has closed.
+PLAY_SETTLE_PAUSE_S = 1.0
 
 
 @dataclass(frozen=True)
 class PlayReport:
-    """What `play` did: the game it started, and whether its exit was confirmed (the record is
-    cleared only then). `read_failures` counts process reads that failed during the watch."""
+    """What `play` did: the game it started and recorded. The driver does not wait for it."""
 
     process: ProcessInfo
-    exited: bool
-    read_failures: int
+
+
+def _settle_play_record(store: StateStore, run, sleep, say) -> None:
+    """Clear the record a finished `x4run play` left, once its game has provably closed.
+
+    Called under the store lock by `start`, after one successful read showed no X4.exe at all.
+    Only a parseable record whose approval mode is `play`, phase `running`, with a recorded
+    process, is touched: every other record still needs `x4run stop` or `forget`. The game must
+    be absent on `EXIT_MISSES` consecutive successful reads (`ExitWatch`); a failed read leaves
+    the record, and the caller's own checks then refuse as before.
+    """
+    try:
+        state = store.read()
+    except (CorruptState, InvalidState, OSError):
+        return
+    if (state is None or state.approval.mode != "play" or state.phase != "running"
+            or state.process is None):
+        return
+    watch = ExitWatch(state.process)
+    for i in range(EXIT_MISSES):
+        if i:
+            sleep(PLAY_SETTLE_PAUSE_S)
+        try:
+            procs = read_processes(run, name=_GAME_EXE, sleep=sleep)
+        except ProcessReadError:
+            return
+        if watch.observe(procs):
+            store._clear_locked()
+            if say:
+                say(f"x4run: cleared the record of the finished play session (X4 pid "
+                    f"{state.process.pid} has closed)")
+            return
 
 
 def play(game_root: Path, approval: Approval | None, store: StateStore, *, run=subprocess.run,
-         sleep=time.sleep, clock=time.monotonic, poll_s: float = PLAY_POLL_S, say=print) -> PlayReport:
-    """Start X4 for the USER to play, and hold the run record until the user closes the game.
+         sleep=time.sleep, clock=time.monotonic, say=print) -> PlayReport:
+    """Start X4 for the USER to play, record it, and return. The game is never closed.
 
-    User decision 2026-12-04: a launch the user asks for still goes through the shared launch
-    queue (the caller holds the queue turn around this call). The game is started exactly as
-    `run` starts it (`start`, one Steam launch call, the process recorded), but it is NEVER
-    closed, terminated or waited on with a deadline: the user ends the session by closing the
-    game. The record and the store lock are held the whole time, so no other `x4run` launch can
-    begin. The record is cleared only once `ExitWatch` saw the recorded process absent on
-    `EXIT_MISSES` consecutive reads; a failed read never counts as an exit (the watch just goes
-    on). Saves are neither backed up nor compared: the user's play changes them on purpose.
-
-    An interrupt while the game runs leaves the record (and the caller's queue turn) in place:
-    the game is still the recorded one. `x4run status` shows it; once the game is closed,
-    `x4run forget` clears the record.
+    User decisions 2026-12-04: a launch the user asks for still goes through the shared launch
+    queue (the caller holds the queue turn around this call), and it must work from any coding
+    agent, including ones that cut off a long-running command. So the driver does NOT wait for
+    the game: it starts it exactly as `run` does (`start`, one Steam launch call, the process
+    recorded), leaves the run record in place and returns. While the game runs, every other
+    launch refuses (`X4.exe` is running) and the queue holds other launchers back. Once the user
+    has closed the game, the next `x4run` launch clears the leftover record itself
+    (`_settle_play_record`), and the caller's retained queue turn becomes releasable under the
+    queue's own quiet rule. Saves are neither backed up nor compared: play changes them on purpose.
     """
     approval = require_approval(approval)
     if approval.mode != "play":
         raise UnapprovedLaunch(f"`play` needs an approval in mode 'play', not {approval.mode!r}")
-    if not isinstance(poll_s, (int, float)) or isinstance(poll_s, bool) or not poll_s > 0:
-        raise ValueError(f"poll_s must be a positive number of seconds, not {poll_s!r}")
     with store._locked():
-        state = start(game_root, approval, store, run=run, sleep=sleep, clock=clock, protect_saves=False)
-        recorded = state.process
-        say(f"x4run: X4 is running (pid {recorded.pid}, started {recorded.started}). It stays open until "
-            f"you close it; the launch queue stays held until then.")
-        watch = ExitWatch(recorded)
-        failures = 0
-        while True:
-            sleep(poll_s)
-            try:
-                procs = read_processes(run, name=_GAME_EXE, sleep=sleep)
-            except ProcessReadError as exc:
-                failures += 1
-                if failures == 1:
-                    say(f"x4run: a process read failed ({exc}); still waiting (a failed read is never an exit)")
-                procs = None
-            if watch.observe(procs):
-                break
-        store.clear(state.run_id)
-        say(f"x4run: X4 (pid {recorded.pid}) has closed; the run record was cleared")
-        return PlayReport(recorded, True, failures)
+        state = start(game_root, approval, store, run=run, sleep=sleep, clock=clock, protect_saves=False,
+                      say=say)
+    say(f"x4run: X4 is running (pid {state.process.pid}, started {state.process.started}). It stays open "
+        f"until you close it. Nothing waits for it: the next x4run launch clears this record once the "
+        f"game has closed.")
+    return PlayReport(state.process)

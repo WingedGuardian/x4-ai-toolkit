@@ -47,7 +47,6 @@ from ._x4run import (
     StopCannotRead,
     UnapprovedLaunch,
     UnfinishedRun,
-    PLAY_POLL_S,
     RUN_MODES,
     COMMAND_TAIL_BYTES,
     FORGET_MIN_AGE_S,
@@ -186,16 +185,15 @@ def build_parser() -> argparse.ArgumentParser:
 
     pp = sub.add_parser(
         "play", help="start X4 through the launch queue for the USER to play; never closes it",
-        description="Start X4 through Steam, through the shared launch queue like `run`, and leave it "
-                    "running for the user. The driver never closes, terminates or times out the game: it "
-                    "waits (reading the process list every --poll seconds) until the user closes it, then "
-                    "clears the run record and releases the queue turn. While the game runs no other "
-                    "x4run launch can begin. Saves are not backed up or compared (play changes them on "
-                    "purpose). Run it in the background: it returns only when the game has closed.",
-        epilog="exit: 0 the game started and later closed; 2 refused before any launch call, nothing "
-               "started; 1 a launch call was made and no game was recorded, or the driver was "
-               "interrupted while the game ran (the record and queue turn stay: `x4run status`, then "
-               "`x4run forget` once the game is closed).",
+        description="Start X4 through Steam, through the shared launch queue like `run`, record it and "
+                    "return. The driver never closes the game and does not wait for it, so it works from "
+                    "any coding agent. While the game runs, other launches refuse and the queue holds other "
+                    "launchers back; after the user closes it, the next x4run launch clears the leftover "
+                    "run record, and the queue turn frees under the queue's own quiet rule. Saves are not "
+                    "backed up or compared (play changes them on purpose).",
+        epilog="exit: 0 the game started and was recorded; 2 refused before any launch call, nothing "
+               "started; 1 a launch call was made and no game was recorded (check by hand: "
+               "`x4run status`).",
         formatter_class=argparse.RawDescriptionHelpFormatter)
     pp.add_argument("--approved-by", required=True, metavar="WHO",
                     help="who asked for this launch, and where (e.g. 'user, chat 2026-12-04'); recorded "
@@ -205,8 +203,6 @@ def build_parser() -> argparse.ArgumentParser:
                          "the process or the launch attempt ends")
     pp.add_argument("--desktop", required=True, metavar="WHERE",
                     help="only 'main' is accepted: " + _DESKTOP_REFUSAL)
-    pp.add_argument("--poll", type=_seconds, default=PLAY_POLL_S, metavar="SECONDS",
-                    help=f"seconds between process reads while the game runs (default {PLAY_POLL_S:g})")
 
     sub.add_parser(
         "forget", help="remove the run record, only after a read shows no X4.exe running",
@@ -459,9 +455,6 @@ def _cmd_play(args, *, run, sleep, clock, game_root, store, io: _Io) -> int:
         io.err(f"x4run: refused: --desktop {args.desktop!r}: {_DESKTOP_REFUSAL}. Only "
                f"--desktop {DESKTOP_MAIN} is accepted; nothing was started")
         return 2
-    if not args.poll > 0:
-        io.err("x4run: refused: --poll must be a positive number of seconds; nothing was started")
-        return 2
     if game_root is None:
         refusal = (_paths.foreign_toolkit_refusal("x4run play", toolkit_flag=False)
                    or _paths.env_root_refusal("x4run play", {}, "game_root"))
@@ -478,8 +471,7 @@ def _cmd_play(args, *, run, sleep, clock, game_root, store, io: _Io) -> int:
     io.say(f"launch window: exclusive by agreement. Game folder: {root}")
     try:
         with _x4runqueue.shared_turn(approval, store.path, say=io.say, sleep=sleep):
-            report = play(root, approval, store, run=run, sleep=sleep, clock=clock, poll_s=args.poll,
-                          say=io.say)
+            play(root, approval, store, run=run, sleep=sleep, clock=clock, say=io.say)
     except StartRefused as exc:
         io.err(f"x4run: refused: {exc}")
         if store.path.exists():
@@ -488,12 +480,9 @@ def _cmd_play(args, *, run, sleep, clock, game_root, store, io: _Io) -> int:
     except (Exception, KeyboardInterrupt) as exc:  # every outcome becomes a message and a code
         code = _failure(exc, io)
         if store.path.exists():
-            io.err("x4run: the run record (and the launch queue turn) stay while the game may run: "
-                   "`x4run status`; once the game is closed, `x4run forget`")
+            io.err("x4run: the run record was kept because a game may be running: `x4run status`")
             return 1
         return code
-    if report.read_failures:
-        io.say(f"note: {report.read_failures} process read(s) failed while waiting; none counted as an exit")
     return 0
 
 
