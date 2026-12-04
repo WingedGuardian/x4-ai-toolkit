@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 from importlib.util import module_from_spec, spec_from_file_location
+import json
 import os
 from pathlib import Path
 import secrets
@@ -53,9 +54,76 @@ def _outer_holdings(provider, ledger, owner):
     return queued
 
 
+#: Machine-wide queue setting, in x4run's state folder: the one folder every toolkit checkout and every
+#: session (Claude or Codex) on this Windows account already shares for the run record. Its presence
+#: makes the queue MANDATORY for every x4run here: no environment variable can switch the queue off.
+MACHINE_FILE = "shared-queue.json"
+
+
+def _default_dir():
+    """x4run's DEFAULT state folder, ignoring $X4RUN_STATE_DIR, so moving the run record cannot hide the setting."""
+    from . import _x4run
+    environ = {k: v for k, v in os.environ.items() if k != _x4run.STATE_DIR_ENV}
+    try:
+        return _x4run.state_folder(environ=environ)
+    except _x4run.StateFolderError:
+        return None
+
+
+def _same(a, b) -> bool:
+    return os.path.normcase(os.path.abspath(str(a))) == os.path.normcase(os.path.abspath(str(b)))
+
+
+def _machine_setting(state_dir):
+    """{"provider", "ledger"} from the machine file, or None when this machine has no shared queue.
+
+    Read from the state folder in use AND the default one; two files that disagree refuse.
+    """
+    found = []
+    for folder in {str(state_dir), str(_default_dir() or state_dir)}:
+        machine = Path(folder) / MACHINE_FILE
+        if not machine.exists():
+            continue
+        try:
+            raw = json.loads(machine.read_bytes().decode("utf-8"))
+            setting = {k: raw[k] for k in ("provider", "ledger")}
+            if not all(isinstance(v, str) and v and Path(v).is_absolute() for v in setting.values()):
+                raise ValueError("provider and ledger must be absolute paths")
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            raise ValueError(f"the machine's shared launch queue setting {machine} is unreadable ({exc}); "
+                             "nothing was started") from exc
+        found.append((machine, setting))
+    if not found:
+        return None
+    first = found[0][1]
+    for machine, setting in found[1:]:
+        if not (_same(setting["provider"], first["provider"]) and _same(setting["ledger"], first["ledger"])):
+            raise ValueError(f"two shared launch queue settings disagree ({found[0][0]}, {machine}); "
+                             "nothing was started")
+    return first
+
+
+def configured_provider(state_dir):
+    """(provider path, required ledger or None), or (None, None) when this machine has no shared queue.
+
+    User ruling 2026-12-03: "the ONLY way to get the game open ... should be via the queue". On 2026-12-03
+    20:52 a run launched X4 that the shared queue never saw: it used the same queue program with
+    SHARED_CLAIMS_LEDGER pointing at a second ledger. So the machine file, not the environment, is the
+    authority: it names the provider AND the one ledger; a disagreeing environment value refuses.
+    """
+    env = os.getenv(PROVIDER_ENV)
+    setting = _machine_setting(state_dir)
+    if setting is None:
+        return env, None
+    if env is not None and not _same(env, setting["provider"]):
+        raise ValueError(f"{PROVIDER_ENV}={env} differs from the machine's shared launch queue "
+                         f"{setting['provider']}; nothing was started")
+    return setting["provider"], Path(setting["ledger"])
+
+
 @contextmanager
 def shared_turn(approval, state_file, *, say, sleep):
-    configured = os.getenv(PROVIDER_ENV)
+    configured, required_ledger = configured_provider(Path(state_file).parent)
     if configured is None:
         yield
         return
@@ -63,6 +131,10 @@ def shared_turn(approval, state_file, *, say, sleep):
     ledger = provider.ledger_path()
     if not ledger.is_absolute() or not ledger.is_file():
         raise ValueError("configure the existing shared ownership ledger before queuing X4")
+    if required_ledger is not None and not _same(ledger, required_ledger):
+        raise ValueError(f"the launch queue resolves to ledger {ledger}, not the machine's shared ledger "
+                         f"{required_ledger} (is SHARED_CLAIMS_LEDGER set?); a private queue is not the "
+                         "queue, nothing was started")
     _route(ledger)
     outer = os.getenv(OWNER_ENV)
     if outer:

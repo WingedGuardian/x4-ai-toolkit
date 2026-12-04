@@ -131,6 +131,17 @@ to the normal launch preflight. Cancelling while waiting withdraws the ticket.
 The driver releases its claims after cleanup clears the run record. It retains
 ownership if a run is still recorded and needs recovery.
 
+**Making the queue mandatory on a machine.** Write `shared-queue.json` into x4run's
+state folder (`%LOCALAPPDATA%/x4-toolkit/x4run` on Windows) as
+`{"provider": "<absolute path to shared_claims.py>", "ledger": "<absolute path to its ledger>"}`.
+From then on every x4run on that Windows account, from any checkout and any agent,
+joins that queue even without `X4RUN_SHARED_CLAIMS`. It refuses before any launch
+when the file is unreadable, when `X4RUN_SHARED_CLAIMS` names a different
+provider, when the provider resolves to a different ledger (for example through
+`SHARED_CLAIMS_LEDGER`: a private queue is not the queue), or when a copy in the
+default state folder disagrees with one in a moved `$X4RUN_STATE_DIR`. Without
+the file, x4run behaves as before.
+
 A test that changes something before the launch and must undo it afterwards
 (for example a temporary live helper) takes its own turn in the same queue first
 (`enqueue`, then `take_turn` until it returns a turn), then sets
