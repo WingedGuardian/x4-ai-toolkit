@@ -249,7 +249,7 @@ fi
 # still denied, not asked. Unrelaxed: X4_GUARD=off turns it into a question, never an allow.
 if [ "$PARSE_RC" = 7 ]; then
   _X4_UNRELAXED=1
-  deny "BLOCKED: this command would start X4 itself (${FACTS_RAW:-launch text found}), outside the shared launch queue. X4 starts only through x4run, which waits for a turn in the queue (user ruling 2026-12-03). Use x4run for the approved launch. If X4.exe is only data here, use a read-only command (Get-Item, Test-Path, tasklist, a hash) on its own line, or write the text to a file with the Write tool."
+  deny "BLOCKED: this command would start X4 itself (${FACTS_RAW:-launch text found}), outside the shared launch queue. X4 starts only through x4run, which waits for a turn in the queue (user ruling 2026-12-03). Use `x4run run` for an approved test launch, or `x4run play` when the user asked to play (it starts X4 through the queue and leaves it running). If X4.exe is only data here, use a read-only command (Get-Item, Test-Path, tasklist, a hash) on its own line, or write the text to a file with the Write tool."
 fi
 # rc 5: the PowerShell TOOL command does not PARSE as PowerShell. That is a syntax error in
 # the command I wrote, with the parser's own message to act on -- hygiene, so a DENY with
