@@ -3,15 +3,16 @@
 # `x4run`
 
 ```text
-usage: x4run [-h] [--version] {status,run,stop,forget} ...
+usage: x4run [-h] [--version] {status,run,stop,play,forget} ...
 
 Start X4 through Steam, run a command, close X4 again, and verify nothing is left. A launch needs the user's approval of that specific run.
 
 positional arguments:
-  {status,run,stop,forget}
+  {status,run,stop,play,forget}
     status              the recorded run (if any) and the live X4.exe list; read-only
     run                 start X4, wait for it, run COMMAND, close X4 (needs the approval flags)
     stop                close the recorded game (the recovery path after a driver crash)
+    play                start X4 through the launch queue for the USER to play; never closes it
     forget              remove the run record, only after a read shows no X4.exe running
 
 options:
@@ -90,6 +91,26 @@ options:
   --hold SECONDS  extra seconds to wait before the terminate request (default 0: the terminate
                   comes 60 s after the window-close request, which cuts short a crash dump in
                   progress; use >= 600 when a dump writer such as procdump is attached)
+```
+
+## `x4run play`
+
+```text
+usage: x4run play [-h] --approved-by WHO --exclusive-launch --desktop WHERE [--poll SECONDS]
+
+Start X4 through Steam, through the shared launch queue like `run`, and leave it running for the user. The driver never closes, terminates or times out the game: it waits (reading the process list every --poll seconds) until the user closes it, then clears the run record and releases the queue turn. While the game runs no other x4run launch can begin. Saves are not backed up or compared (play changes them on purpose). Run it in the background: it returns only when the game has closed.
+
+options:
+  -h, --help          show this help message and exit
+  --approved-by WHO   who asked for this launch, and where (e.g. 'user, chat 2026-12-04');
+                      recorded verbatim, never verified
+  --exclusive-launch  record the agreement that nobody else will launch X4 until the driver
+                      records the process or the launch attempt ends
+  --desktop WHERE     only 'main' is accepted: the driver cannot choose a desktop: the game
+                      appears on the current desktop and takes focus
+  --poll SECONDS      seconds between process reads while the game runs (default 15)
+
+exit: 0 the game started and later closed; 2 refused before any launch call, nothing started; 1 a launch call was made and no game was recorded, or the driver was interrupted while the game ran (the record and queue turn stay: `x4run status`, then `x4run forget` once the game is closed).
 ```
 
 ## `x4run forget`

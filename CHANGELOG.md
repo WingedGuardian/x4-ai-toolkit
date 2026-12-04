@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **Agents can start X4 only through the shared launch queue.** The command guard now refuses any agent command that would start X4 itself: a Steam launch of app 392160, running `X4.exe` (or `X4` without its extension) directly or through a wrapper, `cmd`, `Start-Process`, a pipe, a `( )`/`$( )` expression, a variable or `eval`, and interpreter code that starts it. It refuses before anything else is analysed, so the refusal can never turn into a question for the user. Read-only uses (`tasklist`, `Get-Process`, hashing, listing, `git`, search tools) pass. Use `x4run` for an approved launch. Stated limit: a script FILE that launches X4 when run is not seen; x4run's own queue check and the queue's ledger pin cover that path. A person starting X4 from Steam is never affected.
+- **`x4run play` starts X4 for the user to play, through the same queue.** It never closes the game: it holds the queue turn until the user closes X4, then clears its record and releases the turn. Saves are not backed up or compared in this mode.
+
 - **x4run can request a named save at startup.** With a compatible helper, it checks the backed-up slot and waits for world readiness before running the test command. The startup flow is qualified offline.
 
 - **x4run verifies a save backup before launching.** It compares save bytes and membership after exit, reports changes, and retains a recovery receipt.
