@@ -67,7 +67,7 @@ def _default_dir():
     try:
         return _x4run.state_folder(environ=environ)
     except _x4run.StateFolderError:
-        return None
+        return None  # silent-ok: no default folder exists to hold a setting; the folder in use is still read
 
 
 def _same(a, b) -> bool:
@@ -169,8 +169,8 @@ def _release_stale_turns(provider, owner, ledger, say):
     for slot in SLOTS:
         try:
             done = release(slot, owner, path=ledger)
-        except Exception:  # noqa: BLE001 - a refusal (not releasable yet) is the normal answer
-            continue
+        except Exception:  # noqa: BLE001
+            continue  # silent-ok: a refusal (not releasable yet) is the queue's normal answer; the wait goes on
         if done and done.get("released"):
             say(f"released the stale {slot} claim of {done.get('prior_owner')} through the queue's "
                 f"stale-release rule ({done.get('why')})")

@@ -1572,7 +1572,7 @@ def _settle_play_record(store: StateStore, run, sleep, say) -> None:
     try:
         state = store.read()
     except (CorruptState, InvalidState, OSError):
-        return
+        return  # silent-ok: an unreadable record is left in place; the caller's begin() then refuses and names it
     if (state is None or state.approval.mode != "play" or state.phase != "running"
             or state.process is None):
         return
@@ -1583,7 +1583,7 @@ def _settle_play_record(store: StateStore, run, sleep, say) -> None:
         try:
             procs = read_processes(run, name=_GAME_EXE, sleep=sleep)
         except ProcessReadError:
-            return
+            return  # silent-ok: a failed read keeps the record (never an exit); the caller's own reads then refuse
         if watch.observe(procs):
             store._clear_locked()
             if say:
