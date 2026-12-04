@@ -79,10 +79,27 @@ def test_a_queue_resolving_to_another_ledger_is_refused_before_queuing(tmp_path,
     _setting(tmp_path, tmp_path / "claims.py", shared)
     monkeypatch.delenv(queue.PROVIDER_ENV, raising=False)
     events = []
-    provider = SimpleNamespace(ledger_path=lambda: private, enqueue=lambda *a, **k: events.append("queued"))
+    provider = SimpleNamespace(ledger_path=lambda: private, write_ledger_path=lambda *a: shared,
+                               enqueue=lambda *a, **k: events.append("queued"))
     monkeypatch.setattr(queue, "_provider", lambda _: provider)
     approval = SimpleNamespace(mode="load-save", target="save_001", desktop="main", recorded_at="t")
     with pytest.raises(ValueError, match="a private queue is not the queue"):
+        with queue.shared_turn(approval, tmp_path / "state.json", say=events.append, sleep=lambda s: None):
+            events.append("ran")
+    assert events == []
+
+
+def test_a_queue_program_without_the_machine_pin_is_refused(tmp_path, monkeypatch):
+    """An old shared_claims copy (no write_ledger_path) cannot refuse a private ledger itself."""
+    shared = tmp_path / "shared.json"
+    shared.write_text("{}", encoding="utf-8")
+    _setting(tmp_path, tmp_path / "claims.py", shared)
+    monkeypatch.delenv(queue.PROVIDER_ENV, raising=False)
+    events = []
+    provider = SimpleNamespace(ledger_path=lambda: shared, enqueue=lambda *a, **k: events.append("queued"))
+    monkeypatch.setattr(queue, "_provider", lambda _: provider)
+    approval = SimpleNamespace(mode="load-save", target="save_001", desktop="main", recorded_at="t")
+    with pytest.raises(ValueError, match="predates the machine ledger pin"):
         with queue.shared_turn(approval, tmp_path / "state.json", say=events.append, sleep=lambda s: None):
             events.append("ran")
     assert events == []

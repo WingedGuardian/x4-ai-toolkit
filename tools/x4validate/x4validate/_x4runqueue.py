@@ -131,6 +131,11 @@ def shared_turn(approval, state_file, *, say, sleep):
     ledger = provider.ledger_path()
     if not ledger.is_absolute() or not ledger.is_file():
         raise ValueError("configure the existing shared ownership ledger before queuing X4")
+    if required_ledger is not None and not callable(getattr(provider, "write_ledger_path", None)):
+        # A queue program without the machine pin (shared_claims before 2026-12-03 22:49) would let a
+        # caller queue in a private ledger; refuse it rather than trust a check it cannot make.
+        raise ValueError(f"the launch queue program {configured} predates the machine ledger pin "
+                         "(no write_ledger_path); update it, nothing was started")
     if required_ledger is not None and not _same(ledger, required_ledger):
         raise ValueError(f"the launch queue resolves to ledger {ledger}, not the machine's shared ledger "
                          f"{required_ledger} (is SHARED_CLAIMS_LEDGER set?); a private queue is not the "
