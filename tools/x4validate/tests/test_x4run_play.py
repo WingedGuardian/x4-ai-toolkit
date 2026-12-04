@@ -115,11 +115,54 @@ def test_play_goes_through_the_queue_and_keeps_the_turn_while_the_game_runs(tmp_
     @contextmanager
     def turn(approval, state_file, *, say, sleep):
         events.append(("enter", approval.mode, approval.desktop))
-        yield
+        yield lambda process: events.append(("bound to", process.pid))
         events.append(("leave, record kept", store.path.exists()))
     monkeypatch.setattr(cli._x4runqueue, "shared_turn", turn)
     assert _main(fake, store, PLAY) == 0
-    assert events == [("enter", "play", "main"), ("leave, record kept", True)]
+    assert events == [("enter", "play", "main"), ("bound to", GAME.pid), ("leave, record kept", True)]
+
+
+def _bind_world(tmp_path, monkeypatch, **provider_kw):
+    ledger = tmp_path / "ledger.json"
+    ledger.write_text("{}", encoding="utf-8")
+    events = []
+    provider = _queue_provider(ledger, events, held_waits=0, releasable=False, **provider_kw)
+    monkeypatch.setenv(queue.PROVIDER_ENV, "synthetic")
+    monkeypatch.setattr(queue, "_provider", lambda _: provider)
+    fake, store = _world(tmp_path)
+    return fake, store, provider, events, ledger
+
+
+def test_play_hands_its_queue_turn_to_the_game(tmp_path, monkeypatch, capsys):
+    fake, store, provider, events, ledger = _bind_world(tmp_path, monkeypatch)
+    owners = []
+    provider.enqueue = lambda owner, reason, pid, desktop, approved_at, path: (
+        owners.append(owner), {"ticket": "t", "position": 1})[1]
+    provider.bind_play = lambda owner, pid, path: events.append(("bind", owner, pid, path))
+    assert _main(fake, store, PLAY) == 0
+    assert events == [("bind", owners[0], GAME.pid, ledger)]       # no release: the game still runs
+    assert "turn now ends when X4 (pid 1000) closes" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("how", ["missing", "refused"])
+def test_a_turn_that_cannot_be_handed_over_never_fails_the_session(tmp_path, monkeypatch, capsys, how):
+    fake, store, provider, events, ledger = _bind_world(tmp_path, monkeypatch)
+    if how == "refused":
+        def refuse(owner, pid, path):
+            raise RuntimeError("must hold both slots")
+        provider.bind_play = refuse
+    assert _main(fake, store, PLAY) == 0
+    assert store.read().process == GAME
+    assert "frees after the queue's quiet period" in capsys.readouterr().out
+
+
+def test_a_test_run_never_hands_its_turn_over(tmp_path, monkeypatch):
+    fake, store, provider, events, ledger = _bind_world(tmp_path, monkeypatch)
+    provider.bind_play = lambda owner, pid, path: events.append(("bind", pid))
+    fake.close_exits_after(3)
+    fake.script_command(["python", "x.py"])
+    _main(fake, store, RUN)
+    assert not [e for e in events if e[0] == "bind"]
 
 
 def test_play_without_steam_is_refused_before_any_launch(tmp_path):

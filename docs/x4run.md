@@ -179,12 +179,14 @@ After the user closes the game:
   three successful process reads in a row; a failed read never counts) and clears the leftover
   record itself, then goes on. Only a play record in phase `running` with a recorded process is
   cleared this way; every other record still needs `x4run stop` or `forget`.
-* **The queue turn:** `play` keeps its turn, because its record still exists when it returns.
-  A launcher waiting in the queue asks the queue's own stale-release rule, once a minute, to
-  free a held slot. The queue frees it only when it reports the claim quiet-releasable: the
-  holding process has ended, no game or VR process runs, and the claim has been quiet for its
-  quiet period (30 minutes in the shared queue program). So the next launch after a play
-  session can wait up to that long; nothing needs a person to unstick it.
+* **The queue turn:** right after starting the game, `play` hands its queue turn to that game
+  (`bind_play` in the queue program, user ruling 2026-12-04). The turn then lives exactly as long
+  as that X4 process: once it has exited and no other game or VR process runs, the queue reports
+  it releasable at once, and a launcher waiting in the queue frees it within about a minute (it
+  asks the queue's own stale-release rule while a slot is held). A queue program without
+  `bind_play`, or a handover that fails, never fails the session: the turn then frees under the
+  queue's ordinary quiet period (30 minutes in the shared queue program). Test runs never hand
+  their turn over, because they may still have to restore something after the game closes.
 
 Saves are neither backed up nor compared: play changes them on purpose. A user who starts X4
 from Steam directly is not affected by any of this: the hooks govern agents only.

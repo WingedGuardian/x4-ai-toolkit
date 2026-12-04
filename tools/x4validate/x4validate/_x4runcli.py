@@ -470,8 +470,9 @@ def _cmd_play(args, *, run, sleep, clock, game_root, store, io: _Io) -> int:
            f"{approval.recorded_at}")
     io.say(f"launch window: exclusive by agreement. Game folder: {root}")
     try:
-        with _x4runqueue.shared_turn(approval, store.path, say=io.say, sleep=sleep):
-            play(root, approval, store, run=run, sleep=sleep, clock=clock, say=io.say)
+        with _x4runqueue.shared_turn(approval, store.path, say=io.say, sleep=sleep) as bind_turn:
+            report = play(root, approval, store, run=run, sleep=sleep, clock=clock, say=io.say)
+            bind_turn(report.process)
     except StartRefused as exc:
         io.err(f"x4run: refused: {exc}")
         if store.path.exists():

@@ -121,6 +121,35 @@ def configured_provider(state_dir):
     return setting["provider"], Path(setting["ledger"])
 
 
+def _no_play_binding(say, why):
+    """The binder `shared_turn` yields when there is no queue turn of its own to hand over."""
+    def bind(process) -> bool:
+        return False
+    return bind
+
+
+def _play_binding(provider, owner, ledger, say):
+    """The binder `shared_turn` yields for its own queue turn: `bind(process)` hands both slots to the game a
+    user's play session started (`bind_play`, user ruling 2026-12-04), so the queue frees them as soon as that
+    game has closed instead of after its quiet period. It never fails the session: the game is already running,
+    and an unbound turn still frees under the quiet rule (fail open, user's choice for play)."""
+    def bind(process) -> bool:
+        fn = getattr(provider, "bind_play", None)
+        if not callable(fn):
+            say("the launch queue program cannot bind a play session (no bind_play); the turn frees after "
+                "the queue's quiet period once the game has closed")
+            return False
+        try:
+            fn(owner, int(process.pid), path=ledger)
+        except Exception as exc:  # noqa: BLE001 - the game runs either way; say why and fall back
+            say(f"could not hand the launch queue turn to the game ({exc}); it frees after the queue's "
+                "quiet period once the game has closed")
+            return False
+        say(f"the launch queue turn now ends when X4 (pid {process.pid}) closes")
+        return True
+    return bind
+
+
 #: While a slot is held, the queue's stale-release rule is asked once every this many waits (2 s each).
 STALE_CHECK_EVERY = 30
 
@@ -151,7 +180,7 @@ def _release_stale_turns(provider, owner, ledger, say):
 def shared_turn(approval, state_file, *, say, sleep):
     configured, required_ledger = configured_provider(Path(state_file).parent)
     if configured is None:
-        yield
+        yield _no_play_binding(say, "no launch queue is configured")
         return
     provider = _provider(configured)
     ledger = provider.ledger_path()
@@ -185,7 +214,7 @@ def shared_turn(approval, state_file, *, say, sleep):
         provider.touch(outer, path=ledger)
         say(f"running under the shared ownership of {outer}; it keeps both slots after this run")
         try:
-            yield
+            yield _no_play_binding(say, f"the outer holder {outer} keeps its own claim")
         finally:
             try:
                 provider.touch(outer, path=ledger)
@@ -216,7 +245,7 @@ def shared_turn(approval, state_file, *, say, sleep):
                 _release_stale_turns(provider, owner, ledger, say)
             waits += 1
             sleep(2)
-        yield
+        yield _play_binding(provider, owner, ledger, say)
     finally:
         if not claimed:
             # A provider can commit the claims before its audit write raises.
