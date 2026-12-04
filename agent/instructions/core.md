@@ -1,6 +1,5 @@
 
 Guidance for the AI coding agent working in an X4: Foundations modding environment.
-This file is loaded automatically every session.
 An agent this toolkit has no adapter for: read `ADAPTING.md` before relying on any guard.
 
 Keep your learned facts in `KNOWLEDGEBASE.local.md`; toolkit updates preserve it.
@@ -9,14 +8,13 @@ notes remain evidence to review; do not turn unclassified notes into standing or
 
 ## Game launch approval
 
-Before every game launch or restart you start (normal, menu-only, headless, background, probe, smoke, E2E), ask approval for that specific launch and wait. Name the game, mode, desktop/focus impact and test profile/save; for each headless session ask which desktop, never reusing a prior choice. Approval of development, deployment, test plans or batches, resource exemptions, earlier launches and "continue" do not count; no automatic retries or launches inside test scripts. If work delays an approved launch, reconfirm just before it. Without approval, continue offline work.
+Before every game launch or restart you start (normal, menu-only, headless, background, probe, smoke, E2E), ask approval for that specific launch and wait. Name the game, mode, desktop/focus impact and test profile/save; for each headless session ask which desktop, never reusing a prior choice. Approval of development, deployment, test plans or batches, resource exemptions, earlier launches and "continue" do not count; no launches inside test scripts. If work delays an approved launch, reconfirm just before it. Without approval, continue offline work. Exception: a safe retry of the same run (failed fast and harmlessly, cause fixed and verified; `x4-probe` skill).
 
 ## What This Is
 
 An AI-assisted X4 (v7.x–v9.x) modding workspace. The goal is coordinated multi-file XML
 editing — adding and modifying wares, ships, stations, and balance values consistently
-across every file a feature touches. The agent's role is to handle the tedious, error-prone
-cross-file work and catch the silent-failure bugs before an in-game test cycle is wasted.
+across every file a feature touches, catching silent-failure bugs before an in-game test.
 
 ## Key Paths (personalize during setup)
 
@@ -65,10 +63,10 @@ Every mod lives in its own folder. Never merge mods into a single mega-file.
 
 ```
 dev\{mod_name}\
-├── content.xml                  ← mod manifest (id, version, dependencies)
-└── {game-path-mirrored}\        ← folder structure mirrors the game's internal paths
-    ├── assets\wares\            ← ware patches/additions
-    ├── libraries\              ← economy, factions, etc.
+├── content.xml  ← mod manifest (id, version, dependencies)
+└── {game-path-mirrored}\  ← folder structure mirrors the game's internal paths
+    ├── assets\wares\  ← ware patches/additions
+    ├── libraries\  ← economy, factions, etc.
     └── ...
 ```
 
