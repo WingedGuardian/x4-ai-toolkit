@@ -226,9 +226,10 @@ demand. Both capture only the process the run record names (pid and start time m
 theirs; older folders go to the Recycle Bin.
 
 A minimized window is reported, not restored. A frame that comes back one solid colour is reported as blank and
-not kept, because it shows nothing. UNMEASURED: whether `PrintWindow` sees X4's Vulkan output at all. The
-capture code was checked against an ordinary desktop window only. Until an approved run shows a real picture
-of the game, treat a blank result as the expected failure, not a game state.
+not kept, because it shows nothing. MEASURED 2026-12-05 in one approved save-load run (windowed mode,
+1664x963 client area): `PrintWindow` captured X4's Vulkan output. The frame taken right after the world
+answered was still black apart from the frame-rate overlay; the one taken seconds later showed the loaded
+cockpit. A dark frame early in a load is therefore normal. Exclusive fullscreen is UNMEASURED.
 
 The automatic path uses the current helper's main-menu capability and does not use
 the --no-ready-check option. The new-game mode still records launch intent. Creating

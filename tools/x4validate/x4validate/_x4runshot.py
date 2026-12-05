@@ -7,8 +7,9 @@ window calls are enumeration, `IsIconic`, `GetClientRect`, `GetDC` and `PrintWin
 What it can answer, and what it cannot:
 
   captured    a non-uniform frame was written to the returned path
-  blank       the frame came back a single colour. X4 draws with Vulkan, and `PrintWindow` may not see a Vulkan
-              surface (UNMEASURED until a real run). A blank frame is never presented as evidence: no file is kept.
+  blank       the frame came back a single colour. A blank frame is never presented as evidence: no file is kept.
+              MEASURED 2026-12-05 (one approved run, windowed): PrintWindow does see X4's Vulkan output; exclusive
+              fullscreen is unmeasured.
   minimized   the window is minimized; it is never restored to take a picture
   unavailable no unique visible game window for the recorded process, or a Win32 call failed (the reason says which)
 
