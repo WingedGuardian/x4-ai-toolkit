@@ -46,7 +46,7 @@ folder).
 
 ## Rate (shared with SETA)
 
-`rate = Δgame / Δreal` over the window. 1.0 means normal speed, 0 means paused or held, and > 1 means accelerated.
+`rate = Δgame / Δreal` over the window. 0 means paused or held; a running game reads at its configured game speed (0.5 on this install, see Build notes), and SETA reads above that.
 The rate is reported with both readings. No factor is assumed: the SETA docs mark the acceleration factor as
 unqualified.
 
@@ -55,7 +55,7 @@ unqualified.
 - `x4run run --seta` starts SETA once the state is `running`, using the automation bundle's existing `time.start` /
   `time.stop` (prepared and executed through the session journal, `docs/live-dev/live-timecontrol.md`). It stops SETA
   before the close.
-- "Started" is claimed only when the rate rises measurably above 1.0 within a short window. Otherwise x4run reports
+- "Started" is claimed only when the rate rises measurably above the rate measured just before SETA was started, within a short window. Otherwise x4run reports
   "SETA requested, not observed" and the native availability reading (`CanActivateSeta`). The run continues at
   normal speed, so it is never presented as accelerated.
 - Preflight: read a scratch copy of the chosen save with x4save. Refuse `--seta` before launch when the player does
@@ -82,7 +82,7 @@ unqualified.
 - Twins:
   - a frozen clock with a pause reading is `paused`, not `held`;
   - a failed hung-window call is "unknown", not "running";
-  - a rate of exactly 1.0 after `--seta` is "not observed".
+  - a rate equal to the pre-SETA rate after `--seta` is "not observed".
 - Mutants for each deciding clause.
 - Lua checks for `gametime` in lupa, as for the start-menu verbs.
 
@@ -93,7 +93,7 @@ One approved run confirms the following, then a second approved run qualifies `-
 1. `gametime` advances while running;
 2. it stops while paused;
 3. the pump answers while paused;
-4. the real rate is close to 1.0.
+4. the real rate matches the profile's game speed (0.5 here).
 
 ## Out of scope
 
@@ -108,3 +108,21 @@ One approved run confirms the following, then a second approved run qualifies `-
 - CORRECTION: `held` is not the 2026-12-03 20:38 shape. At 20:38 no world client connected at all, so no liveness reading was possible; that run still fails as `no client connected`, as before.
 - Added a `stopped` state (game time frozen, pause state unreadable), so an unreadable pause is never read as `held`.
 - `loading`, `not_in_world`, `helper_silent` and `exited` keep their existing x4run paths (player loop, startup-pipe and peer checks); liveness adds `running`, `unknown`, `paused`, `held`, `stopped` and `hung`.
+- CORRECTION (MEASURED 2026-12-05, config.xml of 4 profiles): every profile sets `<gamespeed>0.5</gamespeed>` (an
+  accessibility option). A healthy game may therefore read a rate near 0.5, not 1.0, so the earlier "1.0 = normal speed" (now
+  replaced above) was wrong for this install. Liveness is unaffected (it needs game time to advance at all). SETA must be judged against
+  the rate measured just BEFORE it starts, never against 1.0.
+
+## R11 result (2026-12-05)
+
+- READ `ego_gameoptions/gameoptions.lua:440-453`: the start menu's `firstgame` dialog shows only when
+  `C.DoesUserDataExist()` is false (the profile's `userdata.xml`), and the start menu then always writes
+  `firsttimestartmenu=false`.
+- MEASURED: the test profile's `userdata.xml` was created 2026-11-08, before the 2026-12-03 19:44 stall, so that
+  stall was not `firstgame`. It fits R2's "the helper never answered": a dialog drawn outside the UI scripts.
+- MEASURED: no privacy, policy, terms or consent key in `config.xml` or `userdata.xml` across 4 profiles (one of them
+  the test profile after acceptance). The only change at acceptance time: `configversion` 4 -> 5 (config rewritten
+  2026-12-03 20:11). The other profiles are still at 4. INFERRED lead: a profile's first start after a game update
+  may show the notice; unconfirmed.
+- Decision per this spec: no preflight is built. docs/x4run.md says to start a test profile once by hand after each
+  game update and accept what it shows.

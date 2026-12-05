@@ -237,7 +237,8 @@ A window check that cannot be made is reported as unavailable and decides nothin
 and never restored. Every reading goes to `startup-loads/<run>/liveness.jsonl`. A load after which no world client
 connects at all (the 2026-12-03 20:38 shape) never reaches this check and still fails as `no client connected`.
 UNMEASURED until an approved run: that game time stops while the game is paused, and that the helper keeps
-answering while paused. The rate is reported, never assumed.
+answering while paused. The rate is reported, never assumed: it follows the profile's game-speed option
+(`<gamespeed>` in the profile's `config.xml`; 0.5 reads as half speed), so it is never compared with 1.0.
 
 ### Screenshots
 
@@ -309,6 +310,10 @@ before the exclusive launch field was added.
 
 ## Before you run it
 
+* Prepare the test profile by starting it once by hand, and again after every game update, and accept whatever
+  the game shows at the start menu. x4run cannot tell from the profile files whether a first-start notice is
+  pending: none was found in `config.xml` or `userdata.xml` (4 profiles compared, 2026-12-05), and a notice the
+  game draws outside its UI scripts shows up only as `the helper never answered`.
 * The game appears on the current (main) desktop and takes focus.
 * Do not start X4 yourself while the run is starting (up to about 3.5 minutes).
 * `--no-ready-check` is required for menu-only and new-game modes. It runs the
