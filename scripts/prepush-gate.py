@@ -37,7 +37,8 @@ is printed. `--no-reuse` ignores every record (a passing run still writes one).
 BASE defaults to the branch's upstream, else the merge-base with origin/master. Exit 0 = passed, 1 = a step failed,
 2 = could not run. Prints each step's seconds so growth is seen (the pass record keeps them too, and the changed-file
 step names the ten slowest test files); over 15 minutes it says so. CI_ONLY lists the test files left to CI, each with
-its measurement; the run names every one it left out.
+its measurement; the run names every one it left out. More than MAX_LOCAL_TEST_FILES selected test files (a
+branch's first push, a long batch) are all left to CI, and the run says so.
 """
 from __future__ import annotations
 
@@ -221,6 +222,23 @@ CI_ONLY = (
 )
 
 
+#: The most test files the changed-file step runs at the desk. The local gate is a quick sanity check (user rule
+#: 2026-10-18 / 2026-11-16: a few minutes; full suites run on GitHub). MEASURED 2026-12-04: a branch's FIRST push
+#: diffs against master, selected 144 changed files' tests (5,673 tests) and ran 3,232 s of a 3,866 s gate while a
+#: game was open. Of 21 recorded passes 2026-11-19..12-03, 15 selected 30 files or fewer. Above the limit the step
+#: runs nothing and says so; the pull request's CI runs every one of them.
+MAX_LOCAL_TEST_FILES = 30
+
+
+def over_local_limit(files):
+    """(files to run, files left to CI): all of them left to CI when there are more than MAX_LOCAL_TEST_FILES."""
+    if len(files) <= MAX_LOCAL_TEST_FILES:
+        return files, []
+    print("   NOT CHECKED here: {} test files selected, over the local limit of {} (the local gate is a few-minute "
+          "check; CI runs every one of them)".format(len(files), MAX_LOCAL_TEST_FILES))
+    return [], list(files)
+
+
 def ci_only_split(files):
     """(files to run, CI-only files left out) for repo-relative test paths; each one left out is announced."""
     left = [f for f in files if f in dict(CI_ONLY)]
@@ -254,8 +272,8 @@ def durations_check(r):
 #: Bump whenever WHICH tests a change selects changes in a way the gate's own bytes would not show (a NOT_A_REFERENCE
 #: or CI_ONLY row is in this file, so its hash covers it; a rule moved to another file would not be). A record made
 #: under another selection is not reused. 2 (4.3.1): the CI_ONLY list: a record made when those files ran must not
-#: excuse a gate that no longer runs them.
-SELECTION_VERSION = 2
+#: excuse a gate that no longer runs them. 3 (4.4): MAX_LOCAL_TEST_FILES leaves a large selection to CI.
+SELECTION_VERSION = 3
 
 #: What the three hook suites (HOOK_TESTS[1:]) read: a change under one of these since a record runs them again.
 #: A trailing "/" is a folder. The gate itself is listed too, though a changed gate already fails the sha256 match.
@@ -524,6 +542,8 @@ def main(argv=None) -> int:
     g.step("the suite collects", ["uv", "run", "--frozen", "python", "-m", "pytest", "--collect-only", "-q",
                                   "-p", "no:cacheprovider", "tests"], cwd=PKG, check=collect_check)
     files, ci_only = ci_only_split(tests_for(changed))
+    files, over = over_local_limit(files)
+    ci_only = list(ci_only) + over
     rel = [str(Path(f).relative_to("tools/x4validate").as_posix()) for f in files]
     if rel:
         print("   tests for changed files: " + ", ".join(rel))
