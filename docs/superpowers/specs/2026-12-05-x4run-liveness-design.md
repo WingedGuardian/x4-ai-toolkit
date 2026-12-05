@@ -1,6 +1,6 @@
 # x4run liveness (R1), test-profile readiness (R11) and SETA activation — design
 
-Status: DRAFT 2026-12-05, for the user's sign-off. Ledger: L5323f7 (R1), L12cdfe (R11), L9194db (SETA).
+Status: APPROVED by the user 2026-12-05 17:22 ("ok"). Ledger: L5323f7 (R1), L12cdfe (R11), L9194db (SETA).
 
 ## Why
 
