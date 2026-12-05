@@ -7,7 +7,7 @@
     },
     "opencode_adapter.py": {
       "source": ".opencode/hooks/opencode_adapter.py",
-      "sha256": "94073255982866d4b59609ab73d8c5002604702883c31b9a0e35d2681c46dbaa"
+      "sha256": "6f173e7dadca85feb5a80d4cf35ea5a7bd0bc0b26c38e935140b49fb94f971d8"
     },
     "codex_adapter.py": {
       "source": ".opencode/hooks/codex_adapter.py",

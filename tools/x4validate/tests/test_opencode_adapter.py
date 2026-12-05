@@ -273,6 +273,36 @@ def test_an_unknown_event_is_an_INERT_deny(sandbox):
     assert v["decision"] == "deny" and v["inert"], v
 
 
+def _update_helper(tk, body):
+    (tk / "scripts").mkdir(exist_ok=True)
+    (tk / "scripts" / "x4update_session.py").write_text(body, encoding="utf-8")
+
+
+def test_the_notice_event_hands_out_the_update_note(sandbox):
+    """The shared plugin (core cc0ad89) asks "notice" once per OpenCode session and keeps the answer in the system
+    prompt: the same text session-canary.sh prints at a Claude/Codex session start (x4update_session.py `note`)."""
+    tmp, tk, env = sandbox
+    _update_helper(tk, "def note(root=None, environ=None):\n    return 'A NEWER TOOLKIT RELEASE IS OUT: v9.9.9\\n'\n")
+    v = run(env, call(tk, "notice", {}), event="notice")
+    assert v["decision"] == "advise" and not v["inert"] and v["context"] == "A NEWER TOOLKIT RELEASE IS OUT: v9.9.9", v
+
+
+def test_TWIN_nothing_to_say_or_no_helper_adds_nothing(sandbox):
+    tmp, tk, env = sandbox
+    assert not (tk / "scripts" / "x4update_session.py").exists()
+    assert run(env, call(tk, "notice", {}), event="notice")["decision"] == "allow"
+    _update_helper(tk, "def note(root=None, environ=None):\n    return ''\n")
+    v = run(env, call(tk, "notice", {}), event="notice")
+    assert v["decision"] == "allow" and not v["context"], v
+
+
+def test_TWIN_a_helper_that_fails_says_the_update_state_is_unknown(sandbox):
+    tmp, tk, env = sandbox
+    _update_helper(tk, "def note(root=None, environ=None):\n    raise OSError('boom')\n")
+    v = run(env, call(tk, "notice", {}), event="notice")
+    assert v["decision"] == "advise" and not v["inert"] and "UPDATE STATE UNKNOWN" in v["context"], v
+
+
 def test_X4_GUARD_off_turns_a_deny_into_an_advise_naming_it(sandbox):
     tmp, tk, env = sandbox
     v = run(dict(env, X4_GUARD="off"), call(tk, "edit", {

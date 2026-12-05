@@ -627,6 +627,38 @@ def test_changed_file_step_reports_durations(recording, capsys):
     assert "16.0s" in out and "tests/test_big.py" in out, "a file's items add up: setup, call and teardown"
 
 
+def _many_test_files(repo, n):
+    p = None
+    for i in range(n):
+        p = repo / "tools" / "x4validate" / "tests" / "test_many_{:03d}.py".format(i)
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text("assert True\n", encoding="utf-8")
+    _git(repo, "add", "tools/x4validate/tests")
+    _git(repo, "commit", "-q", "-m", "many test files")
+
+
+def test_RED_a_selection_over_the_local_limit_is_left_to_CI_and_says_so(recording, capsys):
+    """MEASURED 2026-12-04: a branch's first push selected 144 changed files' tests and ran 3,232 s at the desk while a
+    game was open. Over the limit the changed-file step runs nothing, the run says so, and the record keeps the list."""
+    gate, r, go, repo = recording
+    _many_test_files(repo, gate.MAX_LOCAL_TEST_FILES)      # + test_a.py from the fixture = one over the limit
+    assert go() == 0
+    assert not any(n.startswith("changed-file tests") for n in r.ran), r.ran
+    out = capsys.readouterr().out
+    assert "over the local limit of {}".format(gate.MAX_LOCAL_TEST_FILES) in out, out
+    assert any(s in n for n in r.ran for s in ("preflight",)), "the other steps still run"
+    rec = json.loads(_passes(repo)[-1].read_text(encoding="utf-8"))
+    assert len(rec["ci_only"]) == gate.MAX_LOCAL_TEST_FILES + 1, rec["ci_only"]
+
+
+def test_TWIN_a_selection_at_the_limit_still_runs_at_the_desk(recording):
+    gate, r, go, repo = recording
+    _many_test_files(repo, gate.MAX_LOCAL_TEST_FILES - 1)  # + test_a.py = exactly the limit
+    assert go() == 0
+    cmd = _changed_file_cmd(r)
+    assert sum(1 for c in cmd if str(c).startswith("tests/test_")) == gate.MAX_LOCAL_TEST_FILES, cmd
+
+
 def test_the_ten_slowest_files_are_the_ten_printed():
     gate = _module()
     text = "\n".join("{}.00s call     tests/test_f{:02d}.py::t".format(i + 1, i) for i in range(15))

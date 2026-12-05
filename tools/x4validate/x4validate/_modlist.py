@@ -15,7 +15,7 @@ from pathlib import Path
 from lxml import etree
 from ruamel.yaml.error import YAMLError
 
-from . import _nexus, _registry
+from . import _closedpipe, _nexus, _registry
 from x4validate import _paths, __version__
 
 NINE_ZERO = date(2026, 6, 10)  # X4 9.00 release
@@ -1185,6 +1185,7 @@ def cmd_search(args) -> int:
 
 
 @_paths.refuses_unconfigured
+@_closedpipe.quiet_exit(finish=True)
 def main(argv: list[str] | None = None) -> int:
     try:
         sys.stdout.reconfigure(encoding="utf-8")

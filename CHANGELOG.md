@@ -1,5 +1,24 @@
 # Changelog
 
+## Unreleased
+
+- **Claude Code prompt suggestions are off by default.** The shipped project settings set `promptSuggestionEnabled` to `false`. Setup adds it only when your own settings do not already have the key, so a choice you made is kept.
+- **Agents can start X4 only through the shared launch queue.** The command guard now refuses any agent command that would start X4 itself: a Steam launch of app 392160, running `X4.exe` (or `X4` without its extension) directly or through a wrapper, `cmd`, `Start-Process`, a pipe, a `( )`/`$( )` expression, a variable or `eval`, and interpreter code that starts it. It refuses before anything else is analysed, so the refusal can never turn into a question for the user. Read-only uses (`tasklist`, `Get-Process`, hashing, listing, `git`, search tools) pass. Use `x4run` for an approved launch. Stated limit: a script FILE that launches X4 when run is not seen; x4run's own queue check and the queue's ledger pin cover that path. A person starting X4 from Steam is never affected.
+- **x4run names what blocks the start menu.** When a save load waits in vain for the main menu, the timeout now names the dialog (its title and buttons, from the game's own text), question page, open menu, transition or other page the helper saw, instead of only "timed out". The helper answers a new read-only `dialogs` request, and a refused or non-main menu reading carries the same list. x4run never answers a dialog. When nothing answers on the startup pipe at all, the message now says the helper never answered, which a dialog drawn outside the game's UI scripts can cause.
+- **x4run takes a screenshot when a save load fails, and `x4run screenshot` takes one on demand.** It captures the recorded game's window with `PrintWindow` and never focuses, restores or sends input to it. A minimized window or a blank frame is reported and nothing is kept; the last 10 runs keep their pictures. Measured in one real windowed run: it captures X4's Vulkan output (exclusive fullscreen is not yet measured).
+- **OpenCode sessions hear about toolkit updates.** The OpenCode adapter answers the shared plugin's new `notice` event with the same text a Claude or Codex session start prints: a failed or unfinished update, and a newer release (once per version). It takes effect once the bundled core is updated to a version whose plugin asks for it; an older plugin never asks, and nothing changes.
+- **`x4run play` starts X4 for the user to play, through the same queue.** It records the game and returns at once, so it works from any coding agent; it never closes the game. While the game runs, other launches refuse. Its queue turn is handed to the game (`bind_play`, when the queue program has it), so the turn frees about a minute after the user closes X4 instead of after the queue's 30-minute quiet period. After the user closes it, the next `x4run` launch clears the leftover record itself. Saves are not backed up or compared in this mode.
+- **A launcher waiting in the shared queue frees a stale turn itself.** While a slot is held, x4run asks the queue's own stale-release rule once a minute; the queue releases only a claim it reports quiet-releasable (holder gone, no game or VR running, quiet for its quiet period). A turn left by a finished play session or a driver that died no longer needs a person to clear it.
+
+- **x4run can request a named save at startup.** With a compatible helper, it checks the backed-up slot and waits for world readiness before running the test command. The startup flow is qualified offline.
+
+- **x4run verifies a save backup before launching.** It compares save bytes and membership after exit, reports changes, and retains a recovery receipt.
+
+- **Closed output pipes finish quietly.** Commands keep their exit status and finish state changes when a stdout reader leaves.
+
+- **A report that left files out exits 3, not 0.** `x4similar` and a two-way `x4diff` printed a NOT COMPARED list and still exited 0, so a script, gate or agent reading the exit code took a partial answer for a complete one. They now exit 3 ("answered, but part of the input was not examined"), the code `x4fresh` and `x4similar --geometry` already use; an unreadable `content.xml` counts for `x4diff`. Each tool's `--help` now lists its exit codes. `gates/similar_audit.py` reads 3 as a partial report and says so.
+  - Upgrade: a script that treats any non-zero exit from these two tools as a failure should accept 3 and read the NOT COMPARED list.
+
 ## v4.3.2
 
 - **Upgrades keep custom mod sources and XRCatTool paths.** The Bash and PowerShell installers preserve existing `X4_MODS` and `XRCATTOOL` values when the upgrade has no replacement. ([#36](https://github.com/WingedGuardian/x4-ai-toolkit/issues/36))

@@ -190,7 +190,7 @@ fi
 # toggle. Its canonical root path now receives a separate advisory below; other
 # profile files still confirm. Advisories accumulate and never mask later blocks.
 if true; then
-  x4_file_name_match '(^|[/\\])content\.xml$' && advise "MOD MANIFEST: $FILE_PATH controls what this mod loads, its id, version and dependencies. A wrong id makes every dependent mod report MISSING, and `save=\"1\"` bakes the mod into save files. Allowed without confirmation (user decision 2026-08-29) -- so check the change yourself rather than expecting a prompt."
+  x4_file_name_match '(^|[/\\])content\.xml$' && advise "MOD MANIFEST: $FILE_PATH controls what this mod loads, its id, version and dependencies. A wrong id makes every dependent mod report MISSING, and save=\"1\" bakes the mod into save files. Allowed without confirmation (user decision 2026-08-29) -- so check the change yourself rather than expecting a prompt."
 fi
 
 # === ADVISORY — editing the DEPLOYED .claude/ instead of its source (2026-09-13) ===

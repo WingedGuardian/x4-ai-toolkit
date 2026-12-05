@@ -1,0 +1,244 @@
+"""Bind one x4run save load to its backup, process, profile and world readiness."""
+from __future__ import annotations
+
+import json
+import re
+from dataclasses import asdict
+from datetime import datetime, timezone
+from pathlib import Path
+
+from . import _livesave, _paths, _x4runsaves, _x4runshot
+from ._livepersistence import _file, _route
+from ._livepipe import LivePipe, LiveQueryDegraded, LiveQueryUnavailable
+from ._livepeerprofile import ProfilePeer
+from ._livesession import SessionUnavailable
+from ._livestartmenu import (
+    MANUAL_SAVE_SLOT, SAVE_LOAD_SCOPE, ConversationAuthority, StartClient, UIStartPipe, digest,
+)
+
+
+class SaveLoadUnavailable(ValueError):
+    """The selected save or the bound startup provider could not be qualified."""
+
+
+def _selected_input(folder, slot, inventory):
+    matches = [name for name in inventory if name.casefold() in (slot + ".xml", slot + ".xml.gz")]
+    if len(matches) != 1 or "sha256" not in inventory[matches[0]]:
+        raise SaveLoadUnavailable(f"expected one backed-up file for {slot}")
+    relative = matches[0]
+    current = [p.name for p in folder.iterdir() if p.name.casefold() in (slot + ".xml", slot + ".xml.gz")]
+    if current != [relative]:
+        raise SaveLoadUnavailable(f"{slot} membership changed after backup")
+    expected = inventory[relative]
+    got = _file(folder / relative, _livesave.MAX_FILE_BYTES)
+    if (got["size"], got["sha256"]) != (expected["size"], expected["sha256"]):
+        raise SaveLoadUnavailable(f"{slot} changed after its save backup")
+    return expected["sha256"]
+
+
+#: R2 (design 2026-12-05): x4run never answers a dialog. Said with every dialog it names.
+NEVER_ANSWERS = ("x4run never answers a dialog: answer it in the game, or start the test profile once by hand so "
+                 "it stops appearing")
+
+
+def _entry_text(entry):
+    """One blocking entry from the helper, as words. Unknown shapes are named as such, never dropped."""
+    if not isinstance(entry, dict):
+        return "an unreadable entry"
+    kind, menu = entry.get("kind"), entry.get("menu") or "?"
+    if kind == "dialog":
+        said = f"{menu} '{entry['mode']}'" if entry.get("mode") else menu
+        if entry.get("text_known") and entry.get("title"):
+            buttons = entry.get("buttons") or []
+            said += f', "{entry["title"]}"' + (f" [{' / '.join(map(str, buttons))}]" if buttons else "")
+        texts = entry.get("texts") or []
+        if texts:
+            said += ": " + " / ".join(f'"{t}"' for t in texts)
+        return said
+    if kind == "question":
+        texts = entry.get("texts") or []
+        return f'a question on {menu}' + (f': "{texts[0]}"' if texts else "")
+    if kind == "transition":
+        return f"a {menu} transition still running"
+    if kind == "menu":
+        return f"the menu {menu}"
+    return f"something the helper could not read ({entry.get('reason') or kind})"
+
+
+def describe_blocking(observed):
+    """What the helper said blocks the start menu, as one sentence, or None when it reported nothing."""
+    entries = observed.get("blocking") if isinstance(observed, dict) else None
+    entries = entries if isinstance(entries, list) else []       # an empty Lua table may arrive as {}
+    if not entries:
+        return None
+    dialogs = [e for e in entries if isinstance(e, dict) and e.get("kind") in ("dialog", "question")]
+    head = "the start menu is behind a dialog" if dialogs else "the start menu is blocked"
+    said = f"{head}: " + "; ".join(_entry_text(e) for e in entries)
+    if observed.get("blocking_truncated"):
+        said += "; and more"
+    return said + (f". {NEVER_ANSWERS}" if dialogs else "")
+
+
+class SaveLoader:
+    def __init__(self, game_root, state_dir, approval, *, timeout, clock, sleep, capture=None):
+        target = re.fullmatch(rf"({MANUAL_SAVE_SLOT})(?:\.xml(?:\.gz)?)?", approval.target, re.I)
+        if not target or approval.mode != "load-save":
+            raise SaveLoadUnavailable("load-save requires an approved manual slot such as save_010")
+        folder = _paths.profile()
+        if folder is None or not re.fullmatch(r"[0-9]{1,20}", folder.name):
+            raise SaveLoadUnavailable("load-save needs an explicitly configured numeric X4 profile")
+        save_dir = _paths.savegames()
+        if save_dir is None:
+            raise SaveLoadUnavailable("load-save needs a configured X4 save folder")
+        self.slot = target[1].lower()
+        selected = [p for p in save_dir.iterdir() if p.name.casefold() in
+                    (self.slot + ".xml", self.slot + ".xml.gz")]
+        if len(selected) != 1 or not selected[0].is_file():
+            raise SaveLoadUnavailable(f"expected one local file for {self.slot}")
+        bundle = game_root / "extensions/x4_toolkit_helper/ui/live_automation_bundle.lua"
+        try:
+            with bundle.open("rb") as stream:
+                source = stream.read(16 * 1024 * 1024 + 1)
+        except OSError as exc:
+            raise SaveLoadUnavailable("the installed helper has no startup save-load bundle") from exc
+        builds = re.findall(rb'^local BUILD = "([0-9a-f]{64})"\r?$', source, re.M)
+        if len(source) > 16 * 1024 * 1024 or len(builds) != 1 or b"X4RUN_STARTMENU_LOAD_V1" not in source:
+            raise SaveLoadUnavailable("the installed helper does not declare the startup save-load capability")
+        self.build = builds[0].decode("ascii")
+        self.profile_id = folder.name
+        self.approval = approval
+        self.image = game_root / "X4.exe"
+        self.state_dir = state_dir
+        self.clock, self.sleep, self.timeout = clock, sleep, timeout
+        # R4: a screenshot of the game window on every failed load. Injected in tests (FakeX4.capture).
+        self.capture = capture if capture is not None else _x4runshot.capture
+        self.pipe = UIStartPipe(timeout=min(5.0, timeout))
+
+    def __enter__(self):
+        # The menu-side client can start before X4.exe has been recorded.
+        try:
+            self.pipe.open()
+        except (OSError, LiveQueryUnavailable) as exc:
+            raise SaveLoadUnavailable(f"could not open the startup pipe: {exc}") from exc
+        return self
+
+    def __exit__(self, *exc):
+        self.pipe.close()
+
+    def _remaining(self, deadline):
+        remaining = deadline - self.clock()
+        if remaining <= 0:
+            why = getattr(self, "_blocked", None)
+            raise SaveLoadUnavailable("timed out waiting for the startup save-load route" + (f"; {why}" if why else ""))
+        return remaining
+
+    def _note_blocking(self, journal, observed):
+        """Keep what the helper last said about the start menu (R2), and journal every blocking list it reports."""
+        said = describe_blocking(observed)
+        if said:
+            line = {"t": self.clock(), "status": observed.get("status"), "page": observed.get("page"),
+                    "blocking": observed.get("blocking"), "truncated": observed.get("blocking_truncated")}
+            with open(journal / "blocking.jsonl", "a", encoding="utf-8") as out:
+                out.write(json.dumps(line, sort_keys=True) + "\n")
+            self._blocked = said
+        elif observed.get("status") == "REFUSED":
+            self._blocked = f"the helper refused to read the start menu: {observed.get('reason') or 'no reason given'}"
+        elif observed.get("status") == "OBSERVED" and observed.get("page") not in (None, "main"):
+            self._blocked = f"the start menu stayed on the page '{observed.get('page')}', not the main page"
+        else:
+            self._blocked = None
+
+    @staticmethod
+    def _require_owned_peer(peer, expected):
+        epoch = datetime(1601, 1, 1, tzinfo=timezone.utc)
+        age = datetime.fromisoformat(expected.started) - epoch
+        creation_us = (age.days * 86400 + age.seconds) * 1_000_000 + age.microseconds
+        if peer["pid"] != expected.pid or int(peer["creation_filetime"]) // 10 != creation_us:
+            raise SaveLoadUnavailable("pipe client is not the game launched by this run")
+
+    def load(self, state):
+        """Request the approved save and wait for a live player. On any failure, a screenshot of the game window
+        (R4) is attempted and its outcome added to the error as a note: a path, or why none was taken."""
+        try:
+            return self._load(state)
+        except (SaveLoadUnavailable, SessionUnavailable) as exc:
+            if state.process is not None:
+                shot = self.capture(state.process, self.state_dir, state.run_id, "stall")
+                exc.add_note(_x4runshot.describe(shot))
+            raise
+
+    def _load(self, state):
+        deadline = self.clock() + self.timeout
+        path = _x4runsaves.receipt_path(self.state_dir, state.run_id)
+        receipt = _x4runsaves._read_receipt(path)
+        if state.approval != self.approval or not state.save_receipt or not receipt.get("transaction"):
+            raise SaveLoadUnavailable("verified save receipt and launch approval are required")
+        if state.process is None:
+            raise SaveLoadUnavailable("the driver did not own a game process")
+        folder = Path(receipt["folder"])
+        evidence = {"run_id": state.run_id, "backup": receipt["transaction"],
+                    "sha256": _selected_input(folder, self.slot, receipt["files"]),
+                    "approval": asdict(state.approval)}
+        parent = _route(self.state_dir, directory=True) / "startup-loads"
+        parent.mkdir(exist_ok=True)
+        journal = _route(parent, directory=True) / state.run_id
+        journal.mkdir()
+        self.pipe.wait_for_game(self._remaining(deadline))
+
+        def decide(context):
+            if (context["scope"], context["slot"], context["evidence"]) != (SAVE_LOAD_SCOPE, self.slot, evidence):
+                raise SessionUnavailable("load request differs from this run's approval")
+            if _selected_input(folder, self.slot, receipt["files"]) != evidence["sha256"]:
+                raise SessionUnavailable("approved save changed before dispatch")
+            return {"source": "AGENT_RECORDED_CONVERSATION", "reference": self.approval.approved_by,
+                    "scope": SAVE_LOAD_SCOPE, "context_sha256": digest(context)}
+
+        authority = ConversationAuthority(journal, decide)
+        try:
+            client = StartClient.connect(self.pipe, journal, image=self.image, profile_id=self.profile_id,
+                                         build=self.build, authority=authority, desktop=self.approval.desktop,
+                                         focus="foreground")
+        except SessionUnavailable as exc:
+            # Only a TRANSPORT failure means nothing answered (2026-12-03 19:44): the helper is not running at the
+            # menu, or something the game draws outside its UI scripts holds it. A reply that failed its checks
+            # (another build, process or profile) did answer, and keeps its own message.
+            if not isinstance(exc.__cause__, (TimeoutError, OSError)):
+                raise
+            raise SaveLoadUnavailable("the helper never answered on the startup pipe: it is not running at the "
+                                      "main menu, or a dialog the game draws outside its UI scripts is holding "
+                                      "the menu") from exc
+        expected = client.identity()["peer"]
+        self._require_owned_peer(expected, state.process)
+        while True:
+            self.pipe.timeout = min(5.0, self._remaining(deadline))
+            observed = client.observe()
+            self._note_blocking(journal, observed)
+            if observed.get("status") == "OBSERVED" and observed.get("page") == "main" and client.load_candidate(self.slot):
+                break
+            self.sleep(min(0.25, self._remaining(deadline)))
+        self._blocked = None
+        self.pipe.timeout = min(5.0, self._remaining(deadline))
+        request_id = client.request_save_load(self.slot, evidence)
+        # Keep the startup pipe open until the world answers (closed in __exit__). The helper runs the native
+        # load ~0.2 s after acknowledging it and polls this pipe every ~0.1 s; a closed pipe faults its pump,
+        # which retires the menu adapter, so the delayed load then refuses ("adapter disposed") and no load
+        # ever starts. MEASURED in a real run 2026-12-03 20:10 (debug.txt X4TOOLKIT_STARTUP_LOAD_UNCERTAIN).
+
+        # The UI acknowledgement only confirms dispatch. A live player in the
+        # same process is the independent signal that a world was reached.
+        try:
+            with LivePipe(timeout=min(5.0, self._remaining(deadline))) as world:
+                world.wait_for_game(self._remaining(deadline))
+                world_peer = ProfilePeer(world._h, self.image, self.profile_id)
+                if world_peer() != expected:
+                    raise SaveLoadUnavailable("world pipe is not the same approved game process")
+                while True:
+                    world.timeout = min(5.0, self._remaining(deadline))
+                    reply = world.ask("player")
+                    if reply.ok and any(re.fullmatch(r"playerid=[1-9][0-9]*ULL", field) for field in reply.fields):
+                        if world_peer() != expected:
+                            raise SaveLoadUnavailable("world process changed during readiness verification")
+                        return f"startup requested {self.slot} ({request_id}); a live player answered in the owned X4 process"
+                    self.sleep(min(0.25, self._remaining(deadline)))
+        except (LiveQueryUnavailable, LiveQueryDegraded) as exc:
+            raise SaveLoadUnavailable(f"world pipe could not verify readiness: {exc}") from exc

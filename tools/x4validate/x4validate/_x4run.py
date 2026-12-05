@@ -36,7 +36,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from threading import local
 
-from . import _harness, _paths
+from . import _harness, _paths, _x4runload, _x4runsaves
 
 #: Flag every child process is started with. 0 where the platform has no such flag, so the
 #: module still imports on a non-Windows host (the logic is tested there through the fake).
@@ -204,7 +204,10 @@ class ExitWatch:
 
 #: The launch modes a user can approve. One is named in every approval, so an approval for a
 #: menu-only run can never be mistaken for one that loads a save.
-APPROVAL_MODES = ("menu-only", "load-save", "new-game")
+APPROVAL_MODES = ("menu-only", "load-save", "new-game", "play")
+
+#: The modes `x4run run` accepts: `play` belongs to `x4run play` alone (it never closes the game).
+RUN_MODES = ("menu-only", "load-save", "new-game")
 
 #: The phases a recorded run moves through.
 PHASES = ("starting", "running", "closing")
@@ -262,6 +265,7 @@ class RunState:
     phase: str
     process: ProcessInfo | None
     started_at: str
+    save_receipt: bool = False
 
 
 def require_approval(a: Approval | None) -> Approval:
@@ -357,9 +361,15 @@ def _state_from(data: object) -> RunState:
     phase = _str(data, "phase", "state")
     if phase not in PHASES:
         raise ValueError(f"phase {phase!r} is not one of {', '.join(PHASES)}")
-    return RunState(run_id=_str(data, "run_id", "state"), approval=approval, phase=phase,
+    run_id = _str(data, "run_id", "state")
+    save_receipt = data.get("save_receipt", False)
+    if type(save_receipt) is not bool:
+        raise ValueError("state.save_receipt is not a boolean")
+    if save_receipt:
+        _x4runsaves.receipt_path(Path(), run_id)
+    return RunState(run_id=run_id, approval=approval, phase=phase,
                     process=_process_from(data.get("process")),
-                    started_at=_str(data, "started_at", "state"))
+                    started_at=_str(data, "started_at", "state"), save_receipt=save_receipt)
 
 
 def _encode(state: RunState) -> bytes:
@@ -677,7 +687,8 @@ def _forward_steam(argv, *, timeout, **options):
 
 def start(game_root: Path, approval: Approval | None, store: StateStore, *,
           run=subprocess.run, sleep=time.sleep, clock=time.monotonic,
-          timeout_s: float = START_TIMEOUT_S) -> RunState:
+          timeout_s: float = START_TIMEOUT_S, protect_saves: bool = False, profile_id: str | None = None,
+          say=None) -> RunState:
     """Start X4 through Steam ONCE, wait for its process, record it. Never retries.
 
     Order: approval (before any call at all) -> the launch argv (a game root too shallow to
@@ -717,6 +728,10 @@ def start(game_root: Path, approval: Approval | None, store: StateStore, *,
             f"cannot find the Steam folder above the game root {str(game_root)!r} (the game "
             f"root must sit three folders below it). Refused: nothing was started and no run "
             f"record was written.") from None
+    if profile_id is not None:
+        if not re.fullmatch(r"[0-9]{1,20}", profile_id):
+            raise before_launch("invalid startup profile identity")
+        argv += ["-personalfolderid", profile_id]
     own_exe = Path(game_root) / _GAME_EXE
 
     # A failed read refuses the start (the third state is never "no game"). In particular a
@@ -733,6 +748,9 @@ def start(game_root: Path, approval: Approval | None, store: StateStore, *,
         raise before_launch(
             f"{_GAME_EXE} is already running (pid {pids}). Refused: nothing was started and no "
             f"run record was written.")
+    # No X4.exe runs: a finished `x4run play` session's leftover record can go (user decision
+    # 2026-12-04: play must not depend on the starting agent staying open).
+    _settle_play_record(store, run, sleep, say)
 
     # With no Steam running, `steam.exe -applaunch` may itself become the client.
     try:
@@ -753,6 +771,20 @@ def start(game_root: Path, approval: Approval | None, store: StateStore, *,
 
     state = RunState(run_id=uuid.uuid4().hex, approval=approval, phase="starting", process=None,
                      started_at=_utc_now().isoformat())
+    if protect_saves:
+        if store.read() is not None:
+            raise UnfinishedRun(f"a run record already exists at {store.path}; use x4run stop or forget")
+        try:
+            receipt = _x4runsaves.prepare(game_root, store.folder, state.run_id)
+        except (OSError, ValueError, _harness.HarnessMissing) as exc:
+            raise before_launch(f"save backup could not be verified: {exc}; nothing was started") from exc
+        try:
+            running = read_processes(run, name=_GAME_EXE, sleep=sleep)
+        except ProcessReadError as exc:
+            raise before_launch(f"could not verify X4 is idle after backup: {exc}; receipt at {receipt}") from exc
+        if running:
+            raise before_launch(f"X4 started during save backup; receipt at {receipt}")
+        state.save_receipt = True
     store.begin(state)  # UnfinishedRun (a record exists) propagates unwrapped
     problem = _verify_steam_client(steam[0], run)
     if problem:
@@ -916,6 +948,7 @@ class CloseReport:
     method: str
     steps: tuple[str, ...]
     remaining: tuple[ProcessInfo, ...] | None
+    save_check: str | None = None
 
 
 class _Reader:
@@ -1043,8 +1076,11 @@ def _close_locked(state, store, run, sleep, clock, grace_s, kill_wait_s, hold_s)
             return None
         return tuple(read.latest)
 
-    def report(closed: bool, method: str, remaining) -> CloseReport:
-        return CloseReport(closed, method, tuple(steps), remaining)
+    def report(closed: bool, method: str, remaining, save_check=None) -> CloseReport:
+        if state.save_receipt and not closed:
+            note(f"save comparison: unknown; receipt at {_x4runsaves.receipt_path(store.folder, state.run_id)}")
+            save_check = "unknown"
+        return CloseReport(closed, method, tuple(steps), remaining, save_check)
 
     if rec is None:
         read()
@@ -1057,8 +1093,18 @@ def _close_locked(state, store, run, sleep, clock, grace_s, kill_wait_s, hold_s)
         return report(False, "unclosed", rem())
 
     def finish_gone(method: str, remaining) -> CloseReport:
+        save_check = None
+        if state.save_receipt:
+            outcome = _x4runsaves.finish(store.folder, state.run_id, idle=lambda: read() == [])
+            for line in outcome.details:
+                note(line)
+            save_check = outcome.status
+            remaining = rem()
+            if save_check == "unknown":
+                note("the run record was kept so x4run stop can retry the save comparison")
+                return report(True, method, remaining, save_check)
         note(f"the recorded process (pid {rec.pid}) is gone; {_clear_note(store, state.run_id)}")
-        return report(True, method, remaining)
+        return report(True, method, remaining, save_check)
 
     def keep(why: str, remaining) -> CloseReport:
         note(f"{why}; the run record was KEPT (phase closing)")
@@ -1264,10 +1310,22 @@ def _check_cycle_args(close_kw: dict, ready_timeout_s, command_timeout_s) -> Non
             _check_seconds(label, value)
 
 
+def _cause_chain(exc: BaseException) -> str:
+    """The message, notes and every chained cause, so an outer 'uncertain' never hides what failed underneath."""
+    parts, seen = [], set()
+    while exc is not None and id(exc) not in seen:
+        seen.add(id(exc))
+        text = f"{type(exc).__name__}: {exc}" if parts else str(exc)
+        notes = "; ".join(getattr(exc, "__notes__", ()))
+        parts.append(text + (f" [{notes}]" if notes else ""))
+        exc = exc.__cause__ or exc.__context__
+    return " <- ".join(parts)
+
+
 def run_cycle(game_root: Path, approval: Approval | None, store: StateStore, command: list[str],
               *, ready_probe, run=subprocess.run, sleep=time.sleep, clock=time.monotonic,
               ready_timeout_s: float = 300.0, command_timeout_s: float = 3600.0,
-              **close_kw) -> CycleReport:
+              protect_saves: bool = False, world_loader=None, **close_kw) -> CycleReport:
     """Start the game, wait until it is ready, run `command`, ALWAYS close the game.
 
     `command` is an argv list, started hidden (`creationflags=NO_WINDOW`), never through a
@@ -1290,15 +1348,28 @@ def run_cycle(game_root: Path, approval: Approval | None, store: StateStore, com
     approval = require_approval(approval)
     _check_command(command)
     _check_cycle_args(close_kw, ready_timeout_s, command_timeout_s)
-    with store._locked():
+    if protect_saves:
+        try:
+            _x4runsaves.resolve(game_root, store.folder)
+        except (OSError, ValueError, _harness.HarnessMissing) as exc:
+            raise StartRefused(f"save backup could not be verified: {exc}; nothing was started",
+                               launch_attempted=False) from exc
+    with store._locked(), ExitStack() as stack:
+        if world_loader is not None:
+            try:
+                stack.enter_context(world_loader)
+            except _x4runload.SaveLoadUnavailable as exc:
+                raise StartRefused(str(exc), launch_attempted=False) from exc
         return _run_cycle_locked(game_root, approval, store, command, ready_probe, run, sleep,
-                                 clock, ready_timeout_s, command_timeout_s, close_kw)
+                                 clock, ready_timeout_s, command_timeout_s, close_kw, protect_saves, world_loader)
 
 
 def _run_cycle_locked(game_root, approval, store, command, ready_probe, run, sleep,
-                      clock, ready_timeout_s, command_timeout_s, close_kw):
+                      clock, ready_timeout_s, command_timeout_s, close_kw, protect_saves, world_loader):
     try:
-        state = start(game_root, approval, store, run=run, sleep=sleep, clock=clock)
+        state = start(game_root, approval, store, run=run, sleep=sleep, clock=clock,
+                      protect_saves=protect_saves,
+                      profile_id=world_loader.profile_id if world_loader is not None else None)
     except StartRefused as exc:
         notes = [str(exc)]
         if store.path.exists():
@@ -1326,7 +1397,14 @@ def _run_cycle_locked(game_root, approval, store, command, ready_probe, run, sle
         except OSError as exc:
             notes.append(f"the command's output files in {store.folder} could not be opened "
                          f"({exc}); the command will not be run")
-        ready = _wait_ready(ready_probe, sleep, clock, ready_timeout_s, notes)
+        if world_loader is not None:
+            try:
+                notes.append(world_loader.load(state))
+                ready = True
+            except (OSError, ValueError, RuntimeError) as exc:
+                notes.append(f"automatic save load or world readiness could not be verified: {_cause_chain(exc)}")
+        else:
+            ready = _wait_ready(ready_probe, sleep, clock, ready_timeout_s, notes)
         if ready and opened:
             try:
                 res = run(command, stdin=subprocess.DEVNULL, stdout=out_fh, stderr=err_fh,
@@ -1358,10 +1436,16 @@ def _run_cycle_locked(game_root, approval, store, command, ready_probe, run, sle
                 f"`x4run stop`; if that cannot read the record, check for a running X4.exe by "
                 f"hand and then use `x4run forget`."
                 + (f" The error being handled when the close failed: {pending!r}." if pending is not None else ""))
+            if state.save_receipt:
+                receipt = _x4runsaves.receipt_path(store.folder, state.run_id)
+                close_exc.add_note(f"x4run: save comparison: unknown; receipt at {receipt}")
             raise
         if pending is not None and hasattr(pending, "add_note"):
             pending.add_note("x4run: the game was closed afterwards" if close_report.closed
                              else "x4run: " + _unclosed_note(close_report))
+            if state.save_receipt:
+                receipt = _x4runsaves.receipt_path(store.folder, state.run_id)
+                pending.add_note(f"x4run: save comparison: {close_report.save_check or 'unknown'}; receipt at {receipt}")
     if not close_report.closed:
         notes.append(_unclosed_note(close_report))
     if opened:
@@ -1461,3 +1545,74 @@ def _forget_locked(store: StateStore, run, sleep, now) -> str:
         raise ForgetRefused(f"the run record {store.path} could not be removed: {exc}") from exc
     return (f"removed the run record {store.path} ({what}) after a read showed no "
             f"{_GAME_EXE} running")
+
+
+# ======================================================================= section: play
+
+#: Seconds between the extra reads that confirm a leftover play session's game has closed.
+PLAY_SETTLE_PAUSE_S = 1.0
+
+
+@dataclass(frozen=True)
+class PlayReport:
+    """What `play` did: the game it started and recorded. The driver does not wait for it."""
+
+    process: ProcessInfo
+
+
+def _settle_play_record(store: StateStore, run, sleep, say) -> None:
+    """Clear the record a finished `x4run play` left, once its game has provably closed.
+
+    Called under the store lock by `start`, after one successful read showed no X4.exe at all.
+    Only a parseable record whose approval mode is `play`, phase `running`, with a recorded
+    process, is touched: every other record still needs `x4run stop` or `forget`. The game must
+    be absent on `EXIT_MISSES` consecutive successful reads (`ExitWatch`); a failed read leaves
+    the record, and the caller's own checks then refuse as before.
+    """
+    try:
+        state = store.read()
+    except (CorruptState, InvalidState, OSError):
+        return  # silent-ok: an unreadable record is left in place; the caller's begin() then refuses and names it
+    if (state is None or state.approval.mode != "play" or state.phase != "running"
+            or state.process is None):
+        return
+    watch = ExitWatch(state.process)
+    for i in range(EXIT_MISSES):
+        if i:
+            sleep(PLAY_SETTLE_PAUSE_S)
+        try:
+            procs = read_processes(run, name=_GAME_EXE, sleep=sleep)
+        except ProcessReadError:
+            return  # silent-ok: a failed read keeps the record (never an exit); the caller's own reads then refuse
+        if watch.observe(procs):
+            store._clear_locked()
+            if say:
+                say(f"x4run: cleared the record of the finished play session (X4 pid "
+                    f"{state.process.pid} has closed)")
+            return
+
+
+def play(game_root: Path, approval: Approval | None, store: StateStore, *, run=subprocess.run,
+         sleep=time.sleep, clock=time.monotonic, say=print) -> PlayReport:
+    """Start X4 for the USER to play, record it, and return. The game is never closed.
+
+    User decisions 2026-12-04: a launch the user asks for still goes through the shared launch
+    queue (the caller holds the queue turn around this call), and it must work from any coding
+    agent, including ones that cut off a long-running command. So the driver does NOT wait for
+    the game: it starts it exactly as `run` does (`start`, one Steam launch call, the process
+    recorded), leaves the run record in place and returns. While the game runs, every other
+    launch refuses (`X4.exe` is running) and the queue holds other launchers back. Once the user
+    has closed the game, the next `x4run` launch clears the leftover record itself
+    (`_settle_play_record`), and the caller's retained queue turn becomes releasable under the
+    queue's own quiet rule. Saves are neither backed up nor compared: play changes them on purpose.
+    """
+    approval = require_approval(approval)
+    if approval.mode != "play":
+        raise UnapprovedLaunch(f"`play` needs an approval in mode 'play', not {approval.mode!r}")
+    with store._locked():
+        state = start(game_root, approval, store, run=run, sleep=sleep, clock=clock, protect_saves=False,
+                      say=say)
+    say(f"x4run: X4 is running (pid {state.process.pid}, started {state.process.started}). It stays open "
+        f"until you close it. Nothing waits for it: the next x4run launch clears this record once the "
+        f"game has closed.")
+    return PlayReport(state.process)

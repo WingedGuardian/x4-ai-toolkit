@@ -50,7 +50,7 @@ import sys
 import uuid
 from pathlib import Path
 
-from . import __version__, _livedump, _paths, _registry
+from . import _closedpipe, __version__, _livedump, _paths, _registry
 
 
 def _fmt_rc(msg: str, rc: int) -> int:
@@ -2664,6 +2664,7 @@ def cmd_harvest(pipe: str | None, timeout: float, out_file: str | None = None,
 
 
 @_paths.refuses_unconfigured
+@_closedpipe.quiet_exit(finish=True)
 def main(argv: list[str] | None = None) -> int:
     import argparse
 

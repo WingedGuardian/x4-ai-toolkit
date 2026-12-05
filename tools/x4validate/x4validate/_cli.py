@@ -8,7 +8,7 @@ import sys
 from dataclasses import asdict
 from pathlib import Path
 
-from . import _check, _merge, _paths
+from . import _closedpipe, _check, _merge, _paths
 from x4validate import _paths, __version__
 
 _SEV_ORDER = {"error": 0, "warn": 1, "info": 2}
@@ -34,6 +34,7 @@ def default_debug_log(profile: str) -> Path:
 
 
 @_paths.refuses_unconfigured
+@_closedpipe.quiet_exit(finish=True)
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(
         prog="x4validate",

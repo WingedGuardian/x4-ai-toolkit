@@ -31,7 +31,7 @@ import sys
 import time
 from datetime import datetime, timezone
 
-from . import _paths
+from . import _closedpipe, _paths, _x4runload, _x4runqueue, _x4runsaves, _x4runshot
 from . import __version__
 from ._x4run import (
     Approval,
@@ -47,10 +47,11 @@ from ._x4run import (
     StopCannotRead,
     UnapprovedLaunch,
     UnfinishedRun,
-    APPROVAL_MODES,
+    RUN_MODES,
     COMMAND_TAIL_BYTES,
     FORGET_MIN_AGE_S,
     forget,
+    play,
     read_processes,
     require_approval,
     run_cycle,
@@ -145,10 +146,10 @@ def build_parser() -> argparse.ArgumentParser:
     pr.add_argument("--exclusive-launch", required=True, action="store_true",
                     help="record the user's agreement that nobody else will launch X4 "
                          "until the driver records the process or the launch attempt ends")
-    pr.add_argument("--mode", required=True, choices=APPROVAL_MODES,
+    pr.add_argument("--mode", required=True, choices=RUN_MODES,
                     help="the approved launch mode")
     pr.add_argument("--target", required=True, metavar="WHAT",
-                    help="the approved save or new game to reach (e.g. 'main menu' for menu-only)")
+                    help="the approved manual slot for load-save (e.g. save_010), or the approved launch target")
     pr.add_argument("--desktop", required=True, metavar="WHERE",
                     help="the desktop the user approved; only 'main' is accepted: "
                          + _DESKTOP_REFUSAL)
@@ -181,6 +182,37 @@ def build_parser() -> argparse.ArgumentParser:
                          "terminate comes 60 s after the window-close request, which cuts short "
                          "a crash dump in progress; use >= 600 when a dump writer such as "
                          "procdump is attached)")
+
+    pp = sub.add_parser(
+        "play", help="start X4 through the launch queue for the USER to play; never closes it",
+        description="Start X4 through Steam, through the shared launch queue like `run`, record it and "
+                    "return. The driver never closes the game and does not wait for it, so it works from "
+                    "any coding agent. While the game runs, other launches refuse and the queue holds other "
+                    "launchers back; after the user closes it, the next x4run launch clears the leftover "
+                    "run record, and the queue turn frees under the queue's own quiet rule. Saves are not "
+                    "backed up or compared (play changes them on purpose).",
+        epilog="exit: 0 the game started and was recorded; 2 refused before any launch call, nothing "
+               "started; 1 a launch call was made and no game was recorded (check by hand: "
+               "`x4run status`).",
+        formatter_class=argparse.RawDescriptionHelpFormatter)
+    pp.add_argument("--approved-by", required=True, metavar="WHO",
+                    help="who asked for this launch, and where (e.g. 'user, chat 2026-12-04'); recorded "
+                         "verbatim, never verified")
+    pp.add_argument("--exclusive-launch", required=True, action="store_true",
+                    help="record the agreement that nobody else will launch X4 until the driver records "
+                         "the process or the launch attempt ends")
+    pp.add_argument("--desktop", required=True, metavar="WHERE",
+                    help="only 'main' is accepted: " + _DESKTOP_REFUSAL)
+
+    sub.add_parser(
+        "screenshot", help="a screenshot of the recorded game's window; no focus change, no input",
+        description="Capture the client area of the recorded game's window (the run record's pid AND "
+                    "start time must match the running process) with PrintWindow and write a PNG under "
+                    "the x4run state folder, screenshots/<run_id>/manual-<n>.png. It never focuses, "
+                    "restores or sends input to the window. A minimized window, a blank frame (a "
+                    "renderer PrintWindow cannot see) or no unique window is reported and nothing is "
+                    "kept. The screenshots of the last 10 runs are kept; older ones go to the Recycle "
+                    "Bin. Exit 0 with a picture, 2 without one.")
 
     sub.add_parser(
         "forget", help="remove the run record, only after a read shows no X4.exe running",
@@ -306,6 +338,10 @@ def _cmd_status(store: StateStore, run, sleep, io: _Io) -> int:
             io.say(f"run record: {store.path}")
             io.say(f"  run_id: {state.run_id}")
             io.say(f"  phase: {state.phase}")
+            if state.save_receipt:
+                io.say(f"  save receipt: {_x4runsaves.receipt_path(store.folder, state.run_id)}")
+            else:
+                io.say("  save receipt: unavailable for this run record")
             if state.process is None:
                 io.say("  process: none recorded (the game had not been seen yet)")
             else:
@@ -349,9 +385,13 @@ def _cmd_run(args, command, *, run, sleep, clock, game_root, store, ready_probe,
                "`x4run run ... -- python my_check.py`; nothing was started")
         return 2
     probe = ready_probe if ready_probe is not None else stub_ready_probe
+    automatic_load = approval.mode == "load-save"
     if args.no_ready_check:
+        if automatic_load:
+            io.err("x4run: load-save requires world readiness; remove --no-ready-check")
+            return 2
         probe = lambda: True  # noqa: E731 - the documented escape from the unwired probe
-    elif probe is stub_ready_probe:
+    elif probe is stub_ready_probe and not automatic_load:
         io.err(f"x4run: refused: the readiness probe is {NOT_WIRED}; nothing was started. "
                "Pass --no-ready-check to treat the game as ready once its process appears.")
         return 2
@@ -366,14 +406,24 @@ def _cmd_run(args, command, *, run, sleep, clock, game_root, store, ready_probe,
         io.err("x4run: refused: the game root cannot be resolved (set X4_GAME or configure "
                "the toolkit); nothing was started")
         return 2
+    world_loader = None
+    if automatic_load:
+        try:
+            world_loader = _x4runload.SaveLoader(root, store.folder, approval, timeout=args.ready_timeout,
+                                                 clock=clock, sleep=sleep)
+        except (OSError, ValueError) as exc:
+            io.err(f"x4run: refused: {exc}; nothing was started")
+            return 2
     io.say(f"approval: by {approval.approved_by}; mode {approval.mode}; target "
            f"{approval.target}; desktop {approval.desktop}; recorded_at {approval.recorded_at}")
     io.say(f"launch window: exclusive by agreement. Game folder: {root}")
     try:
-        report = run_cycle(root, approval, store, list(command), ready_probe=probe,
-                           run=run, sleep=sleep, clock=clock,
-                           ready_timeout_s=args.ready_timeout,
-                           command_timeout_s=args.command_timeout, hold_s=args.hold)
+        with _x4runqueue.shared_turn(approval, store.path, say=io.say, sleep=sleep):
+            report = run_cycle(root, approval, store, list(command), ready_probe=probe,
+                               run=run, sleep=sleep, clock=clock,
+                               ready_timeout_s=args.ready_timeout,
+                               command_timeout_s=args.command_timeout, hold_s=args.hold,
+                               protect_saves=True, world_loader=world_loader)
     except (Exception, KeyboardInterrupt) as exc:  # every outcome becomes a message and a code
         return _failure(exc, io)
     text = _format_cycle(report, ready_checked=not args.no_ready_check)
@@ -398,8 +448,52 @@ def _cmd_run(args, command, *, run, sleep, clock, game_root, store, ready_probe,
                     + " (none ran when this run began, so it appeared during the run)")
         io.say(f"x4run: exit 1: {why}; check by hand")
         return 1
-    if not report.ready or report.command_rc is None:
+    if report.close.save_check in ("changed", "unknown") or not report.ready or report.command_rc is None:
         return 1
+    return 0
+
+
+def _cmd_play(args, *, run, sleep, clock, game_root, store, io: _Io) -> int:
+    approval = Approval(approved_by=args.approved_by, mode="play", target="user play session",
+                        desktop=args.desktop, recorded_at=datetime.now(timezone.utc).isoformat(),
+                        exclusive_launch=args.exclusive_launch)
+    try:
+        require_approval(approval)
+    except UnapprovedLaunch as exc:
+        return _failure(exc, io)
+    if args.desktop != DESKTOP_MAIN:
+        io.err(f"x4run: refused: --desktop {args.desktop!r}: {_DESKTOP_REFUSAL}. Only "
+               f"--desktop {DESKTOP_MAIN} is accepted; nothing was started")
+        return 2
+    if game_root is None:
+        refusal = (_paths.foreign_toolkit_refusal("x4run play", toolkit_flag=False)
+                   or _paths.env_root_refusal("x4run play", {}, "game_root"))
+        if refusal:
+            io.err(refusal)
+            return 2
+    root = game_root if game_root is not None else _paths.game_root()
+    if root is None:
+        io.err("x4run: refused: the game root cannot be resolved (set X4_GAME or configure "
+               "the toolkit); nothing was started")
+        return 2
+    io.say(f"approval: by {approval.approved_by}; mode play; desktop {approval.desktop}; recorded_at "
+           f"{approval.recorded_at}")
+    io.say(f"launch window: exclusive by agreement. Game folder: {root}")
+    try:
+        with _x4runqueue.shared_turn(approval, store.path, say=io.say, sleep=sleep) as bind_turn:
+            report = play(root, approval, store, run=run, sleep=sleep, clock=clock, say=io.say)
+            bind_turn(report.process)
+    except StartRefused as exc:
+        io.err(f"x4run: refused: {exc}")
+        if store.path.exists():
+            io.err(f"x4run: a run record was kept at {store.path}: a game may be running; `x4run status`")
+        return 1 if exc.launch_attempted else 2
+    except (Exception, KeyboardInterrupt) as exc:  # every outcome becomes a message and a code
+        code = _failure(exc, io)
+        if store.path.exists():
+            io.err("x4run: the run record was kept because a game may be running: `x4run status`")
+            return 1
+        return code
     return 0
 
 
@@ -416,7 +510,7 @@ def _cmd_stop(args, *, run, sleep, clock, store, io: _Io) -> int:
         return _no_record(store, run, sleep, io, "stop")
     io.say("\n".join(_format_close(rep)))
     if rep.closed:
-        return 0
+        return 1 if rep.save_check in ("changed", "unknown") else 0
     if _starting_record(store):
         io.say(f"x4run: {_STARTING_HINT}")
     else:
@@ -442,6 +536,20 @@ def _no_record(store: StateStore, run, sleep, io: _Io, verb: str) -> int:
     return 0
 
 
+def _cmd_screenshot(store: StateStore, io: _Io, capture) -> int:
+    try:
+        state = store.read()
+    except (CorruptState, OSError) as exc:
+        io.err(f"x4run: refused: the run record cannot be read ({exc}); no screenshot taken")
+        return 2
+    if state is None or state.process is None:
+        io.err("x4run: refused: no recorded game process to capture; no screenshot taken")
+        return 2
+    shot = capture(state.process, store.folder, state.run_id, "manual")
+    io.say(_x4runshot.describe(shot))
+    return 0 if shot["status"] == "captured" else 2
+
+
 def _cmd_forget(*, run, sleep, store, io: _Io) -> int:
     try:
         if not store.path.exists():
@@ -453,8 +561,9 @@ def _cmd_forget(*, run, sleep, store, io: _Io) -> int:
 
 
 @_paths.refuses_unconfigured
+@_closedpipe.quiet_exit(finish=True)
 def main(argv: list[str] | None = None, *, run=subprocess.run, sleep=time.sleep,
-         clock=time.monotonic, game_root=None, store=None, ready_probe=None, out=None) -> int:
+         clock=time.monotonic, game_root=None, store=None, ready_probe=None, out=None, capture=None) -> int:
     """The `x4run` entry point. The keyword seams are for tests; the defaults are the real ones."""
     raw = list(sys.argv[1:] if argv is None else argv)
     # The command is everything after the first `--`, split off BEFORE argparse sees it: an
@@ -475,8 +584,12 @@ def main(argv: list[str] | None = None, *, run=subprocess.run, sleep=time.sleep,
     if args.cmd == "run":
         return _cmd_run(args, command, run=run, sleep=sleep, clock=clock, game_root=game_root,
                         store=store, ready_probe=ready_probe, io=io)
+    if args.cmd == "play":
+        return _cmd_play(args, run=run, sleep=sleep, clock=clock, game_root=game_root, store=store, io=io)
     if args.cmd == "stop":
         return _cmd_stop(args, run=run, sleep=sleep, clock=clock, store=store, io=io)
+    if args.cmd == "screenshot":
+        return _cmd_screenshot(store, io, capture or _x4runshot.capture)
     return _cmd_forget(run=run, sleep=sleep, store=store, io=io)
 
 

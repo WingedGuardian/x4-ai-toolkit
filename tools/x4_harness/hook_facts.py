@@ -9095,6 +9095,526 @@ def _check_deadline():
         raise AnalysisTimeout()
 
 
+# ------------------------------------------------------------------ X4 starts only through the launch queue -- #
+# User ruling 2026-12-03: "the ONLY way to get the game open for a headless run should be via the queue". x4run
+# is the launcher that waits for a turn in the shared launch queue; a command that starts X4 itself never meets
+# the queue. protect-bash.sh DENIES such a command (ipc rc 7), whatever the rest of it does.
+#
+# DEFAULT DENY, ALLOW-LISTED DATA (review 2026-12-03: recognising every way to RUN a program missed `cmd /c` on the
+# default "(x86)" path, Start-Process options before the path, a path in a variable, `timeout`, here-strings piped
+# to python). So, read from the ORIGINAL command text (the PowerShell tool's own, never its translation):
+#   A. Steam asked to start app 392160 (`-applaunch 392160`, `steam://rungameid|run|launch/392160`): denied.
+#   B. Any shell segment that names X4.exe is denied UNLESS its command (after shell keywords, wrappers such as
+#      `timeout`/`env`/`nohup`, and `uv run`) is a known read-only or data tool (tasklist, Get-Process, ls,
+#      Get-Item, Test-Path, a hash, cp/mv, cat, cd, echo, procdump, Where-Object, test/[ ...; find/awk/sed only
+#      without -exec/system()/e). An assignment that holds the path (`$x = "...X4.exe"`) is denied too.
+#   C. X4 without its extension, RUN (command word, or argument of Start-Process/start/cmd/Invoke-Item), when
+#      it is relative or inside `... Foundations` (not another folder named X4).
+#   D. X4.exe handed on: a LATER stage of the same pipeline that runs its input (Invoke-Item, Start-Process,
+#      ForEach-Object with `&`/Start-Process/.Invoke, xargs with a non-data command, a shell or interpreter
+#      reading stdin); a `( )`/`$( )`/backtick group naming X4.exe whose result a runner or `&` runs, or that
+#      stands in command position; `.ForEach({ & $_ })` on such a group; `eval '...'` text, judged as a line.
+#   E. Code fed to an interpreter (heredoc, here-string, inline -c) is denied when it makes a process call within
+#      300 characters of an X4.exe mention, or calls a name that was assigned a value naming X4.exe.
+# Data contexts removed first: `IMAGENAME eq X4.exe`, `/IM X4.exe`, procdump's `-w X4.exe`, GetVersionInfo(...).
+# A command over _X4_MAX_TEXT characters that names X4.exe or app 392160 is refused unread (time budget).
+# NOT judged (text, not run): segments of git, gh and search tools (grep, rg, findstr, Select-String), and a
+# heredoc / here-string body that is written somewhere instead of run (cat > file, git commit -F -).
+# A false deny costs an agent one rewording; a missed launch is the failure this exists for.
+# LIMITS, stated: a script FILE that launches X4 when run (`python my_launcher.py`) is not seen here, nor a path
+# passed through a second variable in code, nor a bare `X4` path inside code; x4run's own
+# queue check and the queue program's ledger pin are the enforcement for that path.
+_X4_STEAM_RE = re.compile(r"(?:-applaunch[\s'\",]+392160\b|steam://(?:rungameid|run|launch)/392160\b)", re.I)
+# X4.exe (not X4.exe.bak). The extension-less name PowerShell and Git Bash resolve to it (`& "<game>\X4"`,
+# `start "" /d <game> X4`) is matched only where it is RUN (_x4_runs_bare_x4): `X4` is also the process name
+# (`Get-Process -Name X4`) and a folder (`Modding/X4`), so matching it anywhere flagged 288 of 39,766 real
+# commands (MEASURED 2026-12-03).
+_X4_EXE_RE = re.compile(r"x4\.exe(?![\w.])", re.I)
+#: Commands that run their ARGUMENT: `Start-Process <path>`, `start "" X4`, `cmd /c X4`, `Invoke-Item <path>`.
+_X4_ARG_RUNNERS = frozenset(("start-process", "saps", "start", "cmd", "invoke-item", "ii", "invoke-expression",
+                             "iex"))
+_X4_DATA_RE = re.compile(r"imagename\s+eq\s+['\"]?x4\.exe|/im\s+['\"]?x4\.exe|-w\s+['\"]?x4\.exe"
+                         r"|--image[\s=]+(?:\"[^\"\n]*\"|'[^'\n]*'|\S*)|name\s*=\s*'x4\.exe'"
+                         r"|getversioninfo\(\s*(?:\"[^\"\n]*\"|'[^'\n]*')", re.I)
+#: A ForEach-Object block that RUNS its item: `{ & $_.FullName }`, `{ Start-Process $_ }`, `.Invoke()`.
+_X4_BLOCK_RUNS_RE = re.compile(r"(?:^|[\s{;(])(?:&|start-process|saps|invoke-item|ii|start|cmd|iex|invoke-expression)(?=[\s\"'$(])"
+                               r"|\.invoke\s*\(", re.I)
+#: Largest command judged in full; a larger one that names X4.exe or app 392160 is refused (review round 3: the
+#: hook has a time budget, and a hook that times out does not block).
+_X4_MAX_TEXT = 400_000
+#: Shell keywords and `!` are PREFIXES: the command after them is judged (`then ./X4.exe` is a launch).
+_X4_PREFIX_WORDS = frozenset(("if", "elif", "then", "else", "do", "while", "until", "!", "{", "time"))
+_X4_CALL_RE = re.compile(r"\b(?:popen|run|call|check_call|check_output|startfile|system|spawn\w*|exec[lv]\w*"
+                         r"|createprocess\w*|shellexecute\w*|start-process|invoke-item|saps)\b", re.I)
+_X4_TEXT_ONLY = frozenset(("git", "gh", "grep", "rg", "egrep", "fgrep", "findstr", "select-string", "sls"))
+_X4_DATA_TOOLS = frozenset((
+    "tasklist", "taskkill", "get-process", "gps", "ps", "stop-process", "spps", "kill", "pkill", "wait-process",
+    "ls", "dir", "get-childitem", "gci", "get-item", "gi", "get-itemproperty", "gp", "test-path", "resolve-path",
+    "get-filehash", "sha256sum", "sha1sum", "md5sum", "certutil", "stat", "file", "sigcheck", "sigcheck64",
+    "cp", "copy", "copy-item", "mv", "move", "move-item", "cat", "type", "get-content", "gc", "head", "tail", "wc",
+    "find", "where", "which", "du", "cd", "pushd", "set-location", "sl", "echo", "printf", "write-output",
+    "write-host", "procdump", "procdump64", "select-object", "select", "measure-object", "format-list", "fl",
+    "format-table", "ft", "out-null", "sort", "uniq", "cut", "jq", "test", "[", "[[",
+    "fi", "done", "x4run", "x4live", "get-ciminstance", "gcim", "get-wmiobject", "gwmi",
+    "strings", ":", "true", "where-object", "?", "cmp", "xxd", "get-authenticodesignature", "icacls",
+    "dirname", "basename", "cygpath", "realpath", "readlink", "split-path", "join-path",
+))
+#: `find -exec`, `awk system()` and `sed e` can run a program: these count as data only without those forms.
+_X4_DATA_UNLESS = {"find": re.compile(r"\s-(?:exec|execdir|ok)\b", re.I),
+                   "awk": re.compile(r"system\s*\(|\|\s*getline|print\s*\|", re.I),
+                   "sed": re.compile(r"(?:^|[\s;'/])e(?:\s|'|$)|/e\b", re.I)}
+#: Shells: text handed to them is SHELL text (default deny), never code judged by its calls.
+_X4_SHELLS = frozenset(("bash", "sh", "pwsh", "powershell", "cmd"))
+_X4_INTERP_RE = re.compile(r"(?:^|[\s/\\\"'|])(?:python[\d.]*|py|node|pwsh|powershell|perl|ruby)(?:\.exe)?"
+                           r"(?=[\s\"']|$)", re.I)
+_X4_HEREDOC_RE = re.compile(r"<<-?\s*['\"]?([A-Za-z_][A-Za-z0-9_]*)['\"]?")
+
+
+def _x4_segments(text: str, powershell: bool = False) -> list:
+    """Split shell text at ; & | newline ( ) and backtick OUTSIDE quotes; a quoted string stays whole. In Bash
+    text a backslash escapes the next character (outside quotes and inside double quotes), so `\\"` opens no
+    string; PowerShell text has no backslash escape (its paths end in backslashes). A Bash `$( )` inside double
+    quotes is its own command with its own quotes (`cd "$(dirname "<game>/X4.exe")"`: review round 4), so it
+    becomes its own segment and the outer string resumes after its `)`."""
+    out, cur, quote, i = [], [], "", 0
+    sub = []                                    # paren depth of each `$(` opened inside double quotes (Bash)
+    while i < len(text):
+        ch = text[i]
+        if ch == "\\" and not powershell and quote != "'" and i + 1 < len(text):
+            cur.append(text[i:i + 2])
+            i += 2
+            continue
+        if quote == '"' and not powershell and text.startswith("$(", i):
+            out.append("".join(cur))
+            cur, quote = [], ""
+            sub.append(0)
+            i += 2
+            continue
+        if not quote and sub and ch in "()":
+            if ch == "(":
+                sub[-1] += 1
+            elif sub[-1]:
+                sub[-1] -= 1
+            else:
+                sub.pop()
+                out.append("".join(cur))
+                cur, quote = [], '"'
+                i += 1
+                continue
+        if quote:
+            cur.append(ch)
+            if ch == quote:
+                quote = ""
+        elif ch in "'\"":
+            quote = ch
+            cur.append(ch)
+        elif ch in ";|&\n()`":
+            out.append("".join(cur))
+            cur = []
+        else:
+            cur.append(ch)
+        i += 1
+    out.append("".join(cur))
+    return [s for s in (x.strip() for x in out) if s]
+
+
+def _x4_words(seg: str) -> list:
+    """Whitespace words, a quoted run kept whole."""
+    return re.findall(r"""'[^']*'?|"[^"]*"?|[^\s'"]+""", seg)
+
+
+#: Wrappers that run the command after them (and their own options): stepped over, the wrapped command counts.
+_X4_WRAPPERS = frozenset(("timeout", "nohup", "exec", "call", "env", "xargs", "nice", "stdbuf", "eval"))
+
+
+def _x4_command_at(seg: str) -> tuple:
+    """(command word, its index, the words). The command word is a basename, lower case, `.exe` dropped; ''
+    for a bare assignment. Assignments (`W="<path>"` is two words), shell keywords (`then`, `do`, `!`),
+    wrappers (`timeout 60`, `env`, `nohup`, `eval '...'`) and `uv run [options]` are stepped over."""
+    words, i = _x4_words(seg), 0
+    while i < len(words):
+        bare = words[i].strip("'\"")
+        low = bare.lower()
+        if re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", bare):
+            # `NAME="value with spaces"`: the quoted value is its own word here.
+            i += 2 if bare.endswith("=") and i + 1 < len(words) and words[i + 1][:1] in "'\"" else 1
+            continue
+        if low in _X4_PREFIX_WORDS:
+            i += 1
+            continue
+        if low in _X4_WRAPPERS or low[:-4] in _X4_WRAPPERS and low.endswith(".exe"):
+            i += 1
+            while i < len(words) and (words[i].startswith("-") or re.match(r"^\d+(?:\.\d+)?[smhd]?$", words[i])):
+                i += 1
+            if low == "eval" and i < len(words) and words[i][:1] in "'\"":
+                return _x4_command_at(words[i][1:-1] if len(words[i]) > 1 else "")
+            continue
+        if low in ("uv", "uv.exe") and i + 1 < len(words) and words[i + 1].lower() == "run":
+            i += 2
+            while i < len(words) and words[i].startswith("-"):
+                i += 2 if words[i].lower() in ("--project", "--with", "--directory", "--python") else 1
+            continue
+        name = bare.replace("\\", "/").rsplit("/", 1)[-1].lower()
+        return (name[:-4] if name.endswith(".exe") else name), i, words
+    return "", len(words), words
+
+
+def _x4_command(seg: str) -> str:
+    return _x4_command_at(seg)[0]
+
+
+def _x4_basename(word: str) -> str:
+    return word.strip("'\"").replace("\\", "/").rstrip("/").rsplit("/", 1)[-1].lower()
+
+
+def _x4_is_bare_x4(words: list, i: int) -> bool:
+    """words[i] is the game's X4 without its extension: relative (`X4`, `./X4`) or inside a folder named
+    `... Foundations`. Not `.../X4 Foundations` split at its space, and not another folder called X4
+    (`Start-Process C:/Users/me/Modding/X4` opens Explorer; review round 3)."""
+    w = words[i].strip("'\"").replace("\\", "/").rstrip("/")
+    if w.rsplit("/", 1)[-1].lower() != "x4":
+        return False
+    if i + 1 < len(words) and words[i + 1].lower().startswith("foundations"):
+        return False
+    parent = w.rsplit("/", 1)[0].lower() if "/" in w else ""
+    return parent in ("", ".") or parent.endswith("foundations")
+
+
+def _x4_runs_bare_x4(seg: str) -> bool:
+    """X4 without its extension, RUN: as the command word (`"<game>/X4" -skipintro`, `./X4`), or as an argument
+    of a command that runs its argument (`Start-Process "<game>\\X4"`, `cmd /c start "" /d <game> X4`)."""
+    cmd, i, words = _x4_command_at(seg)
+    if cmd == "x4" and i < len(words):
+        return _x4_is_bare_x4(words, i)
+    if cmd not in _X4_ARG_RUNNERS:
+        return False
+    return any(_x4_is_bare_x4(words, j) for j in range(i + 1, len(words)))
+
+
+def _x4_is_data(seg: str) -> bool:
+    cmd = _x4_command(seg)
+    if cmd in _X4_TEXT_ONLY:
+        return True
+    if cmd not in _X4_DATA_TOOLS and cmd not in _X4_DATA_UNLESS:
+        return False
+    unless = _X4_DATA_UNLESS.get(cmd)
+    return not (unless and unless.search(seg))
+
+
+def _x4_pipelines(text: str, powershell: bool = False) -> list:
+    """Statements (cut at ; newline && ||, outside quotes), each a list of its pipeline stages (cut at a single
+    |). A single & and braces stay inside a stage: `% { & $_.FullName }` is one stage."""
+    out, stages, cur, quote, i = [], [], [], "", 0
+    while i < len(text):
+        ch = text[i]
+        if ch == "\\" and not powershell and quote != "'" and i + 1 < len(text):
+            cur.append(text[i:i + 2])
+            i += 2
+            continue
+        if quote:
+            cur.append(ch)
+            if ch == quote:
+                quote = ""
+        elif ch in "'\"":
+            quote = ch
+            cur.append(ch)
+        elif ch in ";\n" or text[i:i + 2] in ("&&", "||"):
+            stages.append("".join(cur))
+            out.append(stages)
+            stages, cur = [], []
+            i += 1 if ch in ";\n" else 2
+            continue
+        elif ch == "|":
+            stages.append("".join(cur))
+            cur = []
+        else:
+            cur.append(ch)
+        i += 1
+    stages.append("".join(cur))
+    out.append(stages)
+    return [[s.strip() for s in st] for st in out]
+
+
+#: xargs options that take a value.
+_X4_XARGS_ARG_OPTS = frozenset(("-n", "-i", "-l", "-p", "-d", "-s", "-a", "-e", "--max-args", "--delimiter"))
+
+
+def _x4_stage_runs(stage: str) -> bool:
+    """A pipeline stage that RUNS what earlier stages hand it: Invoke-Item / Start-Process; ForEach-Object
+    whose block calls `&`, Start-Process, Invoke-Item or .Invoke(); xargs with a command that is not a data
+    tool; a shell or interpreter reading its program from stdin (`| bash`, `| python -`; not `python -m x`)."""
+    words = _x4_words(stage)
+    if not words:
+        return False
+    first = _x4_basename(words[0])
+    first = first[:-4] if first.endswith(".exe") else first
+    if first == "xargs":
+        i = 1
+        while i < len(words) and words[i].startswith("-"):
+            i += 2 if words[i].lower() in _X4_XARGS_ARG_OPTS else 1
+        if i >= len(words):
+            return False                       # bare xargs runs echo
+        inner = _x4_command(" ".join(words[i:]))
+        return inner not in _X4_DATA_TOOLS and inner not in _X4_TEXT_ONLY and inner not in _X4_DATA_UNLESS
+    cmd, i, words = _x4_command_at(stage)
+    rest = [w.strip("'\"").lower() for w in words[i + 1:]]
+    if cmd in ("invoke-item", "ii", "start-process", "saps"):
+        return True
+    if cmd in ("%", "foreach-object"):
+        return bool(_X4_BLOCK_RUNS_RE.search(stage[stage.lower().find(cmd) + len(cmd):]))
+    if cmd in ("pwsh", "powershell"):
+        return "-" in rest or not [w for w in rest if not w.startswith("-") or w in ("-command", "-c", "-file", "-f")]
+    if cmd in _X4_SHELLS or _X4_INTERP_RE.match(" " + cmd):
+        return not [w for w in rest if w != "-" and (not w.startswith("-") or w in ("-c", "-m", "-e"))]
+    return False
+
+
+def _x4_groups(text: str, powershell: bool = False) -> list:
+    """Every `( )`, `$( )` and (Bash) backtick group, in ONE linear pass: (kind, open, content start, end,
+    statement start). Quote-aware: a `(` inside quotes opens nothing, but a Bash `$( )` or backtick inside double
+    quotes does, with quotes of its own. The statement start is the last `; newline | { &&` outside quotes at
+    the group's own nesting level. An unclosed group ends at the end of the text. (Review round 4: the
+    per-group scan grew with the square of the input; 20 KB of unclosed `(` took 8.8 s.)"""
+    out, stack, quote, stmt, i, n = [], [], "", 0, 0, len(text)
+
+    def close(at):
+        kind, opened, content, saved_quote, saved_stmt = stack.pop()
+        out.append((kind, opened, content, at, saved_stmt))
+        return saved_quote, saved_stmt
+
+    while i < n:
+        ch = text[i]
+        if ch == ("`" if powershell else "\\") and quote != "'":
+            i += 2
+            continue
+        if quote == "'":
+            quote = "" if ch == "'" else quote
+            i += 1
+            continue
+        if quote == '"':
+            if ch == '"':
+                quote = ""
+            elif not powershell and (text.startswith("$(", i) or ch == "`"):
+                width = 2 if ch == "$" else 1
+                stack.append(["$(" if width == 2 else "`", i, i + width, quote, stmt])
+                quote, stmt = "", i + width
+                i += width
+                continue
+            elif powershell and text.startswith("$(", i):
+                stack.append(["$(", i, i + 2, quote, stmt])
+                quote, stmt = "", i + 2
+                i += 2
+                continue
+            i += 1
+            continue
+        if ch in "'\"":
+            quote = ch
+        elif ch == "`" and not powershell:
+            if stack and stack[-1][0] == "`":
+                quote, stmt = close(i)
+            else:
+                stack.append(["`", i, i + 1, quote, stmt])
+                stmt = i + 1
+        elif ch == "(":
+            dollar = i > 0 and text[i - 1] == "$"
+            stack.append(["$(" if dollar else "(", i - 1 if dollar else i, i + 1, quote, stmt])
+            stmt = i + 1
+        elif ch == ")" and stack and stack[-1][0] != "`":
+            quote, stmt = close(i)
+        elif ch in ";\n|{":
+            stmt = i + 1
+        elif text.startswith("&&", i):
+            stmt = i + 2
+            i += 2
+            continue
+        i += 1
+    while stack:
+        close(n)
+    return out
+
+
+_X4_NAME_RUNNERS = (r"\b(?:start-process|saps|invoke-item|ii|start|invoke-expression|iex|exec|eval|xargs)\s+"
+                    r"(?:-\w+\s+)*")
+
+
+def _x4_name_runs(tail: str, name: str, powershell: bool) -> bool:
+    """A name that holds X4.exe's path (assigned from a group) is used later by something that may run it. The
+    same DEFAULT DENY as a literal path (review round 5): any later segment using `$name` whose command is not a
+    data tool counts (`cmd //c start "" "$X"`, `timeout 600 "$X"`, `python -c ... "$X"`). Not a use: member
+    access (`$p.Length`; `.Invoke(` still counts), and in PowerShell a bare `$p` statement, which only outputs
+    the value (`& $p` runs it)."""
+    ref = r"[\"']?\$\{?%s\}?(?!\w|\.(?!invoke\s*\())" % re.escape(name)
+    position = r"(?:(?:^|[;\n|{(])\s*&\s*|&\s*)" if powershell else r"(?:(?:^|[;\n|{(])\s*(?:&\s*)?|&\s*)"
+    if re.search("(?:%s|%s)%s" % (position, _X4_NAME_RUNNERS, ref), tail, re.I):
+        return True
+    ref_re = re.compile(ref, re.I)
+    for seg in _x4_segments(tail, powershell):
+        if not ref_re.search(seg):
+            continue
+        cmd, i, words = _x4_command_at(seg)
+        if i < len(words) and ref_re.match(words[i]):
+            if powershell:
+                continue                        # `$p` alone outputs it; `& $p` was matched above
+            return True
+        if not _x4_is_data(seg):
+            return True
+    return False
+
+
+def _x4_group_launch(shell: str, powershell: bool = False) -> str:
+    """A `( )`, `$( )` or backtick group naming X4.exe whose RESULT is run: after a runner (`Start-Process (Get-Item
+    ...X4.exe).FullName`, `& (Get-Item ...)`, `Invoke-Item (...)`), in command position (`$(ls <game>/X4.exe)
+    -skipintro`), or assigned to a name that is later run (`$p = (Get-Item ...X4.exe).FullName; & $p`, round 4).
+    Review round 3: segments are cut at parentheses, so the runner and the path land in different segments."""
+    import bisect
+    x4 = [m.start() for m in _X4_EXE_RE.finditer(shell)]
+    if not x4:
+        return ""
+    judged = 0
+    for kind, opened, content, end, stmt in _x4_groups(shell, powershell):
+        k = bisect.bisect_left(x4, content)
+        if k >= len(x4) or x4[k] >= end:
+            continue
+        judged += 1
+        if judged > 500:
+            return "more than 500 expressions name X4.exe; too many to check"
+        shown = shell[opened:end + 1][:120]
+        prefix = shell[max(stmt, opened - 300):opened].strip().strip("'\"").strip()
+        if prefix == "&" or prefix.endswith((" &", "=&", "\t&")):
+            return "the result of an expression naming X4.exe is run (%s)" % shown
+        cmd = _x4_command(prefix)
+        if cmd in _X4_ARG_RUNNERS:
+            return "the result of an expression naming X4.exe is run (%s)" % shown
+        if kind != "(" and cmd == "" and not prefix.endswith("="):
+            return "a command substitution naming X4.exe is run as a command (%s)" % shown
+        assigned = re.search(r"(?:\$|\b)([A-Za-z_]\w*)\s*=$", prefix)
+        if assigned and _x4_name_runs(shell[end + 1:end + 20000], assigned.group(1), powershell):
+            return "a name assigned from an expression naming X4.exe is run (%s)" % shown
+        # `(Get-Item ...X4.exe).FullName.ForEach({ & $_ })` / `.Invoke()`: a method on the result runs it.
+        tail = re.split(r"[;\n|]", shell[end + 1:end + 400], maxsplit=1)[0]
+        if re.match(r"\s*(?:\.\w+)*\.(?:foreach|invoke)\s*\(", tail, re.I) and _X4_BLOCK_RUNS_RE.search(tail):
+            return "a method runs the result of an expression naming X4.exe (%s)" % shell[opened:end + 80][:120]
+    return ""
+
+
+def _x4_split_text(text: str, powershell: bool = False) -> tuple:
+    """(shell text, code text). A heredoc or here-string body is CODE when it is handed to an interpreter (on
+    the line that opens it, or for a here-string the line that closes it: `'@ | python -`), SHELL when a
+    heredoc goes to bash/sh, and dropped otherwise (cat > file, tee, git commit -F -: written, not run).
+    Shell lines are kept WHOLE: a quoted string may span lines (a multi-line commit message), so segments are
+    cut later, over the joined text, never line by line."""
+    shell, code, lines, i = [], [], text.split("\n"), 0
+    while i < len(lines):
+        line = lines[i]
+        segs = _x4_segments(line, powershell)
+        m = _X4_HEREDOC_RE.search(line)
+        here = line.rstrip().endswith(("@'", '@"'))
+        shell.append(line)
+        i += 1
+        if not (m or here):
+            continue
+        body = []
+        while i < len(lines) and (lines[i].strip() != m.group(1) if m
+                                  else not lines[i].lstrip().startswith(("'@", '"@'))):
+            body.append(lines[i])
+            i += 1
+        closing = lines[i] if i < len(lines) else ""
+        i += 1
+        if m:
+            owner = next((s for s in segs if "<<" in s), line)
+            if _x4_command(owner) in _X4_TEXT_ONLY:
+                continue
+            if _X4_INTERP_RE.search(line):      # `python - <<EOF`, and `cat <<EOF | python -`
+                code.extend(body)
+            elif _x4_command(owner) in _X4_SHELLS:
+                shell.extend(body)
+        else:
+            if any(_x4_command(s) in _X4_TEXT_ONLY for s in segs):
+                continue
+            if _X4_INTERP_RE.search(line.rsplit("@", 1)[0]) or _X4_INTERP_RE.search(closing):
+                code.extend(body)
+            elif any(_x4_command(s) in _X4_SHELLS for s in _x4_segments(closing.lstrip()[2:], powershell)):
+                shell.extend(body)
+            shell.append(closing.lstrip()[2:])      # what follows `'@` on its line is shell text
+    return "\n".join(shell), "\n".join(code)
+
+
+def x4_game_launch(cmd: str, powershell: bool = False, _depth: int = 0) -> str:
+    """'' when the command does not start X4; otherwise a short description of what does."""
+    if not cmd or ("392160" not in cmd and "x4" not in cmd.lower()):
+        return ""
+    if len(cmd) > _X4_MAX_TEXT:
+        low = cmd.lower()
+        return ("a %d-character command naming X4.exe or app 392160 is too large to check" % len(cmd)
+                if "x4.exe" in low or "392160" in low else "")
+    shell, code = _x4_split_text(cmd, powershell)
+    m = _X4_STEAM_RE.search(code)
+    if m:
+        return "Steam is asked to start X4 (%s)" % m.group(0).strip()
+    segments = [s for s in _x4_segments(shell, powershell) if _x4_command(s) not in _X4_TEXT_ONLY]
+    for seg in segments:
+        m = _X4_STEAM_RE.search(seg)
+        if m:
+            return "Steam is asked to start X4 (%s)" % m.group(0).strip()
+    shell = _X4_DATA_RE.sub(" ", shell)
+    segments = [s for s in _x4_segments(shell, powershell) if _x4_command(s) not in _X4_TEXT_ONLY]
+    if _depth < 3:
+        # `eval 'cd <game>; ./X4.exe'`: the quoted text is a whole command line of its own (review round 3).
+        for m in re.finditer(r"(?:^|[\s;&|(])eval\s+(['\"])(.*?)\1", shell, re.S):
+            inner = x4_game_launch(m.group(2), powershell, _depth + 1)
+            if inner:
+                return "eval runs: " + inner
+    if _X4_EXE_RE.search(shell):
+        for stages in _x4_pipelines(shell, powershell):
+            k = next((n for n, s in enumerate(stages)
+                      if _X4_EXE_RE.search(s) and _x4_command(s) not in _X4_TEXT_ONLY), None)
+            if k is not None and any(_x4_stage_runs(s) for s in stages[k + 1:]):
+                return "X4.exe is piped into a command that runs what it is given (%s)" % " | ".join(stages)[:120]
+        group = _x4_group_launch(shell, powershell)
+        if group:
+            return group
+    for seg in segments:
+        if _x4_runs_bare_x4(seg):
+            return "X4 is run without its extension (%s)" % seg[:120]
+        if not _X4_EXE_RE.search(seg) or _x4_is_data(seg):
+            continue
+        if _x4_command(seg) not in _X4_SHELLS and _X4_INTERP_RE.match(" " + _x4_command(seg)):
+            # An interpreter: inline code (-c/-Command/-e) is judged as code; a script FILE run with X4.exe as an
+            # argument is the stated limit above (the file itself is not read here).
+            if re.search(r"\s(?:-c|-command|-e)\s", seg, re.I) and _x4_code_launches(seg):
+                return "inline code starts X4.exe (%s)" % seg[:120]
+            continue
+        return "X4.exe is named by a command that may run it (%s)" % seg[:120]
+    if _x4_code_launches(_X4_DATA_RE.sub(" ", code)):
+        return "code fed to an interpreter starts X4.exe"
+    return ""
+
+
+def _x4_code_launches(code: str) -> bool:
+    """A process call within 300 characters of an X4.exe mention (either side), or a call on a name that was
+    assigned a value naming X4.exe (`p = r'...X4.exe'` ... `Popen([p])`)."""
+    for m in _X4_EXE_RE.finditer(code):
+        if _X4_CALL_RE.search(code, max(0, m.start() - 300), m.end() + 300):
+            return True
+    # Linear in the text (review round 3 measured 1 s on a 21 KB heredoc with the old per-assignment re-search):
+    # collect the names assigned on lines that name X4.exe, then ONE search for a call on any of them.
+    names, first, pos = set(), None, 0
+    for line in code.split("\n"):
+        at = line.lower().rfind("x4.exe")
+        if at >= 0:
+            found = {a.group(1) for a in re.finditer(r"\b([A-Za-z_]\w*)\s*=(?!=)", line[:at])}
+            if found:
+                names |= found
+                first = pos if first is None else first
+        pos += len(line) + 1
+    if not names:
+        return False
+    if len(names) > 500:
+        return True                             # absurd input: refuse rather than spend the hook's time budget
+    alt = "|".join(re.escape(n) for n in sorted(names))
+    return bool(re.search(_X4_CALL_RE.pattern + r"[^\n]{0,80}\b(?:" + alt + r")\b", code[first:], re.I))
+
+
 def facts(payload: dict, roots: dict, *, evidence: list | None = None, execution_context: bool = False,
           protected_save_folders=(), deadline: float | None = None) -> dict:
     """The facts of one command (_facts), within the analysis deadline. A judgement nested inside one
@@ -10473,6 +10993,19 @@ def ipc(payload: dict, roots: dict, *, evidence: list | None = None, protected_s
     same bytes to the Bash backend (`--facts-stdin`), instead of a second process re-parsing
     the command and re-running the PowerShell translation -- that doubled the hook's latency.
     """
+    # rc 7 FIRST, before any analysis that could time out or fail to translate PowerShell: a command that starts
+    # X4 itself (outside x4run and its launch queue) is DENIED by the caller whatever else is true of it
+    # (review 2026-12-03: an untranslatable PowerShell launch used to reach the user as a question).
+    tool_input = payload.get("tool_input") or {}
+    try:
+        launch = x4_game_launch(tool_input.get("command") or "", payload.get("tool_name") == "PowerShell")
+    except Exception as exc:  # noqa: BLE001 -- a detector crash must neither prompt on every command nor allow a launch
+        text = (tool_input.get("command") or "").lower()
+        launch = ("the launch check failed (%s: %s) on a command that names X4.exe or Steam app 392160"
+                  % (type(exc).__name__, exc)) if ("x4.exe" in text or "392160" in text) else ""
+    if launch:
+        return 7, launch.encode("utf-8", "replace"), {"command": tool_input.get("command") or "",
+                                                      "x4_game_launch": launch}
     f = facts(payload, roots, evidence=evidence, protected_save_folders=protected_save_folders, deadline=deadline)
     if f.get("analysis_timeout"):
         # rc 6: the analysis deadline passed (round 7, 1). Nothing was fully analysed: the caller DENIES.
