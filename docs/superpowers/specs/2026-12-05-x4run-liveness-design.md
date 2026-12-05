@@ -46,7 +46,7 @@ folder).
 
 ## Rate (shared with SETA)
 
-`rate = Δgame / Δreal` over the window. 0 means paused or held; a running game reads at its configured game speed (0.5 on this install, see Build notes), and SETA reads above that.
+`rate = Δgame / Δreal` over the window. 0 means paused or held; normal play should read near 1.0, Reduced Game Speed Mode lower, and SETA above the pre-SETA rate.
 The rate is reported with both readings. No factor is assumed: the SETA docs mark the acceleration factor as
 unqualified.
 
@@ -93,7 +93,7 @@ One approved run confirms the following, then a second approved run qualifies `-
 1. `gametime` advances while running;
 2. it stops while paused;
 3. the pump answers while paused;
-4. the real rate matches the profile's game speed (0.5 here).
+4. the real rate is near 1.0 (Reduced Game Speed Mode off).
 
 ## Out of scope
 
@@ -108,10 +108,11 @@ One approved run confirms the following, then a second approved run qualifies `-
 - CORRECTION: `held` is not the 2026-12-03 20:38 shape. At 20:38 no world client connected at all, so no liveness reading was possible; that run still fails as `no client connected`, as before.
 - Added a `stopped` state (game time frozen, pause state unreadable), so an unreadable pause is never read as `held`.
 - `loading`, `not_in_world`, `helper_silent` and `exited` keep their existing x4run paths (player loop, startup-pipe and peer checks); liveness adds `running`, `unknown`, `paused`, `held`, `stopped` and `hung`.
-- CORRECTION (MEASURED 2026-12-05, config.xml of 4 profiles): every profile sets `<gamespeed>0.5</gamespeed>` (an
-  accessibility option). A healthy game may therefore read a rate near 0.5, not 1.0, so the earlier "1.0 = normal speed" (now
-  replaced above) was wrong for this install. Liveness is unaffected (it needs game time to advance at all). SETA must be judged against
-  the rate measured just BEFORE it starts, never against 1.0.
+- Game speed (corrected 2026-12-05): every profile has `<gamespeed>0.5</gamespeed>`, which is the VANILLA default
+  (READ `libraries/config.xml:95`), not a user change. The game's text calls it "Reduced Game Speed Mode" with a
+  toggle key (t-file ids 12654, 374), so INFERRED: 0.5 applies only while that mode is on, and normal play reads
+  near 1.0. Unmeasured until a real run. Either way SETA is judged against the rate measured just BEFORE it starts,
+  never against a fixed value, and liveness only needs game time to advance.
 
 ## R11 result (2026-12-05)
 

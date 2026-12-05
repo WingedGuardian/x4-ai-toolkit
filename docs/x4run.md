@@ -237,8 +237,9 @@ A window check that cannot be made is reported as unavailable and decides nothin
 and never restored. Every reading goes to `startup-loads/<run>/liveness.jsonl`. A load after which no world client
 connects at all (the 2026-12-03 20:38 shape) never reaches this check and still fails as `no client connected`.
 UNMEASURED until an approved run: that game time stops while the game is paused, and that the helper keeps
-answering while paused. The rate is reported, never assumed: it follows the profile's game-speed option
-(`<gamespeed>` in the profile's `config.xml`; 0.5 reads as half speed), so it is never compared with 1.0.
+answering while paused. The rate is reported, never assumed. Normal play should read near 1.0; the game's
+Reduced Game Speed Mode (an accessibility toggle; its speed is `<gamespeed>` in the profile's `config.xml`,
+vanilla default 0.5) would read lower, so the rate is never compared with a fixed value.
 
 ### Screenshots
 
