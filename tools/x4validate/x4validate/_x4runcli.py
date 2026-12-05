@@ -153,6 +153,10 @@ def build_parser() -> argparse.ArgumentParser:
     pr.add_argument("--desktop", required=True, metavar="WHERE",
                     help="the desktop the user approved; only 'main' is accepted: "
                          + _DESKTOP_REFUSAL)
+    pr.add_argument("--seta", action="store_true",
+                    help="load-save only: start the game's own SETA once the world runs, report whether it "
+                         "measurably sped game time up, and stop it before the close. Refused before launch "
+                         "unless the save holds the SETA item (x4run never grants it)")
     pr.add_argument("--no-ready-check", action="store_true",
                     help="treat the game as ready the moment its process appears: the real "
                          "readiness probe is not wired yet (step 3), so without this flag `run` "
@@ -406,11 +410,14 @@ def _cmd_run(args, command, *, run, sleep, clock, game_root, store, ready_probe,
         io.err("x4run: refused: the game root cannot be resolved (set X4_GAME or configure "
                "the toolkit); nothing was started")
         return 2
+    if getattr(args, "seta", False) and not automatic_load:
+        io.err("x4run: refused: --seta needs --mode load-save (a loaded world); nothing was started")
+        return 2
     world_loader = None
     if automatic_load:
         try:
             world_loader = _x4runload.SaveLoader(root, store.folder, approval, timeout=args.ready_timeout,
-                                                 clock=clock, sleep=sleep)
+                                                 clock=clock, sleep=sleep, seta=getattr(args, "seta", False))
         except (OSError, ValueError) as exc:
             io.err(f"x4run: refused: {exc}; nothing was started")
             return 2

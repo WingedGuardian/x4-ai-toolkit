@@ -150,3 +150,30 @@ def test_a_preparation_that_is_not_prepared_refuses_before_execute():
     with pytest.raises(seta.SetaRefused, match="unbound provider"):
         controller(game).start("1046331ULL")
     assert game.dispatched == []
+
+
+def test_an_uncertain_start_is_still_stopped():
+    """A lost reply may have started SETA: the stop must follow, and the uncertainty is not swallowed."""
+    from x4validate._liveactions import ActionUncertain
+    game = Game()
+
+    def lost(request_id):
+        game.dispatched.append("time.start")
+        game.active = True
+        raise ActionUncertain("reply lost after dispatch")
+    game.execute = lost
+    s = controller(game)
+    with pytest.raises(ActionUncertain):
+        s.start("1046331ULL")
+    game.execute = Game.execute.__get__(game)
+    assert s.stop()["status"] == "stopped" and game.dispatched == ["time.start", "time.stop"]
+
+
+def test_stop_can_run_over_a_new_connection():
+    game = Game()
+    s = controller(game)
+    s.start("1046331ULL")
+    other = Game(active=True)
+    other.prepared = None
+    assert s.stop(client=other, sampler=other.sample)["status"] == "stopped"
+    assert other.dispatched == ["time.stop"] and game.dispatched == ["time.start"]

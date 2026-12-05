@@ -241,6 +241,26 @@ answering while paused. The rate is reported, never assumed. Normal play should 
 Reduced Game Speed Mode (an accessibility toggle; its speed is `<gamespeed>` in the profile's `config.xml`,
 vanilla default 0.5) would read lower, so the rate is never compared with a fixed value.
 
+### SETA (`--seta`)
+
+`x4run run --mode load-save --seta ...` starts the game's own SETA once the loaded world runs, so a long scenario
+takes less real time. x4run never grants SETA: before launch it reads the chosen save and refuses unless the player's
+inventory holds the SETA item (`inv_timewarp`). Load a save that has it, or add it in game first.
+
+Once the world runs, x4run opens one automation connection, reads the player's ship, and measures the game-time rate
+over two host-timed samples. It then starts SETA through the automation bundle's native `time.start` action (the same
+call the game's map menu makes) and measures again. The ready line says `SETA observed` only when the game reports
+SETA active AND game time runs at least 1.5 times faster than just before. The baseline is measured, never assumed.
+Otherwise it says `SETA requested, not observed`, or `SETA not started: <why>` (for example
+`CanActivateSeta=false`, which the game answers in some situations), and the run continues at normal speed. SETA
+that was already on is left alone. Just before the close, x4run stops the SETA it started; closing the game would
+end it anyway. Every step is journaled in `startup-loads/<run>/seta.jsonl`.
+
+Limits: needs the composed automation helper (the startup save-load capability already does). The acceleration
+factor, its ramp-up and whether results are the same with and without SETA are NOT measured. Do not use a SETA run
+for combat or balance conclusions until a with/without comparison exists. Offline-tested only; the first approved
+in-game run qualifies it.
+
 ### Screenshots
 
 Whenever an automatic save load fails, x4run takes one screenshot of the recorded game's window and adds the

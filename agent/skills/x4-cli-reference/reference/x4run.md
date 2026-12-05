@@ -40,8 +40,8 @@ options:
 
 ```text
 usage: x4run run [-h] --approved-by WHO --exclusive-launch --mode {menu-only,load-save,new-game}
-                 --target WHAT --desktop WHERE [--no-ready-check] [--ready-timeout SECONDS]
-                 [--command-timeout SECONDS] [--hold SECONDS]
+                 --target WHAT --desktop WHERE [--seta] [--no-ready-check]
+                 [--ready-timeout SECONDS] [--command-timeout SECONDS] [--hold SECONDS]
                  [COMMAND ...]
 
 Start X4 through Steam, wait until it is ready, run COMMAND, then ALWAYS close the game and verify it is gone. Every approval flag is required: the driver records the user's approval but cannot grant it. x4run: an earlier driver build was run against the real game once (menu only, no save loaded): treat every result as unverified (build step 2 of 3 done).
@@ -62,6 +62,10 @@ options:
                         launch target
   --desktop WHERE       the desktop the user approved; only 'main' is accepted: the driver cannot
                         choose a desktop: the game appears on the current desktop and takes focus
+  --seta                load-save only: start the game's own SETA once the world runs, report
+                        whether it measurably sped game time up, and stop it before the close.
+                        Refused before launch unless the save holds the SETA item (x4run never
+                        grants it)
   --no-ready-check      treat the game as ready the moment its process appears: the real readiness
                         probe is not wired yet (step 3), so without this flag `run` refuses and
                         starts nothing

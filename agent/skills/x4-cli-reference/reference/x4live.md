@@ -164,17 +164,17 @@ usage: x4live query [-h] [--pipe PIPE] [--timeout TIMEOUT] verb ...
 positional arguments:
   verb               ping | probe | containerprobe | censusprobe | galaxyprobe | echo | errors |
                      ext | macro | globals | player | component | objects | stations | ships |
-                     compare | recon | pausestate | ffisyms. `pause`, `unpause` and `save` are
-                     WRITES and are refused here: use `x4live pause` / `x4live unpause` / `x4live
-                     save`. START WITH `probe`: it reports build= (is the game running the file on
-                     disk) and loaded_at= (when this chunk last ran -- a UI reload empties the id
-                     allowlist, and both alt-enter and loading a save cause one, while the build
-                     stays the same). TWO TOKEN KINDS, never interconverted: an OBJECT id looks
-                     like `33556742ULL`, a SECTOR token looks like `ID: 7479` (quote it -- it
-                     contains a space) and comes from `player`. Sector tokens are NOT stable
-                     across launches; never save one. `objects <sector|-> [ship|station|all]
-                     [faction] [--hidden] [--wide]` is the enumeration core; `stations`/`ships
-                     <faction> [sector]` are wrappers over it. Rows are
+                     compare | recon | pausestate | gametime | ffisyms. `pause`, `unpause` and
+                     `save` are WRITES and are refused here: use `x4live pause` / `x4live unpause`
+                     / `x4live save`. START WITH `probe`: it reports build= (is the game running
+                     the file on disk) and loaded_at= (when this chunk last ran -- a UI reload
+                     empties the id allowlist, and both alt-enter and loading a save cause one,
+                     while the build stays the same). TWO TOKEN KINDS, never interconverted: an
+                     OBJECT id looks like `33556742ULL`, a SECTOR token looks like `ID: 7479`
+                     (quote it -- it contains a space) and comes from `player`. Sector tokens are
+                     NOT stable across launches; never save one. `objects <sector|->
+                     [ship|station|all] [faction] [--hidden] [--wide]` is the enumeration core;
+                     `stations`/`ships <faction> [sector]` are wrappers over it. Rows are
                      id|class|name|owner|sector|x,y,z|flags where flags is k=known d=docked
                      m=masstraffic u=unit w=wreck e=enemy and a trailing v for vanilla's
                      isObjectValid verdict (? = undecidable). NOT A CENSUS: ownerless objects are

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **`x4run run --seta` (load-save only).** x4run starts the game's own SETA once the loaded world runs and stops it before the close. It never grants SETA: the save is checked before launch, and the run is refused unless the player holds the SETA item. It reports `SETA observed` only when the game says SETA is active and game time runs at least 1.5 times faster than the measured rate just before. Otherwise the run continues at normal speed and says so. Offline-tested; the acceleration factor and outcome invariance are not measured.
+
 - **x4run checks that a loaded world runs.** After a save load, a live player is no longer enough: x4run reads game time twice, the pause state and the window's hung flag. A paused, held or stopped world fails at the timeout with its state named, a hung window fails at once, and a helper too old to read game time is reported as unknown, never as running. Readings are journaled (`liveness.jsonl`). Offline-tested against the fake game; not yet run in game.
 
 - **x4live reads game time.** New read verb `query gametime` (helper build 59e5b06f) returns the engine's game time and the helper's real time in one reply, the signal x4run's liveness check (R1) uses to tell a running world from a paused or held one. Offline-tested only; behaviour while paused is unmeasured.

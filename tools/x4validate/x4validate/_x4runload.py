@@ -1,13 +1,14 @@
 """Bind one x4run save load to its backup, process, profile and world readiness."""
 from __future__ import annotations
 
+import contextlib
 import json
 import re
 from dataclasses import asdict
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import _livesave, _paths, _x4runlive, _x4runsaves, _x4runshot
+from . import _livesave, _paths, _x4runlive, _x4runsaves, _x4runseta, _x4runshot
 from ._livepersistence import _file, _route
 from ._livepipe import LivePipe, LiveQueryDegraded, LiveQueryUnavailable
 from ._livepeerprofile import ProfilePeer
@@ -80,7 +81,8 @@ def describe_blocking(observed):
 
 
 class SaveLoader:
-    def __init__(self, game_root, state_dir, approval, *, timeout, clock, sleep, capture=None, window_flags=None):
+    def __init__(self, game_root, state_dir, approval, *, timeout, clock, sleep, capture=None, window_flags=None,
+                 seta=False, seta_session=None, seta_sampler=None):
         target = re.fullmatch(rf"({MANUAL_SAVE_SLOT})(?:\.xml(?:\.gz)?)?", approval.target, re.I)
         if not target or approval.mode != "load-save":
             raise SaveLoadUnavailable("load-save requires an approved manual slot such as save_010")
@@ -105,6 +107,16 @@ class SaveLoader:
         if len(source) > 16 * 1024 * 1024 or len(builds) != 1 or b"X4RUN_STARTMENU_LOAD_V1" not in source:
             raise SaveLoadUnavailable("the installed helper does not declare the startup save-load capability")
         self.build = builds[0].decode("ascii")
+        # --seta (L9194db): refused BEFORE launch unless the save holds SETA and the bundle names its revision.
+        self.seta, self._seta = bool(seta), None
+        if self.seta:
+            try:
+                self.seta_count = _x4runseta.preflight(selected[0])
+                _build, self.seta_revision = _x4runseta.bundle_identity(source)
+            except (_x4runseta.SetaRefused, OSError) as exc:
+                raise SaveLoadUnavailable(f"--seta: {exc}") from exc
+        self.seta_session = seta_session if seta_session is not None else self._automation
+        self.seta_sampler = seta_sampler if seta_sampler is not None else _x4runseta.time_sampler
         self.profile_id = folder.name
         self.approval = approval
         self.image = game_root / "X4.exe"
@@ -181,12 +193,66 @@ class SaveLoader:
         """Request the approved save and wait for a live player. On any failure, a screenshot of the game window
         (R4) is attempted and its outcome added to the error as a note: a path, or why none was taken."""
         try:
-            return self._load(state)
+            note = self._load(state)
         except (SaveLoadUnavailable, SessionUnavailable) as exc:
             if state.process is not None:
                 shot = self.capture(state.process, self.state_dir, state.run_id, "stall")
                 exc.add_note(_x4runshot.describe(shot))
             raise
+        if self.seta:
+            note += "; " + self._seta_start(state)
+        return note
+
+    @contextlib.contextmanager
+    def _automation(self, state, mode):
+        """One session-bound automation connection to the owned game (fresh to start SETA, resume to stop it).
+        Its journal lives in this run's state folder and is kept across both connections."""
+        from ._liveautomation import AutomationClient
+        from ._livecli import _live_open
+        root = _route(self.state_dir, directory=True) / "seta"
+        root.mkdir(exist_ok=True)
+        root = root / state.run_id
+        root.mkdir(exist_ok=True)
+        with _live_open(None, 15.0) as pipe:
+            yield AutomationClient.connect(pipe, root, image=self.image, profile_id=self.profile_id,
+                                           build=self.build, revision=self.seta_revision, mode=mode)
+
+    def _seta_journal(self, state, row):
+        folder = _route(self.state_dir, directory=True) / "startup-loads" / state.run_id
+        with open(folder / "seta.jsonl", "a", encoding="utf-8") as out:
+            out.write(json.dumps({"t": self.clock(), **row}, sort_keys=True, default=str) + "\n")
+
+    def _seta_start(self, state):
+        """Start SETA once the world runs. Any failure is a note, never a failed run: it continues at normal
+        speed. An uncertain dispatch keeps the stop armed."""
+        from ._liveactions import ActionUncertain
+        try:
+            with self.seta_session(state, "fresh") as client:
+                ship = _x4runseta.occupied_ship(client)
+                self._seta = _x4runseta.Seta(client, self.seta_sampler(client), self.build, sleep=self.sleep)
+                result = self._seta.start(ship)
+        except ActionUncertain as exc:
+            self._seta_journal(state, {"step": "start", "status": "uncertain", "reason": str(exc)})
+            return (f"SETA start UNCERTAIN ({exc}): it may be on; x4run stops it before the close. The run is "
+                    "not presented as accelerated")
+        except Exception as exc:  # noqa: BLE001 - reported, the run goes on at normal speed
+            self._seta_journal(state, {"step": "start", "status": "not_started", "reason": str(exc)})
+            return f"SETA not started: {exc}; the run continues at normal speed"
+        self._seta_journal(state, {"step": "start", **result})
+        return f"SETA {result['status']}: {result['detail']}"
+
+    def before_close(self, state):
+        """Stop SETA if this run started it (closing the game ends it anyway; this keeps the order explicit)."""
+        if self._seta is None or self._seta.started is None:
+            return None
+        try:
+            with self.seta_session(state, "resume") as client:
+                result = self._seta.stop(client=client, sampler=self.seta_sampler(client))
+        except Exception as exc:  # noqa: BLE001
+            self._seta_journal(state, {"step": "stop", "status": "failed", "reason": str(exc)})
+            return f"SETA stop failed ({exc}); the game is being closed, which ends SETA"
+        self._seta_journal(state, {"step": "stop", **result})
+        return f"SETA {result['status']}"
 
     def _load(self, state):
         deadline = self.clock() + self.timeout

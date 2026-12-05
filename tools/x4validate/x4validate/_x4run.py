@@ -1424,6 +1424,14 @@ def _run_cycle_locked(game_root, approval, store, command, ready_probe, run, sle
                     fh.close()
                 except OSError as exc:
                     notes.append(f"closing a command output file failed: {exc}")
+        before_close = getattr(world_loader, "before_close", None)
+        if before_close is not None:
+            try:
+                said = before_close(state)          # e.g. stop SETA this run started (--seta)
+                if said:
+                    notes.append(said)
+            except Exception as exc:  # noqa: BLE001 - never blocks the close
+                notes.append(f"the step before the close failed ({type(exc).__name__}: {exc}); closing anyway")
         try:
             close_report = close(state, store, run=run, sleep=sleep, clock=clock, **close_kw)
         except BaseException as close_exc:

@@ -1166,16 +1166,23 @@ def test_load_save_owns_backup_launch_readiness_command_and_close(
                 raise cli._x4runload.SaveLoadUnavailable("unobservable world")
             return "world observed"
 
+        def before_close(self, state):
+            # --seta's stop hook: after the command, while the game is still running (no close yet).
+            assert not fake.close_calls
+            events.append("before close")
+            return "SETA stopped"
+
     monkeypatch.setattr(cli._x4runload, "SaveLoader", Loader)
     fake.script_command(CMD, action=lambda _fake: events.append("command"))
     assert _main(fake, store, _load_args()) == (0 if world_reached else 1)
     assert bool(fake.close_calls)
-    assert events == (["startup pipe", "load", "command", "pipe closed"] if world_reached
-                      else ["startup pipe", "load", "pipe closed"])
+    assert events == (["startup pipe", "load", "command", "before close", "pipe closed"] if world_reached
+                      else ["startup pipe", "load", "before close", "pipe closed"])
     assert not store.path.exists()
     output = capsys.readouterr().out
     assert "save comparison: unchanged" in output
     assert ("world observed" in output) == world_reached
+    assert "SETA stopped" in output
 
 
 def test_load_save_refuses_an_ambiguous_backed_up_slot(tmp_path):
@@ -1444,3 +1451,13 @@ def test_screenshot_with_no_recorded_process_refuses_and_captures_nothing(tmp_pa
     assert cli.main(["screenshot"], run=fake.run, sleep=fake.sleep, clock=fake.clock, store=store,
                     capture=capture) == 2
     assert "no recorded game process" in capsys.readouterr().err
+
+
+def test_seta_outside_load_save_is_refused_before_anything_starts(tmp_path, capsys):
+    """--seta needs a loaded world; a menu-only run refuses with exit 2 and starts no process."""
+    fake, store = _world(tmp_path)
+    rc = _main(fake, store, _run_argv("--seta", "--no-ready-check"))
+    assert rc == 2
+    assert "--seta needs --mode load-save" in capsys.readouterr().err
+    assert not any("X4" in " ".join(map(str, c)) for c in getattr(fake, "launches", []))
+    assert not store.path.exists()

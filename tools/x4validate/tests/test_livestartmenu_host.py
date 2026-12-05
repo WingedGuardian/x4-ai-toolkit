@@ -401,7 +401,7 @@ def test_lost_load_ack_never_resends(case):
 
 @pytest.mark.parametrize("world_state", ["ready", "no-player", "wrong-process", "menu-dialog", "menu-other-page",
                                          "helper_silent", "world_held", "world_paused", "world_frozen", "world_hung",
-                                         "old-helper", "exited", "wrong-build"])
+                                         "old-helper", "exited", "wrong-build", "seta", "seta-missing"])
 def check_run_save_loader_requires_native_dispatch_then_owned_world(tmp_path, world_state):
     with pytest.MonkeyPatch.context() as patch:
         exercise_run_save_loader(tmp_path, patch, world_state)
@@ -417,7 +417,13 @@ def exercise_run_save_loader(tmp_path, monkeypatch, world_state):
     saves = profile / "save"
     saves.mkdir(parents=True)
     selected = saves / "save_010.xml.gz"
-    selected.write_bytes(b"fixture save")
+    body = b"fixture save"
+    if world_state.startswith("seta"):
+        import gzip
+        held = '<ware ware="inv_timewarp" amount="1"/>' if world_state == "seta" else ""
+        body = gzip.compress(('<savegame><universe><component class="player" id="[0x1]"><inventory>'
+                              + held + '</inventory></component></universe></savegame>').encode())
+    selected.write_bytes(body)
     monkeypatch.setattr(loader._paths, "profile", lambda: profile)
     monkeypatch.setattr(loader._paths, "savegames", lambda: saves)
 
@@ -425,13 +431,14 @@ def exercise_run_save_loader(tmp_path, monkeypatch, world_state):
     bundle = game / "extensions/x4_toolkit_helper/ui/live_automation_bundle.lua"
     bundle.parent.mkdir(parents=True)
     installed = "c" * 64 if world_state == "wrong-build" else BUILD      # the helper answers from another build
-    bundle.write_text(f'local BUILD = "{installed}"\n-- X4RUN_STARTMENU_LOAD_V1\n', encoding="ascii")
+    bundle.write_text(f'local BUILD = "{installed}"\nlocal REVISION = "{"d" * 64}"\n-- X4RUN_STARTMENU_LOAD_V1\n',
+                      encoding="ascii")
     state_dir = tmp_path / "state"
     run_id = "1" * 32
     receipt = loader._x4runsaves.receipt_path(state_dir, run_id)
     receipt.parent.mkdir(parents=True)
     receipt.write_text(json.dumps({"v": 1, "run_id": run_id, "folder": str(saves), "transaction": "fixture",
-        "files": {selected.name: {"size": 12, "sha256": sha256(b"fixture save").hexdigest()}}}), encoding="utf-8")
+        "files": {selected.name: {"size": len(body), "sha256": sha256(body).hexdigest()}}}), encoding="utf-8")
 
     from _x4fake import FakeX4
     from x4validate._livepipe import LiveQueryUnavailable
@@ -439,7 +446,8 @@ def exercise_run_save_loader(tmp_path, monkeypatch, world_state):
     # The test's historical names for the fake's states.
     fake = FakeX4({"ready": "menu_ready", "no-player": "not_in_world", "wrong-process": "wrong_process",
                    "menu-dialog": "menu_dialog", "menu-other-page": "menu_other_page",
-                   "wrong-build": "menu_ready", "old-helper": "menu_ready"}.get(world_state, world_state),
+                   "wrong-build": "menu_ready", "old-helper": "menu_ready", "seta": "menu_ready",
+                   "seta-missing": "menu_ready"}.get(world_state, world_state),
                   lua_pipe=ActualLuaPipe, peer=PEER, gametime=world_state != "old-helper")
     StartupPipe = fake.startup_pipe_class()
     WorldPipe = fake.world_pipe_class(reply_cls=Reply, unavailable=LiveQueryUnavailable)
@@ -453,14 +461,50 @@ def exercise_run_save_loader(tmp_path, monkeypatch, world_state):
     approval = Approval("fixture", "load-save", "save_010", "main", started, True)
     state = RunState(run_id, approval, "running", ProcessInfo(123, "X4.exe", PEER["image"], started), started, True)
     now = 0.0
+    # --seta: the automation connection is a fake native SETA (test_x4runseta.Game) that issues the occupied ship.
+    import contextlib
+    from test_x4runseta import Game
+
+    class SetaGame(Game):
+        def query(self, verb):
+            assert verb == "player"
+            return Reply(1, "OK", "occupiedship=1046331ULL\tplayerid=77ULL\toccupiedship_present=true")
+
+        def prepare(self, request):
+            assert request["provider"] == "x4-native-v1" and request["binding"] == BUILD
+            self.prepared = request
+            return {"status": "prepared"}
+    seta_game, seta_modes = SetaGame(), []
+
+    def seta_session(state, mode):
+        seta_modes.append(mode)
+        return contextlib.nullcontext(seta_game)
 
     def sleep(seconds):
         nonlocal now
         now += seconds
+        seta_game.sleep(seconds)
     fake.clock = lambda: now
+    options = dict(timeout=1, clock=lambda: now, sleep=sleep, capture=fake.capture, window_flags=fake.window_flags,
+                   seta=world_state.startswith("seta"), seta_session=seta_session,
+                   seta_sampler=lambda client: client.sample)
+    if world_state == "seta-missing":
+        # Refused BEFORE launch: no pipe opened, nothing dispatched.
+        with pytest.raises(loader.SaveLoadUnavailable, match="--seta: .*holds no SETA .*never grants"):
+            loader.SaveLoader(game, state_dir, approval, **options)
+        assert fake.startup is None and seta_modes == [] and seta_game.dispatched == []
+        return
 
-    with loader.SaveLoader(game, state_dir, approval, timeout=1, clock=lambda: now, sleep=sleep,
-                           capture=fake.capture, window_flags=fake.window_flags) as route:
+    with loader.SaveLoader(game, state_dir, approval, **options) as route:
+        if world_state == "seta":
+            said = route.load(state)
+            assert "liveness: running" in said and "SETA observed: SETA on: rate 6.00 vs 1.00 before" in said, said
+            assert route.before_close(state) == "SETA stopped"
+            assert seta_modes == ["fresh", "resume"] and seta_game.dispatched == ["time.start", "time.stop"]
+            rows = [json.loads(line) for line in
+                    (state_dir / "startup-loads" / run_id / "seta.jsonl").read_text(encoding="utf-8").splitlines()]
+            assert [(r["step"], r["status"]) for r in rows] == [("start", "observed"), ("stop", "stopped")]
+            return
         if world_state == "ready":
             said = route.load(state)
             assert "a live player answered" in said and "liveness: running: game time +2.00 s" in said, said

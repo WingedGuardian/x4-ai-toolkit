@@ -154,8 +154,14 @@ class Seta:
             raise SetaRefused("the game refuses SETA right now (CanActivateSeta=false)")
         if base is None or base <= 0:
             raise SetaRefused(f"game time is not advancing before SETA (rate {base}); nothing to compare against")
-        request_id, receipt = self._dispatch("time.start", ship)
+        # Recorded BEFORE the dispatch: a lost or uncertain reply (ActionUncertain) may still have started SETA, so
+        # the stop must follow. Only a refusal before execute (nothing dispatched) clears it again.
         self.started = ship
+        try:
+            request_id, receipt = self._dispatch("time.start", ship)
+        except SetaRefused:
+            self.started = None
+            raise
         self.sleep(self.settle)
         _a, after_sample, after = self._rate(ship)
         observed = after_sample.active and after is not None and after >= base * self.rise
@@ -166,10 +172,15 @@ class Seta:
                            f"{after if after is None else round(after, 2)} vs {base:.2f} before; "
                            "the run continues at normal speed")}
 
-    def stop(self):
-        """Stop SETA only if x4run started it. Returns None when there is nothing of ours to stop."""
+    def stop(self, client=None, sampler=None):
+        """Stop SETA only if x4run started it. Returns None when there is nothing of ours to stop. `client` and
+        `sampler` replace the start's when the stop runs over a new (resumed) connection."""
         if self.started is None:
             return None
+        if client is not None:
+            self.client = client
+        if sampler is not None:
+            self.sampler = sampler
         ship, self.started = self.started, None
         request_id, receipt = self._dispatch("time.stop", ship)
         self.sleep(self.settle)
