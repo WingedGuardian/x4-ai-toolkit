@@ -62,7 +62,10 @@ HOOKS = REPO / ".claude" / "hooks"
 # The mod-list exemption uses the native-path bridge beside its parser. Keep
 # the isolated baseline self-contained instead of mistaking a missing helper
 # for a production failure or a caught mutant.
-FILES = ("hook_facts.py", "test_hook_facts.py", "ps_translate.ps1", "save_policy.py")
+# protect-bash.sh and protect-files.sh are read as TEXT by the refusal-quoting tests
+# (TestX4StartsOnlyThroughTheQueue); without them the baseline goes red (CI run 47424016980).
+FILES = ("hook_facts.py", "test_hook_facts.py", "ps_translate.ps1", "save_policy.py",
+         "protect-bash.sh", "protect-files.sh")
 
 # (label, exact source text, replacement, the test that MUST go red)
 MUTANTS = [
