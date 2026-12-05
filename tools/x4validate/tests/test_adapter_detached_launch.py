@@ -663,7 +663,11 @@ def test_powershell_verdict_retries_one_timeout_then_skips_by_name(monkeypatch):
                             ([("inert", "target cannot be resolved")], ("inert", "target cannot be resolved"))):
         calls = list(answers)
         monkeypatch.setattr(me, "codex_run", lambda *a, **k: calls.pop(0))
-        assert me._powershell_verdict(None, Path("."), "x") == expect
+        try:
+            got = me._powershell_verdict(None, Path("."), "x")
+        except pytest.skip.Exception as exc:     # a skip here is the defect itself, so it must FAIL, not skip
+            pytest.fail(f"skipped where a verdict was available: {exc}")
+        assert got == expect
         assert calls == []
     calls = [timed_out, timed_out]
     monkeypatch.setattr(me, "codex_run", lambda *a, **k: calls.pop(0))
