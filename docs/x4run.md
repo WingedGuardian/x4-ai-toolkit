@@ -21,6 +21,7 @@ x4run play --approved-by WHO --exclusive-launch --desktop main
                                   start X4 through the queue for the user to play; returns at once, never closes it
 x4run stop                        close the recorded game (the recovery path after a crash)
 x4run forget                      remove the run record, only after a read shows no X4.exe running
+x4run screenshot                  a PNG of the recorded game's window; no focus change, no input
 ```
 
 ## Exit codes
@@ -214,6 +215,20 @@ start the test profile once by hand so it stops appearing. A dialog the game dra
 be read this way. The helper then never answers at all, and the message says `the helper never answered on the
 startup pipe` and names the startup exchange that failed. A reply that fails its checks (another helper build,
 process or profile) keeps its own message and is never reported as silence.
+
+### Screenshots
+
+Whenever an automatic save load fails, x4run takes one screenshot of the recorded game's window and adds the
+outcome to the message: `screenshot: <path>`, or `screenshot not taken: <why>`. `x4run screenshot` takes one on
+demand. Both capture only the process the run record names (pid and start time must match), use Win32
+`PrintWindow` on the window's client area, and never focus, restore or send input to the window. Pictures go to
+`screenshots/<run_id>/` in the x4run state folder, never overwrite each other, and only the last 10 runs keep
+theirs; older folders go to the Recycle Bin.
+
+A minimized window is reported, not restored. A frame that comes back one solid colour is reported as blank and
+not kept, because it shows nothing. UNMEASURED: whether `PrintWindow` sees X4's Vulkan output at all. The
+capture code was checked against an ordinary desktop window only. Until an approved run shows a real picture
+of the game, treat a blank result as the expected failure, not a game state.
 
 The automatic path uses the current helper's main-menu capability and does not use
 the --no-ready-check option. The new-game mode still records launch intent. Creating

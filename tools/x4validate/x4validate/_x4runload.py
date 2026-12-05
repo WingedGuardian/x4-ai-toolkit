@@ -7,7 +7,7 @@ from dataclasses import asdict
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import _livesave, _paths, _x4runsaves
+from . import _livesave, _paths, _x4runsaves, _x4runshot
 from ._livepersistence import _file, _route
 from ._livepipe import LivePipe, LiveQueryDegraded, LiveQueryUnavailable
 from ._livepeerprofile import ProfilePeer
@@ -80,7 +80,7 @@ def describe_blocking(observed):
 
 
 class SaveLoader:
-    def __init__(self, game_root, state_dir, approval, *, timeout, clock, sleep):
+    def __init__(self, game_root, state_dir, approval, *, timeout, clock, sleep, capture=None):
         target = re.fullmatch(rf"({MANUAL_SAVE_SLOT})(?:\.xml(?:\.gz)?)?", approval.target, re.I)
         if not target or approval.mode != "load-save":
             raise SaveLoadUnavailable("load-save requires an approved manual slot such as save_010")
@@ -110,6 +110,8 @@ class SaveLoader:
         self.image = game_root / "X4.exe"
         self.state_dir = state_dir
         self.clock, self.sleep, self.timeout = clock, sleep, timeout
+        # R4: a screenshot of the game window on every failed load. Injected in tests (FakeX4.capture).
+        self.capture = capture if capture is not None else _x4runshot.capture
         self.pipe = UIStartPipe(timeout=min(5.0, timeout))
 
     def __enter__(self):
@@ -155,6 +157,17 @@ class SaveLoader:
             raise SaveLoadUnavailable("pipe client is not the game launched by this run")
 
     def load(self, state):
+        """Request the approved save and wait for a live player. On any failure, a screenshot of the game window
+        (R4) is attempted and its outcome added to the error as a note: a path, or why none was taken."""
+        try:
+            return self._load(state)
+        except (SaveLoadUnavailable, SessionUnavailable) as exc:
+            if state.process is not None:
+                shot = self.capture(state.process, self.state_dir, state.run_id, "stall")
+                exc.add_note(_x4runshot.describe(shot))
+            raise
+
+    def _load(self, state):
         deadline = self.clock() + self.timeout
         path = _x4runsaves.receipt_path(self.state_dir, state.run_id)
         receipt = _x4runsaves._read_receipt(path)

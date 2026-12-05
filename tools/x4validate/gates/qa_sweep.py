@@ -660,6 +660,10 @@ UNSWEPT: dict[tuple[str, str], str] = {
         "launches the game for the user to play and requires explicit approval for that launch. "
         "Its start, queue handover, leftover-record clearing and refusal paths are exercised "
         "offline with fake processes and a fake queue in tests/test_x4run_play.py.",
+    ("x4run", "screenshot"):
+        "captures the window of a running game this run recorded, so a sweep cell has no game to point it at. "
+        "Its refusal and outcome paths are exercised offline with a temporary run record and an injected "
+        "capture in tests/test_x4run_cli.py; the capture itself in tests/test_x4runshot.py.",
 }
 
 

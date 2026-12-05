@@ -31,7 +31,7 @@ import sys
 import time
 from datetime import datetime, timezone
 
-from . import _closedpipe, _paths, _x4runload, _x4runqueue, _x4runsaves
+from . import _closedpipe, _paths, _x4runload, _x4runqueue, _x4runsaves, _x4runshot
 from . import __version__
 from ._x4run import (
     Approval,
@@ -203,6 +203,16 @@ def build_parser() -> argparse.ArgumentParser:
                          "the process or the launch attempt ends")
     pp.add_argument("--desktop", required=True, metavar="WHERE",
                     help="only 'main' is accepted: " + _DESKTOP_REFUSAL)
+
+    sub.add_parser(
+        "screenshot", help="a screenshot of the recorded game's window; no focus change, no input",
+        description="Capture the client area of the recorded game's window (the run record's pid AND "
+                    "start time must match the running process) with PrintWindow and write a PNG under "
+                    "the x4run state folder, screenshots/<run_id>/manual-<n>.png. It never focuses, "
+                    "restores or sends input to the window. A minimized window, a blank frame (a "
+                    "renderer PrintWindow cannot see) or no unique window is reported and nothing is "
+                    "kept. The screenshots of the last 10 runs are kept; older ones go to the Recycle "
+                    "Bin. Exit 0 with a picture, 2 without one.")
 
     sub.add_parser(
         "forget", help="remove the run record, only after a read shows no X4.exe running",
@@ -526,6 +536,20 @@ def _no_record(store: StateStore, run, sleep, io: _Io, verb: str) -> int:
     return 0
 
 
+def _cmd_screenshot(store: StateStore, io: _Io, capture) -> int:
+    try:
+        state = store.read()
+    except (CorruptState, OSError) as exc:
+        io.err(f"x4run: refused: the run record cannot be read ({exc}); no screenshot taken")
+        return 2
+    if state is None or state.process is None:
+        io.err("x4run: refused: no recorded game process to capture; no screenshot taken")
+        return 2
+    shot = capture(state.process, store.folder, state.run_id, "manual")
+    io.say(_x4runshot.describe(shot))
+    return 0 if shot["status"] == "captured" else 2
+
+
 def _cmd_forget(*, run, sleep, store, io: _Io) -> int:
     try:
         if not store.path.exists():
@@ -539,7 +563,7 @@ def _cmd_forget(*, run, sleep, store, io: _Io) -> int:
 @_paths.refuses_unconfigured
 @_closedpipe.quiet_exit(finish=True)
 def main(argv: list[str] | None = None, *, run=subprocess.run, sleep=time.sleep,
-         clock=time.monotonic, game_root=None, store=None, ready_probe=None, out=None) -> int:
+         clock=time.monotonic, game_root=None, store=None, ready_probe=None, out=None, capture=None) -> int:
     """The `x4run` entry point. The keyword seams are for tests; the defaults are the real ones."""
     raw = list(sys.argv[1:] if argv is None else argv)
     # The command is everything after the first `--`, split off BEFORE argparse sees it: an
@@ -564,6 +588,8 @@ def main(argv: list[str] | None = None, *, run=subprocess.run, sleep=time.sleep,
         return _cmd_play(args, run=run, sleep=sleep, clock=clock, game_root=game_root, store=store, io=io)
     if args.cmd == "stop":
         return _cmd_stop(args, run=run, sleep=sleep, clock=clock, store=store, io=io)
+    if args.cmd == "screenshot":
+        return _cmd_screenshot(store, io, capture or _x4runshot.capture)
     return _cmd_forget(run=run, sleep=sleep, store=store, io=io)
 
 

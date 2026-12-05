@@ -3,16 +3,17 @@
 # `x4run`
 
 ```text
-usage: x4run [-h] [--version] {status,run,stop,play,forget} ...
+usage: x4run [-h] [--version] {status,run,stop,play,screenshot,forget} ...
 
 Start X4 through Steam, run a command, close X4 again, and verify nothing is left. A launch needs the user's approval of that specific run.
 
 positional arguments:
-  {status,run,stop,play,forget}
+  {status,run,stop,play,screenshot,forget}
     status              the recorded run (if any) and the live X4.exe list; read-only
     run                 start X4, wait for it, run COMMAND, close X4 (needs the approval flags)
     stop                close the recorded game (the recovery path after a driver crash)
     play                start X4 through the launch queue for the USER to play; never closes it
+    screenshot          a screenshot of the recorded game's window; no focus change, no input
     forget              remove the run record, only after a read shows no X4.exe running
 
 options:
@@ -110,6 +111,22 @@ options:
                       appears on the current desktop and takes focus
 
 exit: 0 the game started and was recorded; 2 refused before any launch call, nothing started; 1 a launch call was made and no game was recorded (check by hand: `x4run status`).
+```
+
+## `x4run screenshot`
+
+```text
+usage: x4run screenshot [-h]
+
+Capture the client area of the recorded game's window (the run record's pid AND start time must
+match the running process) with PrintWindow and write a PNG under the x4run state folder,
+screenshots/<run_id>/manual-<n>.png. It never focuses, restores or sends input to the window. A
+minimized window, a blank frame (a renderer PrintWindow cannot see) or no unique window is
+reported and nothing is kept. The screenshots of the last 10 runs are kept; older ones go to the
+Recycle Bin. Exit 0 with a picture, 2 without one.
+
+options:
+  -h, --help  show this help message and exit
 ```
 
 ## `x4run forget`

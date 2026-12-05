@@ -149,7 +149,7 @@ def test_unclosed_exits_1(tmp_path, capsys):
 def test_help_names_every_flag(capsys):
     parser = cli.build_parser()
     subs = next(a for a in parser._actions if isinstance(a, argparse._SubParsersAction))
-    assert set(subs.choices) == {"status", "run", "play", "stop", "forget"}
+    assert set(subs.choices) == {"status", "run", "play", "stop", "forget", "screenshot"}
     seen = 0
     for name, sp in subs.choices.items():
         with pytest.raises(SystemExit) as ei:
@@ -1410,3 +1410,37 @@ def test_a_provider_without_x4_detection_is_refused(tmp_path, images, accepted):
     else:
         with pytest.raises(ValueError, match="X4 process detection"):
             queue._provider(str(path))
+
+
+# ----------------------------------------------------------------------------- R4: x4run screenshot
+
+
+@pytest.mark.parametrize("status, rc", [("captured", 0), ("blank", 2), ("minimized", 2), ("unavailable", 2)])
+def test_screenshot_captures_the_recorded_process_and_exits_2_without_a_picture(tmp_path, capsys, status, rc):
+    fake, store = _world(tmp_path)
+    _record(store)
+    asked = []
+
+    def capture(process, state_dir, run_id, label):
+        asked.append((process, state_dir, run_id, label))
+        return {"status": status, "path": "P.png" if status == "captured" else None,
+                "reason": None if status == "captured" else f"why-{status}"}
+    assert cli.main(["screenshot"], run=fake.run, sleep=fake.sleep, clock=fake.clock, store=store,
+                    capture=capture) == rc
+    assert asked == [(GAME, store.folder, "r1", "manual")]
+    out = capsys.readouterr().out
+    assert ("screenshot: P.png" in out) if status == "captured" else (f"screenshot not taken: why-{status}" in out)
+    assert fake.calls == []                                  # no process command, no launch, nothing else
+
+
+@pytest.mark.parametrize("process", [None, "no-record"])
+def test_screenshot_with_no_recorded_process_refuses_and_captures_nothing(tmp_path, capsys, process):
+    fake, store = _world(tmp_path)
+    if process is None:
+        _record(store, process=None)
+
+    def capture(*a):
+        raise AssertionError("nothing recorded: nothing may be captured")
+    assert cli.main(["screenshot"], run=fake.run, sleep=fake.sleep, clock=fake.clock, store=store,
+                    capture=capture) == 2
+    assert "no recorded game process" in capsys.readouterr().err

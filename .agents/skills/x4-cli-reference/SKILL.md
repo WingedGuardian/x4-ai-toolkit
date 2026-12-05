@@ -11,7 +11,7 @@ The exact surface of every toolkit CLI, generated from its own argparse help so 
 
 Run a CLI from `{{TOOLKIT}}/tools/x4validate` as `uv run <cli> ...`. The full `--help` of a CLI and of each of its subcommands is in `reference/<cli>.md` -- read it before composing a command line.
 
-13 CLIs, 64 subcommands.
+13 CLIs, 65 subcommands.
 
 | CLI | subcommand | what it does |
 |---|---|---|
@@ -76,6 +76,7 @@ Run a CLI from `{{TOOLKIT}}/tools/x4validate` as `uv run <cli> ...`. The full `-
 | | `run` | start X4, wait for it, run COMMAND, close X4 (needs the approval flags) |
 | | `stop` | close the recorded game (the recovery path after a driver crash) |
 | | `play` | start X4 through the launch queue for the USER to play; never closes it |
+| | `screenshot` | a screenshot of the recorded game's window; no focus change, no input |
 | | `forget` | remove the run record, only after a read shows no X4.exe running |
 | **`x4save`** | | Read an X4 savegame: what is baked into it, what it references that the live tree no longer defines, its MD variables, and a count of its components (ships, turrets, stations) by macro, owner or parent. |
 | | `info` | header: build, playtime, and the SAVE-BAKED extensions |

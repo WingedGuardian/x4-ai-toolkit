@@ -118,6 +118,11 @@ class FakeX4:
         return peer
 
     # -- screenshots (R4) ------------------------------------------------------------------------------------------
-    def capture(self, *args, **kwargs):
-        self.captures.append({"args": args, "kwargs": kwargs, "kind": self.capture_kind})
-        return self.capture_kind
+    def capture(self, process, state_dir, run_id, label):
+        """Stands in for `_x4runshot.capture`: records the request, answers with the chosen kind."""
+        self.captures.append({"pid": process.pid, "run_id": run_id, "label": label, "kind": self.capture_kind})
+        if self.capture_kind == "image":
+            return {"status": "captured", "path": f"{state_dir}/screenshots/{run_id}/{label}-1.png", "reason": None}
+        reasons = {"blank": "the capture returned a blank frame (this renderer path is not supported)",
+                   "minimized": "the game window is minimized; not restored"}
+        return {"status": self.capture_kind, "path": None, "reason": reasons[self.capture_kind]}

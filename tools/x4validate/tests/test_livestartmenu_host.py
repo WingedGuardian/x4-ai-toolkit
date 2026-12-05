@@ -457,10 +457,12 @@ def exercise_run_save_loader(tmp_path, monkeypatch, world_state):
         nonlocal now
         now += seconds
 
-    with loader.SaveLoader(game, state_dir, approval, timeout=1, clock=lambda: now, sleep=sleep) as route:
+    with loader.SaveLoader(game, state_dir, approval, timeout=1, clock=lambda: now, sleep=sleep,
+                           capture=fake.capture) as route:
         if world_state == "ready":
             assert "a live player answered" in route.load(state)
             assert list(fake.startup.rt.globals().calls.values()) == ["load:save_010"]   # one native load, no more
+            assert fake.captures == []                                   # R4: a load that worked takes no screenshot
         elif world_state == "world_paused":
             # x4run does not check pause yet (R1): a paused world with a player reads as ready. Pinned so R1 changes it.
             assert "a live player answered" in route.load(state)
@@ -485,6 +487,9 @@ def exercise_run_save_loader(tmp_path, monkeypatch, world_state):
                 "exited": ("connected process changed",),
             }[world_state]
             assert all(part in said for part in expected), said
+            # R4: exactly one screenshot of the recorded process, and its outcome is in the message.
+            assert [(c["pid"], c["run_id"], c["label"]) for c in fake.captures] == [(123, run_id, "stall")]
+            assert f"screenshot: {state_dir}/screenshots/{run_id}/stall-1.png" in said, said
             return
         elif world_state.startswith("menu-"):
             with pytest.raises(loader.SaveLoadUnavailable) as caught:
