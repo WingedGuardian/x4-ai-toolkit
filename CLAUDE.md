@@ -367,7 +367,7 @@ skill.
 | are the derived stores current? | **x4fresh** (`status`, `rebuild`) | waiting for a STALE banner |
 | start X4 for a run, close it again? | **x4run** (`run`, `stop`, `forget`, `status`; each launch needs the user's approval) | improvised `Start-Process`/`taskkill` |
 | do this mod's selectors resolve? | **x4validate** (`--tier b` for cross-mod or a staged mod; Tier A sees vanilla only) | eyeballing the diff |
-| **is my new MD/aiscript SCHEMA-valid?** | **`x4validate <mod> --update`**: the schema pass is GATED behind it (~102 s `md.xsd` compile); `--xsd-fast` skips it but loses "element not expected" (element-ORDERING errors) | a default run (it says `OK: no issues found` unchecked); hand-rolled lxml |
+| **is my new MD/aiscript SCHEMA-valid?** | **`x4validate <mod> --update`**: the schema pass is GATED behind it (~102 s `md.xsd` compile); `--xsd-fast` skips it and loses element-ORDERING errors | a default run (it says `OK: no issues found` unchecked); hand-rolled lxml |
 | **what did the ENGINE complain about?** | **x4debug triage** | `grep \| sort \| uniq -c` (cannot see what it dropped) |
 | **did we PREDICT what the engine hit?** | **x4debug crosscheck** | comparing TOTALS (different populations) |
 | collides with the modlist / who wins? | **x4compat** | guessing at load order |
@@ -378,7 +378,7 @@ skill.
 | what changed between two mod versions? | **x4diff** | `diff -rq` (line endings swamp it) |
 | what a savegame bakes in and references, or a mod's setting in it? | **x4save** (`vars <pattern> <save name>`) | assuming dangling refs (the engine deletes them silently) |
 | the RUNNING game's state? | **x4live** (needs the game running) | inferring it from files on disk |
-| newer toolkit release? (no session hooks) | `python tools/agent-harness.py update-check` each session; skill `x4-toolkit-update` | — |
+| new toolkit release? (no hooks) | `python tools/agent-harness.py update-check` per session; skill `x4-toolkit-update` | — |
 | **does a file with this NAME exist?** | a file-NAME search (glob/find) | a CONTENT search (a file need not contain its own name) |
 | find text in one known area | a CONTENT search (ripgrep) | `grep -r` via the shell |
 
