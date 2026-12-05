@@ -2738,7 +2738,7 @@ def main(argv: list[str] | None = None) -> int:
         "verb",
         help="ping | probe | containerprobe | censusprobe | galaxyprobe | echo | "
              "errors | ext | macro | globals | player | component | objects | "
-             "stations | ships | compare | recon | pausestate | ffisyms. "
+             "stations | ships | compare | recon | pausestate | gametime | ffisyms. "
              "`pause`, `unpause` and `save` are WRITES and are refused here: use "
              "`x4live pause` / `x4live unpause` / `x4live save`. "
              "START WITH `probe`: it reports build= (is the game running the file on "

@@ -65,6 +65,10 @@ Run `x4live <command> --help` for the full arguments; the
   Details and limits: [the equipment reference](live-equipment.md).
 - `pausestate` reads whether the game is paused and whether this channel made the pause.
   It changes nothing.
+- `query gametime` reads the engine's game time and the helper's real time in one reply
+  (`game=` `real=`), so two readings show whether game time is advancing. Real time keeps
+  running while paused; that game time stops then is expected but NOT yet measured in game.
+  Needs helper build 59e5b06f or newer.
 - `harvest` and `groundtruth` ask many questions in one connection and write the answers
   to a `.tsv` file (`--out`; by default under `$X4_MODS/_reports`); `ramp` measures how
   large one reply may be.
