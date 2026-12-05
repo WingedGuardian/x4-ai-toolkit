@@ -131,6 +131,87 @@ local function new(d)
             "unsupported or unavailable ordinary start")
     end
     local function refuse(err) return {status="REFUSED",reason=tostring(err),action_attempted=false,scope="UI_ONLY_NO_WORLD"} end
+    -- R2 (design 2026-12-05): what blocks the start menu, read from the native menus' own state. Read-only: it
+    -- never calls a menu function. Titles and buttons come from the ReadText ids the vanilla builders use
+    -- (gameoptions.lua createContextMenu*); a mode not listed here is named with text_known=false, never guessed.
+    local DIALOG_TEXT={
+        firstgame={title=12720,buttons={14}},
+        uisecurity={title=12723,buttons={9711,12728,12731}},
+        modified={title=9716,third_party_title=9713,buttons={9711,14}},
+        userquestion={title=12713,buttons={9711,2821,64}},
+        ventureextension={title=11359,buttons={9711,2617,2618}},
+    }
+    local BLOCK_MAX,TEXT_MAX=8,200
+    local function short(s)
+        if type(s)~="string" then return nil end
+        s=s:gsub("[%z\1-\31]"," ")
+        if #s>TEXT_MAX then s=s:sub(1,TEXT_MAX) end
+        return s
+    end
+    local function native_text(id)
+        local ok,s=pcall(d.read_text,1001,id)
+        if ok and type(s)=="string" then return short(s) end
+        return nil
+    end
+    local function options_dialog(m)
+        local mode=m.contextMenuMode
+        local entry={menu="OptionsMenu",kind="dialog",mode=type(mode)=="string" and short(mode) or nil,text_known=false}
+        local spec=type(mode)=="string" and DIALOG_TEXT[mode] or nil
+        if spec then
+            local data=type(m.contextMenuData)=="table" and m.contextMenuData or {}
+            local title=native_text(data.thirdparty and spec.third_party_title or spec.title)
+            local buttons,read={},0
+            for i,id in ipairs(spec.buttons) do
+                local s=native_text(id)
+                if s then read=read+1;buttons[i]=s end
+            end
+            if title and read==#spec.buttons then entry.title,entry.buttons,entry.text_known=title,buttons,true end
+        end
+        return entry
+    end
+    local function question_texts(param)
+        local texts={}
+        if type(param)~="table" then return texts end
+        for i=1,4 do
+            if type(param[i])=="string" then texts[#texts+1]=short(param[i]) end
+        end
+        return texts
+    end
+    local function blocking()
+        local list,more={},false
+        local function add(e) if #list<BLOCK_MAX then list[#list+1]=e else more=true end end
+        local ok,menus=pcall(d.menus)
+        if not ok or type(menus)~="table" then
+            return {{kind="unreadable",reason=short(tostring(menus))}},false
+        end
+        for i=1,math.min(#menus,256) do
+            local m=menus[i]
+            if type(m)=="table" then
+                local name=type(m.name)=="string" and short(m.name) or "?"
+                if m.name=="OptionsMenu" then
+                    if m.contextMenuMode or m.contextFrame then add(options_dialog(m)) end
+                    if m.currentOption=="question" then
+                        local q=type(m.userQuestion)=="table" and m.userQuestion.question or nil
+                        add({menu=name,kind="question",texts={short(q)}})
+                    end
+                    if m.animationDelay then add({menu=name,kind="transition"}) end
+                elseif m.shown then
+                    if m.name=="UserQuestionMenu" then
+                        add({menu=name,kind="dialog",mode=type(m.mode)=="string" and short(m.mode) or nil,
+                             texts=question_texts(m.modeparam)})
+                    else
+                        add({menu=name,kind="menu"})
+                    end
+                end
+            end
+        end
+        return list,more
+    end
+    function api.dialogs()
+        if disposed then return refuse("adapter disposed") end
+        local list,more=blocking()
+        return {status="OBSERVED",scope="UI_ONLY_NO_WORLD",blocking=list,blocking_truncated=more}
+    end
     function api.observe()
         local ok,out=pcall(function()
             local b,t=binding();local m=menu();local out={status="OBSERVED",scope="UI_ONLY_NO_WORLD",
@@ -145,7 +226,15 @@ local function new(d)
             end
             assert(binding()==b,"UI binding changed during read");return out
         end)
-        return ok and out or refuse(out)
+        if ok then
+            -- An open page that is not a refusal (a question page) is still something blocking: say so.
+            local list,more=blocking()
+            if #list>0 then out.blocking,out.blocking_truncated=list,more end
+            return out
+        end
+        local r=refuse(out)
+        r.blocking,r.blocking_truncated=blocking()
+        return r
     end
     local load_requested=false
     local function load_target(slot)

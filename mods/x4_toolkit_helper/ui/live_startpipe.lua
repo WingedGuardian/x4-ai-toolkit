@@ -40,6 +40,7 @@ local function new(d)
     local function dispatch(r)
         local a=r.arguments
         if r.action=="observe" then fields(a,{});return d.adapter.observe() end
+        if r.action=="dialogs" then fields(a,{});return d.adapter.dialogs() end
         assert(r.action=="prepare" or r.action=="execute" or r.action=="status","unknown UI operation")
         if r.action=="prepare" then
             fields(a,{request_id=true,action=true,option=false})

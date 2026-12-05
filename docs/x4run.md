@@ -205,6 +205,14 @@ reply acknowledges scheduling only. The command runs once a live player answers
 in the same process. The run journal records the load request and reply. A refusal,
 lost reply or timeout closes the owned game through the usual driver cleanup.
 
+When the main menu never becomes usable, the timeout says what the helper saw. A dialog is named with its
+title and buttons, from the game's own text (for example `the start menu is behind a dialog: OptionsMenu
+'firstgame', "Welcome to X4: Foundations!" [OK]`). A question page, another open menu, a running menu
+transition, or a page other than the main page is named the same way. Every list the helper reports is kept in the
+run journal (`startup-loads/<run>/blocking.jsonl`). x4run never answers a dialog. Answer it in the game, or
+start the test profile once by hand so it stops appearing. A dialog the game draws outside its UI scripts cannot
+be read this way. The helper then never answers at all, and the message names the startup exchange that failed.
+
 The automatic path uses the current helper's main-menu capability and does not use
 the --no-ready-check option. The new-game mode still records launch intent. Creating
 new or custom worlds is outside this startup save-load route. A saved custom world

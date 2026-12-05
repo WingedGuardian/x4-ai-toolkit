@@ -243,6 +243,10 @@ class StartClient:
     def observe(self):
         return self._send("observe",{})
 
+    def dialogs(self):
+        """What blocks the start menu (R2): the helper's read-only list of open dialogs, menus and transitions."""
+        return self._send("dialogs",{})
+
     def load_candidate(self, slot):
         require(re.fullmatch(MANUAL_SAVE_SLOT, slot) is not None, "manual save slot required")
         result = self._send("load_candidate", {"slot": slot})

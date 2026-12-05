@@ -96,6 +96,21 @@ def check_actual_native_chain_bound_no_fake_world(case):
     assert len(list(authority.root.glob("*consumed.json")))==1
     with pytest.raises(SessionUnavailable):client.execute(r["request_id"])
 
+def check_a_refused_observe_carries_the_blocking_dialog_over_the_wire(case):
+    client,pipe,authority,state=case;client.bind()
+    pipe.rt.execute('menu.contextMenuMode="firstgame"')
+    out=client.observe()
+    assert out["status"]=="REFUSED" and out["blocking"][0]["mode"]=="firstgame", out
+    assert out["blocking_truncated"] is False
+
+def check_the_dialogs_verb_answers_over_the_wire_and_acts_on_nothing(case):
+    client,pipe,authority,state=case;client.bind()
+    pipe.rt.execute('menus[2]={name="UserQuestionMenu",shown=true,mode="custom",modeparam={"Title","Question?"}}')
+    out=client.dialogs()
+    assert out["status"]=="OBSERVED" and out["blocking"][0]["menu"]=="UserQuestionMenu", out
+    assert out["blocking"][0]["texts"]==["Title","Question?"]
+    assert len(list(pipe.rt.globals().calls.values()))==0
+
 def check_selection_without_start_or_authority(case):
     c,p,a,s=case;c.bind()
     r=c.prepare("select","other");out=c.execute(r["request_id"])
@@ -384,7 +399,7 @@ def test_lost_load_ack_never_resends(case):
     assert len(pipe.rt.globals().native_loads) == 1
 
 
-@pytest.mark.parametrize("world_state", ["ready", "no-player", "wrong-process"])
+@pytest.mark.parametrize("world_state", ["ready", "no-player", "wrong-process", "menu-dialog", "menu-other-page"])
 def check_run_save_loader_requires_native_dispatch_then_owned_world(tmp_path, world_state):
     with pytest.MonkeyPatch.context() as patch:
         exercise_run_save_loader(tmp_path, patch, world_state)
@@ -419,6 +434,11 @@ def exercise_run_save_loader(tmp_path, monkeypatch, world_state):
         def __init__(self, *, timeout):
             super().__init__()
             self.rt.execute('menu.currentOption="main"')
+            # R2: the 2026-12-03 19:44 shape, a start menu behind a dialog; and a menu left on another page.
+            if world_state == "menu-dialog":
+                self.rt.execute('menu.contextMenuMode="firstgame";menu.contextMenuData={}')
+            elif world_state == "menu-other-page":
+                self.rt.execute('menu.currentOption="settings"')
             self.timeout = timeout
             self._h = "startup"
 
@@ -477,6 +497,19 @@ def exercise_run_save_loader(tmp_path, monkeypatch, world_state):
     with loader.SaveLoader(game, state_dir, approval, timeout=1, clock=lambda: now, sleep=sleep) as route:
         if world_state == "ready":
             assert "a live player answered" in route.load(state)
+        elif world_state.startswith("menu-"):
+            with pytest.raises(loader.SaveLoadUnavailable) as caught:
+                route.load(state)
+            said = str(caught.value)
+            if world_state == "menu-dialog":
+                assert "the start menu is behind a dialog: OptionsMenu 'firstgame'" in said, said
+                assert "x4run never answers a dialog" in said, said
+                seen = (receipt.parent.parent / "startup-loads" / run_id / "blocking.jsonl").read_text(encoding="utf-8")
+                assert '"firstgame"' in seen and seen.count("\n") >= 1, seen
+            else:
+                assert "the start menu stayed on the page 'settings'" in said, said
+            assert not list(receipt.parent.parent.glob(f"startup-loads/{run_id}/requests/*-load-reply.json"))
+            return
         else:
             reason = "timed out" if world_state == "no-player" else "same approved game process"
             with pytest.raises(loader.SaveLoadUnavailable, match=reason):

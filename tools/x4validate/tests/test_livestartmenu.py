@@ -354,6 +354,80 @@ assert(nativepump.start().status=="SCHEDULED")
     feed(rt,packet("observe"))
     assert json.loads(rt.globals().outputs[1])["result"]["status"]=="OBSERVED"
 
+# R2 (design 2026-12-05): a refusal names what blocks the start menu, read from the native menus' own state.
+TEXTS='deps.read_text=function(p,t) return "T"..p.."/"..t end;api=factory.new(deps)'
+
+def _list(t):
+    return [t[i] for i in range(1,len(t)+1)] if t is not None else []
+
+@pytest.mark.parametrize("mode",[
+    ["firstgame","T1001/12720",["T1001/14"]],
+    ["uisecurity","T1001/12723",["T1001/9711","T1001/12728","T1001/12731"]],
+    ["modified","T1001/9716",["T1001/9711","T1001/14"]],
+    ["userquestion","T1001/12713",["T1001/9711","T1001/2821","T1001/64"]],
+    ["ventureextension","T1001/11359",["T1001/9711","T1001/2617","T1001/2618"]],
+])
+def check_a_refused_observe_names_the_dialog_with_its_native_texts(mode):
+    name,title,buttons=mode
+    rt=env(TEXTS+';menu.contextMenuMode="'+name+'";menu.contextMenuData={}')
+    out=rt.globals().api.observe()
+    assert out["status"]=="REFUSED"
+    b=_list(out["blocking"]);assert len(b)==1,b
+    assert b[0]["menu"]=="OptionsMenu" and b[0]["kind"]=="dialog" and b[0]["mode"]==name
+    assert b[0]["text_known"] is True and b[0]["title"]==title and _list(b[0]["buttons"])==buttons
+
+def check_the_third_party_modified_dialog_reads_its_own_title():
+    rt=env(TEXTS+';menu.contextMenuMode="modified";menu.contextMenuData={thirdparty=true}')
+    assert _list(rt.globals().api.observe()["blocking"])[0]["title"]=="T1001/9713"
+
+def check_an_unknown_mode_is_named_never_guessed():
+    rt=env(TEXTS+';menu.contextMenuMode="remap"')
+    b=_list(rt.globals().api.observe()["blocking"])[0]
+    assert b["mode"]=="remap" and b["text_known"] is False and b["title"] is None and b["buttons"] is None
+
+def check_unreadable_text_is_unknown_not_an_error():
+    rt=env('deps.read_text=function() error("no text") end;api=factory.new(deps);menu.contextMenuMode="firstgame"')
+    b=_list(rt.globals().api.observe()["blocking"])[0]
+    assert b["mode"]=="firstgame" and b["text_known"] is False
+
+def check_another_shown_menu_and_a_transition_are_named():
+    rt=env(TEXTS+';menus[2]={name="UserQuestionMenu",shown=true,mode="custom",'
+           'modeparam={"Overwrite save?","The slot is in use.",{"Yes"},{"No"}}};menu.animationDelay={}')
+    b=_list(rt.globals().api.observe()["blocking"])
+    kinds={(x["menu"],x["kind"]) for x in b}
+    assert ("OptionsMenu","transition") in kinds and ("UserQuestionMenu","dialog") in kinds, kinds
+    q=next(x for x in b if x["menu"]=="UserQuestionMenu")
+    assert q["mode"]=="custom" and _list(q["texts"])==["Overwrite save?","The slot is in use."]
+
+def check_an_options_question_page_carries_its_question():
+    rt=env(TEXTS+';menu.currentOption="question";menu.userQuestion={question="Quit to the main menu?"}')
+    out=rt.globals().api.observe();assert out["status"]=="OBSERVED" and out["page"]=="question"
+    b=_list(out["blocking"])
+    assert b and b[0]["kind"]=="question" and _list(b[0]["texts"])==["Quit to the main menu?"], b
+
+def check_the_list_and_its_texts_are_bounded():
+    rt=env(TEXTS+';for i=2,20 do menus[i]={name="M"..i,shown=true} end;'
+           'menu.contextMenuMode="info";menu.userQuestion={question=string.rep("x",500)};menu.currentOption="question"')
+    out=rt.globals().api.observe();b=_list(out["blocking"])
+    assert len(b)==8 and out["blocking_truncated"] is True
+    assert all(len(t)<=200 for x in b for t in _list(x["texts"]))
+
+def check_dialogs_on_a_clear_start_menu_is_an_empty_list():
+    rt=env(TEXTS+';menu.currentOption="main"')
+    out=rt.globals().api.dialogs()
+    assert out["status"]=="OBSERVED" and len(_list(out["blocking"]))==0 and out["blocking_truncated"] is False
+
+def check_dialogs_reports_without_the_menu_being_ready():
+    rt=env(TEXTS+';menu.contextMenuMode="firstgame"')
+    out=rt.globals().api.dialogs()
+    assert out["status"]=="OBSERVED" and _list(out["blocking"])[0]["mode"]=="firstgame"
+    assert len(rt.globals().calls)==0
+
+def check_a_ready_menu_observe_carries_no_blocking_list():
+    rt=env(TEXTS+';menu.currentOption="main"')
+    out=rt.globals().api.observe()
+    assert out["status"]=="OBSERVED" and out["blocking"] is None
+
 def _cases():
     result=[]
     for name,fn in list(globals().items()):

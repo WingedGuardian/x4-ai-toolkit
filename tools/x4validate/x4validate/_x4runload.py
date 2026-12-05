@@ -1,6 +1,7 @@
 """Bind one x4run save load to its backup, process, profile and world readiness."""
 from __future__ import annotations
 
+import json
 import re
 from dataclasses import asdict
 from datetime import datetime, timezone
@@ -33,6 +34,49 @@ def _selected_input(folder, slot, inventory):
     if (got["size"], got["sha256"]) != (expected["size"], expected["sha256"]):
         raise SaveLoadUnavailable(f"{slot} changed after its save backup")
     return expected["sha256"]
+
+
+#: R2 (design 2026-12-05): x4run never answers a dialog. Said with every dialog it names.
+NEVER_ANSWERS = ("x4run never answers a dialog: answer it in the game, or start the test profile once by hand so "
+                 "it stops appearing")
+
+
+def _entry_text(entry):
+    """One blocking entry from the helper, as words. Unknown shapes are named as such, never dropped."""
+    if not isinstance(entry, dict):
+        return "an unreadable entry"
+    kind, menu = entry.get("kind"), entry.get("menu") or "?"
+    if kind == "dialog":
+        said = f"{menu} '{entry['mode']}'" if entry.get("mode") else menu
+        if entry.get("text_known") and entry.get("title"):
+            buttons = entry.get("buttons") or []
+            said += f', "{entry["title"]}"' + (f" [{' / '.join(map(str, buttons))}]" if buttons else "")
+        texts = entry.get("texts") or []
+        if texts:
+            said += ": " + " / ".join(f'"{t}"' for t in texts)
+        return said
+    if kind == "question":
+        texts = entry.get("texts") or []
+        return f'a question on {menu}' + (f': "{texts[0]}"' if texts else "")
+    if kind == "transition":
+        return f"a {menu} transition still running"
+    if kind == "menu":
+        return f"the menu {menu}"
+    return f"something the helper could not read ({entry.get('reason') or kind})"
+
+
+def describe_blocking(observed):
+    """What the helper said blocks the start menu, as one sentence, or None when it reported nothing."""
+    entries = observed.get("blocking") if isinstance(observed, dict) else None
+    entries = entries if isinstance(entries, list) else []       # an empty Lua table may arrive as {}
+    if not entries:
+        return None
+    dialogs = [e for e in entries if isinstance(e, dict) and e.get("kind") in ("dialog", "question")]
+    head = "the start menu is behind a dialog" if dialogs else "the start menu is blocked"
+    said = f"{head}: " + "; ".join(_entry_text(e) for e in entries)
+    if observed.get("blocking_truncated"):
+        said += "; and more"
+    return said + (f". {NEVER_ANSWERS}" if dialogs else "")
 
 
 class SaveLoader:
@@ -82,8 +126,25 @@ class SaveLoader:
     def _remaining(self, deadline):
         remaining = deadline - self.clock()
         if remaining <= 0:
-            raise SaveLoadUnavailable("timed out waiting for the startup save-load route")
+            why = getattr(self, "_blocked", None)
+            raise SaveLoadUnavailable("timed out waiting for the startup save-load route" + (f"; {why}" if why else ""))
         return remaining
+
+    def _note_blocking(self, journal, observed):
+        """Keep what the helper last said about the start menu (R2), and journal every blocking list it reports."""
+        said = describe_blocking(observed)
+        if said:
+            line = {"t": self.clock(), "status": observed.get("status"), "page": observed.get("page"),
+                    "blocking": observed.get("blocking"), "truncated": observed.get("blocking_truncated")}
+            with open(journal / "blocking.jsonl", "a", encoding="utf-8") as out:
+                out.write(json.dumps(line, sort_keys=True) + "\n")
+            self._blocked = said
+        elif observed.get("status") == "REFUSED":
+            self._blocked = f"the helper refused to read the start menu: {observed.get('reason') or 'no reason given'}"
+        elif observed.get("status") == "OBSERVED" and observed.get("page") not in (None, "main"):
+            self._blocked = f"the start menu stayed on the page '{observed.get('page')}', not the main page"
+        else:
+            self._blocked = None
 
     @staticmethod
     def _require_owned_peer(peer, expected):
@@ -127,9 +188,11 @@ class SaveLoader:
         while True:
             self.pipe.timeout = min(5.0, self._remaining(deadline))
             observed = client.observe()
+            self._note_blocking(journal, observed)
             if observed.get("status") == "OBSERVED" and observed.get("page") == "main" and client.load_candidate(self.slot):
                 break
             self.sleep(min(0.25, self._remaining(deadline)))
+        self._blocked = None
         self.pipe.timeout = min(5.0, self._remaining(deadline))
         request_id = client.request_save_load(self.slot, evidence)
         # Keep the startup pipe open until the world answers (closed in __exit__). The helper runs the native
