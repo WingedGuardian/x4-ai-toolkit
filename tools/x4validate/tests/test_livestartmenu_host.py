@@ -399,7 +399,8 @@ def test_lost_load_ack_never_resends(case):
     assert len(pipe.rt.globals().native_loads) == 1
 
 
-@pytest.mark.parametrize("world_state", ["ready", "no-player", "wrong-process", "menu-dialog", "menu-other-page"])
+@pytest.mark.parametrize("world_state", ["ready", "no-player", "wrong-process", "menu-dialog", "menu-other-page",
+                                         "helper_silent", "world_held", "world_paused", "exited", "wrong-build"])
 def check_run_save_loader_requires_native_dispatch_then_owned_world(tmp_path, world_state):
     with pytest.MonkeyPatch.context() as patch:
         exercise_run_save_loader(tmp_path, patch, world_state)
@@ -422,7 +423,8 @@ def exercise_run_save_loader(tmp_path, monkeypatch, world_state):
     game = tmp_path / "game"
     bundle = game / "extensions/x4_toolkit_helper/ui/live_automation_bundle.lua"
     bundle.parent.mkdir(parents=True)
-    bundle.write_text(f'local BUILD = "{BUILD}"\n-- X4RUN_STARTMENU_LOAD_V1\n', encoding="ascii")
+    installed = "c" * 64 if world_state == "wrong-build" else BUILD      # the helper answers from another build
+    bundle.write_text(f'local BUILD = "{installed}"\n-- X4RUN_STARTMENU_LOAD_V1\n', encoding="ascii")
     state_dir = tmp_path / "state"
     run_id = "1" * 32
     receipt = loader._x4runsaves.receipt_path(state_dir, run_id)
@@ -430,56 +432,17 @@ def exercise_run_save_loader(tmp_path, monkeypatch, world_state):
     receipt.write_text(json.dumps({"v": 1, "run_id": run_id, "folder": str(saves), "transaction": "fixture",
         "files": {selected.name: {"size": 12, "sha256": sha256(b"fixture save").hexdigest()}}}), encoding="utf-8")
 
-    class StartupPipe(ActualLuaPipe):
-        def __init__(self, *, timeout):
-            super().__init__()
-            self.rt.execute('menu.currentOption="main"')
-            # R2: the 2026-12-03 19:44 shape, a start menu behind a dialog; and a menu left on another page.
-            if world_state == "menu-dialog":
-                self.rt.execute('menu.contextMenuMode="firstgame";menu.contextMenuData={}')
-            elif world_state == "menu-other-page":
-                self.rt.execute('menu.currentOption="settings"')
-            self.timeout = timeout
-            self._h = "startup"
-
-        def open(self):
-            self._connected = False
-
-        def wait_for_game(self, timeout):
-            self._connected = True
-
-        def close(self):
-            # Like the real pipe: once x4run closes its end, the helper's next read fails.
-            self._connected = False
-            self.rt.execute("inputs=nil")
-
-    class WorldPipe:
-        def __init__(self, *, timeout):
-            self._h = "world"
-
-        def __enter__(self):
-            # Real timing: the helper's pump polls (~0.1 s) before the queued native load runs (~0.2 s).
-            assert route.pipe._connected, "the startup pipe must stay open until the world answers"
-            route.pipe.rt.execute("age=age+0.2; local cb=table.remove(pending,1); if cb then cb() end")
-            route.pipe.rt.execute("assert(#native_loads==1); native_loads[1]()")
-            assert list(route.pipe.rt.globals().calls.values()) == ["load:save_010"]
-            return self
-
-        def __exit__(self, *exc):
-            pass
-
-        def wait_for_game(self, timeout):
-            pass
-
-        def ask(self, verb):
-            assert verb == "player"
-            return Reply(1, "OK", "playerid=123ULL" if world_state == "ready" else "playerid=0ULL")
-
-    def peer(handle, image, profile_id):
-        assert image == game / "X4.exe" and profile_id == profile.name
-        who = {**PEER, "pid": 456} if handle == "world" and world_state == "wrong-process" else PEER
-        return lambda: dict(who)
-
+    from _x4fake import FakeX4
+    from x4validate._livepipe import LiveQueryUnavailable
+    from x4validate._livesession import SessionUnavailable
+    # The test's historical names for the fake's states.
+    fake = FakeX4({"ready": "menu_ready", "no-player": "not_in_world", "wrong-process": "wrong_process",
+                   "menu-dialog": "menu_dialog", "menu-other-page": "menu_other_page",
+                   "wrong-build": "menu_ready"}.get(world_state, world_state),
+                  lua_pipe=ActualLuaPipe, peer=PEER)
+    StartupPipe = fake.startup_pipe_class()
+    WorldPipe = fake.world_pipe_class(reply_cls=Reply, unavailable=LiveQueryUnavailable)
+    peer = fake.peer_factory(expected_image=game / "X4.exe", expected_profile=profile.name, gone=SessionUnavailable)
     monkeypatch.setattr(loader, "UIStartPipe", StartupPipe)
     monkeypatch.setattr(loader, "LivePipe", WorldPipe)
     monkeypatch.setattr(loader, "ProfilePeer", peer)
@@ -497,6 +460,32 @@ def exercise_run_save_loader(tmp_path, monkeypatch, world_state):
     with loader.SaveLoader(game, state_dir, approval, timeout=1, clock=lambda: now, sleep=sleep) as route:
         if world_state == "ready":
             assert "a live player answered" in route.load(state)
+            assert list(fake.startup.rt.globals().calls.values()) == ["load:save_010"]   # one native load, no more
+        elif world_state == "world_paused":
+            # x4run does not check pause yet (R1): a paused world with a player reads as ready. Pinned so R1 changes it.
+            assert "a live player answered" in route.load(state)
+        elif world_state == "wrong-build":
+            # TWIN of helper_silent: the helper DID answer (from another build). Never reported as silence.
+            from x4validate._x4run import _cause_chain
+            with pytest.raises(Exception) as caught:
+                route.load(state)
+            said = _cause_chain(caught.value)
+            assert "never answered" not in said and "UI envelope" in said, said
+            return
+        elif world_state in ("helper_silent", "world_held", "exited"):
+            from x4validate._x4run import _cause_chain
+            with pytest.raises(Exception) as caught:
+                route.load(state)
+            said = _cause_chain(caught.value)
+            expected = {
+                # 2026-12-03 19:44: nothing ever answered on the startup pipe.
+                "helper_silent": ("the helper never answered on the startup pipe", "during UI action 'ui_state'"),
+                # 2026-12-03 20:38: the load was acknowledged, then no world client connected.
+                "world_held": ("world pipe could not verify readiness", "no client connected"),
+                "exited": ("connected process changed",),
+            }[world_state]
+            assert all(part in said for part in expected), said
+            return
         elif world_state.startswith("menu-"):
             with pytest.raises(loader.SaveLoadUnavailable) as caught:
                 route.load(state)

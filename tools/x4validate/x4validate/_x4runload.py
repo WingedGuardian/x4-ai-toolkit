@@ -181,8 +181,19 @@ class SaveLoader:
                     "scope": SAVE_LOAD_SCOPE, "context_sha256": digest(context)}
 
         authority = ConversationAuthority(journal, decide)
-        client = StartClient.connect(self.pipe, journal, image=self.image, profile_id=self.profile_id, build=self.build,
-                                     authority=authority, desktop=self.approval.desktop, focus="foreground")
+        try:
+            client = StartClient.connect(self.pipe, journal, image=self.image, profile_id=self.profile_id,
+                                         build=self.build, authority=authority, desktop=self.approval.desktop,
+                                         focus="foreground")
+        except SessionUnavailable as exc:
+            # Only a TRANSPORT failure means nothing answered (2026-12-03 19:44): the helper is not running at the
+            # menu, or something the game draws outside its UI scripts holds it. A reply that failed its checks
+            # (another build, process or profile) did answer, and keeps its own message.
+            if not isinstance(exc.__cause__, (TimeoutError, OSError)):
+                raise
+            raise SaveLoadUnavailable("the helper never answered on the startup pipe: it is not running at the "
+                                      "main menu, or a dialog the game draws outside its UI scripts is holding "
+                                      "the menu") from exc
         expected = client.identity()["peer"]
         self._require_owned_peer(expected, state.process)
         while True:
