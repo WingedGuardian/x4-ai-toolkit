@@ -19,7 +19,7 @@ unavailable.
 |---|---|---|
 | `running` | player answers, `pausestate` says running, game time advances (Δgame > 0 over a ≥2 s real-time window) | ready |
 | `paused` | `pausestate` paused=true (owner named) | "paused (by …)"; waits until the ready timeout; **never unpauses on its own** |
-| `held` | player answers, not paused, Δgame = 0 over the window | "the world is loaded but game time is not advancing" (the 20:38 shape); waits, then fails naming it |
+| `held` | player answers, not paused, Δgame = 0 over the window | "the world is loaded but game time is not advancing"; waits, then fails naming it |
 | `loading` | process alive, window responsive, no world client yet (within the load budget) | waits |
 | `not_in_world` | world client answers, playerid = 0 | waits, then fails naming it |
 | `minimized` | `IsIconic` on the recorded window (`_liveclip.window_for_peer`) | reported; never restored. A minimized window still counts if the other signals say running |
@@ -102,3 +102,9 @@ One approved run confirms the following, then a second approved run qualifies `-
 - Granting SETA.
 - An acceleration factor setting.
 - In-world dialog reporting (R2's second half, after this).
+
+## Build notes (2026-12-05)
+
+- CORRECTION: `held` is not the 2026-12-03 20:38 shape. At 20:38 no world client connected at all, so no liveness reading was possible; that run still fails as `no client connected`, as before.
+- Added a `stopped` state (game time frozen, pause state unreadable), so an unreadable pause is never read as `held`.
+- `loading`, `not_in_world`, `helper_silent` and `exited` keep their existing x4run paths (player loop, startup-pipe and peer checks); liveness adds `running`, `unknown`, `paused`, `held`, `stopped` and `hung`.

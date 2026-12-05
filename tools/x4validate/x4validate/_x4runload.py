@@ -7,7 +7,7 @@ from dataclasses import asdict
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import _livesave, _paths, _x4runsaves, _x4runshot
+from . import _livesave, _paths, _x4runlive, _x4runsaves, _x4runshot
 from ._livepersistence import _file, _route
 from ._livepipe import LivePipe, LiveQueryDegraded, LiveQueryUnavailable
 from ._livepeerprofile import ProfilePeer
@@ -80,7 +80,7 @@ def describe_blocking(observed):
 
 
 class SaveLoader:
-    def __init__(self, game_root, state_dir, approval, *, timeout, clock, sleep, capture=None):
+    def __init__(self, game_root, state_dir, approval, *, timeout, clock, sleep, capture=None, window_flags=None):
         target = re.fullmatch(rf"({MANUAL_SAVE_SLOT})(?:\.xml(?:\.gz)?)?", approval.target, re.I)
         if not target or approval.mode != "load-save":
             raise SaveLoadUnavailable("load-save requires an approved manual slot such as save_010")
@@ -112,6 +112,8 @@ class SaveLoader:
         self.clock, self.sleep, self.timeout = clock, sleep, timeout
         # R4: a screenshot of the game window on every failed load. Injected in tests (FakeX4.capture).
         self.capture = capture if capture is not None else _x4runshot.capture
+        # R1: the recorded window's hung/minimized flags. Injected in tests (FakeX4.window_flags).
+        self.window_flags = window_flags if window_flags is not None else _x4runlive.window_flags
         self.pipe = UIStartPipe(timeout=min(5.0, timeout))
 
     def __enter__(self):
@@ -131,6 +133,25 @@ class SaveLoader:
             why = getattr(self, "_blocked", None)
             raise SaveLoadUnavailable("timed out waiting for the startup save-load route" + (f"; {why}" if why else ""))
         return remaining
+
+    def _settle(self, world, state, journal, deadline):
+        """R1: wait until the loaded world is RUNNING (or UNKNOWN: an older helper cannot say). A hung window fails
+        at once; paused, held and stopped are waited out to the deadline, which then fails naming the last reading.
+        x4run never unpauses, restores or sends input. Every reading is journaled (liveness.jsonl)."""
+        while True:
+            world.timeout = min(5.0, self._remaining(deadline))
+            reading = _x4runlive.observe(world, flags=lambda: self.window_flags(state.process),
+                                         clock=self.clock, sleep=self.sleep)
+            with open(journal / "liveness.jsonl", "a", encoding="utf-8") as out:
+                out.write(json.dumps({"t": self.clock(), "state": reading.state, "detail": reading.detail,
+                                      "raw": reading.raw}, sort_keys=True, default=str) + "\n")
+            if reading.state in _x4runlive.READY:
+                self._blocked = None
+                return reading
+            if reading.state == _x4runlive.HUNG:
+                raise SaveLoadUnavailable(f"the world loaded, then the game stopped responding: {reading.detail}")
+            self._blocked = f"the world loaded but is {reading.state}: {reading.detail}"
+            self.sleep(min(1.0, self._remaining(deadline)))
 
     def _note_blocking(self, journal, observed):
         """Keep what the helper last said about the start menu (R2), and journal every blocking list it reports."""
@@ -238,7 +259,11 @@ class SaveLoader:
                     if reply.ok and any(re.fullmatch(r"playerid=[1-9][0-9]*ULL", field) for field in reply.fields):
                         if world_peer() != expected:
                             raise SaveLoadUnavailable("world process changed during readiness verification")
-                        return f"startup requested {self.slot} ({request_id}); a live player answered in the owned X4 process"
+                        reading = self._settle(world, state, journal, deadline)
+                        if world_peer() != expected:
+                            raise SaveLoadUnavailable("world process changed during the liveness check")
+                        return (f"startup requested {self.slot} ({request_id}); a live player answered in the owned "
+                                f"X4 process; liveness: {reading.state}: {reading.detail}")
                     self.sleep(min(0.25, self._remaining(deadline)))
         except (LiveQueryUnavailable, LiveQueryDegraded) as exc:
             raise SaveLoadUnavailable(f"world pipe could not verify readiness: {exc}") from exc

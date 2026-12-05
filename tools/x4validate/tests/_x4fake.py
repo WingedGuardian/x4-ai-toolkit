@@ -12,29 +12,39 @@ States (`FakeX4(state)`):
   menu_other_page   the start menu sits on another page ("settings")
   helper_silent     the startup pipe never answers (the 2026-12-03 19:44 shape)
   world_running     the load goes through; the world pipe answers with a player (same as menu_ready)
-  world_paused      as world_running, and `pausestate` says paused (x4run does not check pause yet: R1)
-  world_held        the load is acknowledged, but no world client ever connects (the 2026-12-03 20:38 shape)
+  world_paused      as world_running, but `pausestate` says paused (by another owner) and game time stands still
+  world_frozen      as world_running, not paused, but game time stands still (R1 "held")
+  world_hung        as world_running, but the game window is hung ("not responding")
+  world_held        the load is acknowledged, but no world client ever connects (the 2026-12-03 20:38 shape; not R1 "held")
   not_in_world      the world pipe answers, but with no player
   wrong_process     the world pipe is answered by another process
   exited            the game process is gone once the load was requested
 
 `captures` records every screenshot request made through `capture()` (R4 injects it), with the fixed image kind the
 test chose: "image", "blank" or "minimized".
+
+R1: the world side answers `gametime` and `pausestate` in the helper's real reply shapes (pinned in
+test_modlua_rearm.py). Game time follows `clock` (the test's simulated clock) unless the state stops it;
+`gametime=False` models an older helper that answers ERR "unknown verb: gametime". `window_flags()` stands in for
+`_x4runlive.window_flags`.
 """
 from __future__ import annotations
 
 STATES = ("menu_ready", "menu_dialog", "menu_other_page", "helper_silent", "world_running", "world_paused",
-          "world_held", "not_in_world", "wrong_process", "exited")
+          "world_frozen", "world_hung", "world_held", "not_in_world", "wrong_process", "exited")
+BUILD = "59e5b06f"
 
 
 class FakeX4:
-    def __init__(self, state, *, lua_pipe, peer, dialog="firstgame", capture_kind="image"):
+    def __init__(self, state, *, lua_pipe, peer, dialog="firstgame", capture_kind="image", gametime=True):
         if state not in STATES:
             raise ValueError(f"unknown fake X4 state {state!r}; known: {', '.join(STATES)}")
         self.state, self.dialog, self.peer = state, dialog, dict(peer)
         self.lua_pipe, self.capture_kind = lua_pipe, capture_kind
         self.captures = []
         self.startup = None             # the live startup pipe object, once x4run opens it
+        self.gametime = gametime        # False: an older helper without the `gametime` verb
+        self.clock = lambda: 0.0        # the test sets its simulated clock here
 
     # -- start-menu side -------------------------------------------------------------------------------------------
     def startup_pipe_class(self):
@@ -94,7 +104,14 @@ class FakeX4:
 
             def ask(self, verb):
                 if verb == "pausestate":
-                    return reply_cls(1, "OK", "paused=1" if fake.state == "world_paused" else "paused=0")
+                    head = "paused=true owner=other" if fake.state == "world_paused" else "paused=false owner=none"
+                    return reply_cls(1, "OK", f"{head} build={BUILD}\trunning")
+                if verb == "gametime":
+                    if not fake.gametime:
+                        return reply_cls(1, "ERR", "unknown verb: gametime")
+                    stopped = fake.state in ("world_paused", "world_frozen")
+                    game = 4800.02 if stopped else 4800.02 + fake.clock()
+                    return reply_cls(1, "OK", f"game={game:.3f} real={fake.clock():.3f} build={BUILD}")
                 assert verb == "player", verb
                 player = "playerid=0ULL" if fake.state == "not_in_world" else "playerid=123ULL"
                 return reply_cls(1, "OK", player)
@@ -116,6 +133,11 @@ class FakeX4:
                 return dict(fake.peer)
             return who
         return peer
+
+    # -- window flags (R1) -----------------------------------------------------------------------------------------
+    def window_flags(self, process):
+        """Stands in for `_x4runlive.window_flags`."""
+        return {"hung": self.state == "world_hung", "minimized": False}
 
     # -- screenshots (R4) ------------------------------------------------------------------------------------------
     def capture(self, process, state_dir, run_id, label):

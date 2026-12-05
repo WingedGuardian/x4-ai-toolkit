@@ -400,7 +400,8 @@ def test_lost_load_ack_never_resends(case):
 
 
 @pytest.mark.parametrize("world_state", ["ready", "no-player", "wrong-process", "menu-dialog", "menu-other-page",
-                                         "helper_silent", "world_held", "world_paused", "exited", "wrong-build"])
+                                         "helper_silent", "world_held", "world_paused", "world_frozen", "world_hung",
+                                         "old-helper", "exited", "wrong-build"])
 def check_run_save_loader_requires_native_dispatch_then_owned_world(tmp_path, world_state):
     with pytest.MonkeyPatch.context() as patch:
         exercise_run_save_loader(tmp_path, patch, world_state)
@@ -438,8 +439,8 @@ def exercise_run_save_loader(tmp_path, monkeypatch, world_state):
     # The test's historical names for the fake's states.
     fake = FakeX4({"ready": "menu_ready", "no-player": "not_in_world", "wrong-process": "wrong_process",
                    "menu-dialog": "menu_dialog", "menu-other-page": "menu_other_page",
-                   "wrong-build": "menu_ready"}.get(world_state, world_state),
-                  lua_pipe=ActualLuaPipe, peer=PEER)
+                   "wrong-build": "menu_ready", "old-helper": "menu_ready"}.get(world_state, world_state),
+                  lua_pipe=ActualLuaPipe, peer=PEER, gametime=world_state != "old-helper")
     StartupPipe = fake.startup_pipe_class()
     WorldPipe = fake.world_pipe_class(reply_cls=Reply, unavailable=LiveQueryUnavailable)
     peer = fake.peer_factory(expected_image=game / "X4.exe", expected_profile=profile.name, gone=SessionUnavailable)
@@ -456,16 +457,40 @@ def exercise_run_save_loader(tmp_path, monkeypatch, world_state):
     def sleep(seconds):
         nonlocal now
         now += seconds
+    fake.clock = lambda: now
 
     with loader.SaveLoader(game, state_dir, approval, timeout=1, clock=lambda: now, sleep=sleep,
-                           capture=fake.capture) as route:
+                           capture=fake.capture, window_flags=fake.window_flags) as route:
         if world_state == "ready":
-            assert "a live player answered" in route.load(state)
+            said = route.load(state)
+            assert "a live player answered" in said and "liveness: running: game time +2.00 s" in said, said
+            assert "rate 1.00" in said, said
             assert list(fake.startup.rt.globals().calls.values()) == ["load:save_010"]   # one native load, no more
             assert fake.captures == []                                   # R4: a load that worked takes no screenshot
-        elif world_state == "world_paused":
-            # x4run does not check pause yet (R1): a paused world with a player reads as ready. Pinned so R1 changes it.
-            assert "a live player answered" in route.load(state)
+        elif world_state == "old-helper":
+            # R1: a helper without `gametime` cannot tell running from held: ready, but said as UNKNOWN, never running.
+            said = route.load(state)
+            assert "liveness: unknown: game time cannot be read" in said, said
+            assert fake.captures == []
+        elif world_state in ("world_paused", "world_frozen", "world_hung"):
+            # R1: a loaded world that does not run is not ready. Paused/held wait out the deadline; hung fails at once.
+            from x4validate._x4run import _cause_chain
+            with pytest.raises(loader.SaveLoadUnavailable) as caught:
+                route.load(state)
+            said = _cause_chain(caught.value)
+            expected = {"world_paused": "the world loaded but is paused: the game is paused, not by this channel",
+                        "world_frozen": "the world loaded but is held: the world is loaded and not paused, but game "
+                                        "time is not advancing",
+                        "world_hung": "the world loaded, then the game stopped responding"}[world_state]
+            assert expected in said, said
+            assert [(c["pid"], c["label"]) for c in fake.captures] == [(123, "stall")]
+            journal = state_dir / "startup-loads" / run_id / "liveness.jsonl"
+            states = [json.loads(line)["state"] for line in journal.read_text(encoding="utf-8").splitlines()]
+            assert states and set(states) == {{"world_paused": "paused", "world_frozen": "held",
+                                               "world_hung": "hung"}[world_state]}, states
+            if world_state == "world_hung":
+                assert len(states) == 1          # no waiting on a hung window
+            return
         elif world_state == "wrong-build":
             # TWIN of helper_silent: the helper DID answer (from another build). Never reported as silence.
             from x4validate._x4run import _cause_chain

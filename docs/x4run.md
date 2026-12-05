@@ -99,7 +99,7 @@ No launch happens inside a test, and the driver never retries a launch.
    launch may still arrive. **Only `<game root>/X4.exe` is recorded**; a new `X4.exe` from
    any other folder, a process born before the request, or several processes at once leave
    the record in phase starting for manual recovery.
-3. **Ready.** The load-save path waits for a live player. Other modes use the readiness probe stub, so
+3. **Ready.** The load-save path waits for a live player, then for the world to run (liveness, below). Other modes use the readiness probe stub, so
    `x4run run` refuses (exit `2`, nothing started) unless `--no-ready-check` is given, which
    treats the game as ready at once. Step 3 wires the real probe.
 4. **Run.** Starts your command (an argv list, never through a shell) with no input and its
@@ -202,8 +202,9 @@ matching the slot and checks its bytes against the verified save receipt.
 
 The startup pipe opens before launch. It waits for the native main-menu catalogue,
 binds the request to the owned game process, and requests one load. The startup
-reply acknowledges scheduling only. The command runs once a live player answers
-in the same process. The run journal records the load request and reply. A refusal,
+reply acknowledges scheduling only. Once a live player answers in the same process,
+x4run checks that the loaded world actually runs (below) before the command starts. The run journal records the
+load request and reply. A refusal,
 lost reply or timeout closes the owned game through the usual driver cleanup.
 
 When the main menu never becomes usable, the timeout says what the helper saw. A dialog is named with its
@@ -215,6 +216,28 @@ start the test profile once by hand so it stops appearing. A dialog the game dra
 be read this way. The helper then never answers at all, and the message says `the helper never answered on the
 startup pipe` and names the startup exchange that failed. A reply that fails its checks (another helper build,
 process or profile) keeps its own message and is never reported as silence.
+
+### Is the loaded world running?
+
+A player answering proves a world is loaded, not that it runs. x4run then takes a liveness reading: the helper's
+game time twice, two seconds apart (`x4live query gametime`), the pause state (`pausestate`), and the recorded
+window's hung ("not responding") and minimized flags. The ready line names the result, for example
+`liveness: running: game time +2.00 s in 2.00 s helper time (rate 1.00)`.
+
+| state | what decided it | what x4run does |
+|---|---|---|
+| running | game time advanced | ready |
+| unknown | the helper cannot read game time (a build older than 59e5b06f) | ready, said as unknown, never as running |
+| paused | `pausestate` says paused | waits until the timeout, then fails naming who paused it; never unpauses |
+| held | not paused, game time did not advance | waits until the timeout, then fails naming it |
+| stopped | game time did not advance, pause state unreadable | waits until the timeout, then fails naming it |
+| hung | Windows reports the window as not responding | fails at once |
+
+A window check that cannot be made is reported as unavailable and decides nothing; a minimized window is reported
+and never restored. Every reading goes to `startup-loads/<run>/liveness.jsonl`. A load after which no world client
+connects at all (the 2026-12-03 20:38 shape) never reaches this check and still fails as `no client connected`.
+UNMEASURED until an approved run: that game time stops while the game is paused, and that the helper keeps
+answering while paused. The rate is reported, never assumed.
 
 ### Screenshots
 
