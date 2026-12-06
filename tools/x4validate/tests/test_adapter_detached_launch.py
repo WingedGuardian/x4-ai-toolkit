@@ -177,6 +177,25 @@ def test_codex_apply_patch_adding_detached_flag_is_denied(adapters, box):
     assert d == "deny" and "no-detached-launch" in reason and "creationflags=0x8" in reason, (d, reason)
 
 
+def test_codex_renamed_shell_and_patch_tools_reach_the_launch_detector(adapters, box):
+    """Issue #51: the detector reads the same classify() as the funnel, so a renamed tool cannot skip it."""
+    codex, _ = adapters
+    tmp, tk = box
+    d = shell_payload(tmp, "x")
+    d["tool_name"], d["tool_input"] = "exec_command", {
+        "cmd": ["python", "-c", "import subprocess; subprocess.Popen(['x'], creationflags=0x8)"]}
+    verdict, reason = codex_run(codex, d, "bash")
+    assert verdict == "deny" and "no-detached-launch" in reason, (verdict, reason)
+    p = patch_payload(tk, add_patch("dev/mymod/launch.py", FLAG_LINE))
+    p["tool_name"] = "Apply_Patch"
+    verdict, reason = codex_run(codex, p)
+    assert verdict == "deny" and "no-detached-launch" in reason, (verdict, reason)
+    # Twin: the safe flag through the same renamed tool is not refused.
+    p = patch_payload(tk, add_patch("dev/mymod/launch.py", OK_LINE))
+    p["tool_name"] = "Apply_Patch"
+    assert codex_run(codex, p)[0] in ("allow", "advise")
+
+
 def test_codex_create_no_window_is_allowed(adapters, box):
     codex, _ = adapters
     _tmp, tk = box
