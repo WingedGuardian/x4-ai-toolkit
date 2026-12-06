@@ -370,8 +370,89 @@ def cmd_info(path: Path, out=None) -> int:
     return 0
 
 
-def cmd_check(path: Path, limit: int = 40, out=None) -> int:
+def _resolve_mod(name: str) -> tuple[list[dict], list[dict]]:
+    """(matches, installed) for a mod named by folder or manifest id, case-insensitively. 0 or 2+ matches are the
+    caller's refusal; an installed extension is the only thing that can be named."""
+    installed = list(_registry.mods("installed"))
+    key = name.strip().lower()
+    return [m for m in installed if key in (str(m.get("folder", "")).lower(), str(m.get("id", "")).lower())], installed
+
+
+def _cmd_check_without(path: Path, name: str, limit: int, out) -> int:
+    """`x4save check --without MOD`: what would vanish from THIS save if MOD were removed (or switched off).
+
+    The delta is computed, never assumed: the definition set is built twice over the same engine rules, once as the
+    profile is and once with MOD off (a mod that REQUIRES it drops out too, by the registry's own load rules), and a
+    macro the save references that resolves in the first and in not the second is what the engine would delete."""
+    report = _check.Report()
+    matches, _installed = _resolve_mod(name)
+    if len(matches) != 1:
+        found = ", ".join(f"{m.get('folder')} (id {m.get('id')})" for m in matches)
+        print(f"x4save: {name!r} names {'no installed extension' if not matches else 'several: ' + found}; "
+              "name one installed mod by its folder or manifest id. Nothing was checked.", file=out)
+        return 2
+    target = matches[0]
+    refs = extract_refs(path)
+    if not refs:
+        print(f"{path}: no macro references found on any of {_REF_ELEMENTS} -- that is a NON-ANSWER, not a "
+              "clean save", file=out)
+        return 3
+    base_mods = _registry.mods("active")
+    without_mods = _registry.mods("active", without=(target["id"],))
+    base_folders = {m["folder"] for m in base_mods}
+    cascade = sorted(base_folders - {m["folder"] for m in without_mods} - {target["folder"]})
+    _check.note_not_loaded(base_mods, "definition set: a mod the engine does not load", report)
+
+    def names_for(mod_list) -> set[str]:
+        cfg = _merge.Config(overlays=[p for _, p in _effective.ordered_overlays(mod_list)])
+        _effective.require_base_documents(cfg, "check save references")
+        print(f"building a definition set over base + {len(cfg.dlc_dirs())} DLC + {len(cfg.overlays)} mods "
+              "(~30-45 s each)...", file=sys.stderr)
+        return {n.lower() for n in _check.EntityDefs(cfg, report=report).all_names()}
+
+    have = names_for(base_mods)
+    after = names_for(without_mods)
+    vanish = {n: c for n, c in refs.items() if n.lower() in have and n.lower() not in after}
+    already = sum(1 for n in refs if n.lower() not in have)
+    shown = sorted(vanish, key=lambda n: -vanish[n])[:limit]
+    baked = any(ext == target["id"] for ext, _v in patch_lists(read_header(path))[0])
+
+    print(f"save: {path}", file=out)
+    print(f"  without    {target['folder']} (id {target['id']})", file=out)
+    print(f"  recorded   {'YES: the save records this extension (save-baked)' if baked else 'no: not in the save header patches'}",
+          file=out)
+    if target["folder"] not in base_folders:
+        print("  NOT ACTIVE: the engine does not load it as the profile stands, so removing it changes nothing "
+              "below.", file=out)
+    if cascade:
+        print(f"  ALSO DROPPED ({len(cascade)}): the engine would not load {', '.join(cascade[:8])}"
+              f"{', ...' if len(cascade) > 8 else ''} either, because they require it.", file=out)
+    print(f"  examined   {len(refs):,} distinct macro references ({sum(refs.values()):,} total)", file=out)
+    print(f"  already UNRESOLVED today {already:,} (not caused by this removal)", file=out)
+    print(f"  WOULD VANISH {len(vanish):,} distinct macros ({sum(vanish.values()):,} references)", file=out)
+    if shown:
+        print("", file=out)
+        for n in shown:
+            print(f"    {vanish[n]:8,d}x  {n}", file=out)
+        print("  " + _scan.count_line(len(shown), len(vanish), "macros that would vanish"), file=out)
+    print("\n  SCOPE -- checked: macro references on <" + ">, <".join(_REF_ELEMENTS) + ">.", file=out)
+    print("    NOT examined: ware ids, faction ids, MD cue state or variables, AI-script state, or anything outside a",
+          file=out)
+    print("    macro= attribute. A zero is not \"safe to remove\"; it means no macro reference would vanish.", file=out)
+    print("    The engine deletes unresolved content silently on load (MEASURED once: 37 macros, one error line).",
+          file=out)
+    for s in report.skipped:
+        print(f"  {'!!' if s.degraded else '-'} {s.what}: {s.why}", file=out)
+    if report.degraded:
+        print("  ** a check you asked for did not run -- this result is NOT a pass **", file=out)
+        return 3
+    return 1 if vanish else 0
+
+
+def cmd_check(path: Path, limit: int = 40, out=None, *, without: str | None = None) -> int:
     out = sys.stdout if out is None else out
+    if without:
+        return _cmd_check_without(path, without, limit, out)
     report = _check.Report()
 
     refs = extract_refs(path)
@@ -468,6 +549,11 @@ def main(argv: list[str] | None = None) -> int:
                         help="macro references the live tree no longer defines")
     pc.add_argument("save", nargs="?", help="path or save name (default: newest)")
     pc.add_argument("--limit", type=int, default=40, help="names to print (default 40)")
+    pc.add_argument("--without", metavar="MOD",
+                    help="what would vanish from this save if the installed mod MOD (folder or manifest id) were "
+                         "removed or switched off: the definition set is built with and without it (a mod that "
+                         "requires it drops out too) and only the difference is listed. Needs no change to your "
+                         "profile")
 
     pv = sub.add_parser("vars",
                         help="named variables whose name matches a pattern: MD cue variables, AI-script "
@@ -553,7 +639,7 @@ def main(argv: list[str] | None = None) -> int:
                 path, classes=_savecensus.split_list(args.classes), owners=_savecensus.split_list(args.owners),
                 macros=_savecensus.split_list(args.macros), parent_classes=parents,
                 parent_anywhere=args.parent_anywhere, by=by, limit=args.limit, as_json=args.json)
-        return cmd_check(path, limit=args.limit)
+        return cmd_check(path, limit=args.limit, without=args.without)
     except (SaveUnreadable, _effective.EmptyReference) as exc:
         # rc 2, never 0: a save that could not be read is a NON-ANSWER.
         print(f"error: {exc}", file=sys.stderr)
