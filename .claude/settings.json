@@ -14,7 +14,7 @@
         ]
       },
       {
-        "matcher": "PowerShell",
+        "matcher": "PowerShell|Monitor",
         "hooks": [
           {
             "type": "command",
@@ -76,7 +76,7 @@
         ]
       },
       {
-        "matcher": "Bash|PowerShell|Edit|Write|NotebookEdit|mcp__.*",
+        "matcher": "Bash|PowerShell|Monitor|Edit|Write|NotebookEdit|mcp__.*",
         "hooks": [
           {
             "type": "command",

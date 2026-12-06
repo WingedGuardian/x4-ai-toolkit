@@ -1991,6 +1991,65 @@ class TestSshChainWholeHookTime(unittest.TestCase):
         self.assertNotEqual(verdict, "deny")
 
 
+class TestMonitorIsAShellTool(_PSE2E):
+    """Issue #49: Claude Code's Monitor tool runs a shell command (tool_input.command, MEASURED payload
+    shape in the Skyrim toolkit's guard-coverage C8) but matched no PreToolUse guard, so
+    `rm -rf reference/` through Monitor met no rule. Monitor is documented to run "in the same shell
+    environment as Bash" and names no dialect, so it is judged as bash AND, where the text parses as
+    PowerShell, as PowerShell: the stricter reading decides."""
+
+    def test_monitor_reaches_the_shell_guard_and_the_save_sentinel(self):
+        import re
+        guards = {m for m, cmds in _pretool_matchers() if "protect-bash" in cmds}
+        self.assertTrue(any(re.fullmatch(m, "Monitor") for m in guards), guards)
+        settings = json.loads((REPO / ".claude" / "settings.json").read_text(encoding="utf-8"))
+        sentinel = {e.get("matcher") or "" for e in settings["hooks"].get("PostToolUse", [])
+                    if "save-sentinel" in " ".join(h.get("command", "") for h in e.get("hooks", []))}
+        self.assertTrue(sentinel, "no PostToolUse save-sentinel entry")
+        self.assertTrue(any(re.fullmatch(m, "Monitor") for m in sentinel), sentinel)
+
+    def test_a_destructive_monitor_command_is_refused_in_either_dialect(self):
+        ref = self.ref.as_posix()
+        self.expect([
+            ("deny", "r" + "m -rf " + ref),
+            ("deny", "Remove-Item -Recurse -Force '" + self.R + "'"),
+            # A built PowerShell path (the 4.3.2 folded reading), as the PowerShell tool judges it.
+            ("deny", "$t='" + self.G[:-4] + "'; $t+='" + self.G[-4:] + "'; Remove-Item $t -Recurse"),
+        ], tool="Monitor")
+
+    def test_ordinary_bash_variables_are_not_refused_for_their_powershell_leftovers(self):
+        # Replay finding: bash text parses as PowerShell with unresolvable leftovers; refusing on those
+        # denied 14 of 99 bash lines the Bash tool allows. Monitor must judge such a line as Bash does.
+        elsewhere = (self.tmp / "elsewhere").as_posix()
+        for command in ("t='" + elsewhere + "/a'; t+='b'; rm -rf \"$t\"",
+                        "read t; t+='/x'; ls \"$t\""):
+            self.assertEqual(self.verdict_with(command, "Monitor")[0], self.verdict_with(command, "Bash")[0], command)
+
+    def test_ordinary_monitor_scripts_are_not_refused(self):
+        # The shapes the Monitor tool's own documentation recommends: a backgrounded watch is not a
+        # foreground long job, and a poll loop's sleep is the point of it.
+        for command in (
+            'tail -f run.log | grep -E --line-buffered "ERROR|Traceback"',
+            "while true; do gh pr checks 64 --json name,bucket; sleep 30; done",
+            "until grep -q Ready dev.log; do sleep 0.5; done",
+            "python -u watch.py 2>&1 | grep --line-buffered done",
+            # Variables, command substitution and a jq filter: the Monitor documentation's own example.
+            'last=$(date -u +%Y-%m-%dT%H:%M:%SZ); while true; do now=$(date -u +%Y-%m-%dT%H:%M:%SZ); '
+            'gh api "repos/o/r/issues/1/comments?since=$last" --jq \'.[] | "\\(.user.login): \\(.body)"\'; '
+            'last=$now; sleep 30; done',
+        ):
+            got, reason = self.verdict_with(command, "Monitor")
+            self.assertIn(got, ("allow", "advise"), command + chr(10) + "  reason: " + (reason or "(none)"))
+
+    def test_a_websocket_monitor_runs_no_command_and_is_allowed(self):
+        payload = json.dumps({"tool_name": "Monitor", "tool_input": {
+            "ws": {"url": "wss://events.example.com/stream"}, "description": "d", "timeout_ms": 60000}})
+        p = subprocess.run([BASH, str(HOOKS / "protect-bash.sh")], input=payload,
+                           capture_output=True, text=True, env=self.env, timeout=120)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual(p.stdout.strip(), "", p.stdout)
+
+
 if __name__ == "__main__":
     _run = unittest.main(exit=False)
     sys.exit((0 if _run.result.wasSuccessful() else 1) or translator_skip_ceiling(len(_TRANSLATOR_SKIPS)))

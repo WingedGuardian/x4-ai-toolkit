@@ -9682,6 +9682,19 @@ def _facts(payload: dict, roots: dict, *, evidence: list | None = None, executio
                     "untranslated_category": untranslated_category([why])}
         _UNTRANSLATED.extend(unknown)
         cmd = sh
+    # THE MONITOR TOOL (issue #49). It runs tool_input.command "in the same shell environment as
+    # Bash" and names no dialect, so it is judged as bash (below, unchanged) AND, when the text
+    # parses as PowerShell, as that translation too: the stricter reading decides. Text that does
+    # not parse as PowerShell is not a PowerShell program, so that reading is skipped, never refused.
+    # Its UNRESOLVED parts are not reported either: ordinary bash (`t="$t/x"`) parses as PowerShell
+    # with unresolvable leftovers, and refusing on those denied 14 of 99 replayed bash lines that the
+    # Bash tool allows. The folded reading (`$t+='x'`, the 4.3.2 built-path pass) is added like the
+    # PowerShell tool's.
+    monitor_ps = []
+    if payload.get("tool_name") == "Monitor" and cmd.strip():
+        sh_m, _unknown_m, _why_m, alt_m = powershell_to_sh(cmd)
+        if sh_m is not None:
+            monitor_ps = [t for t in (sh_m, alt_m) if t and t.strip() and t.strip() != cmd.strip()]
 
     # PARSE THE COMMANDS, NOT THE PROSE. Heredoc bodies are data (a body line reading
     # `rm -rf <game>` is text being written, and used to hard-deny), and a `#` comment is
@@ -9704,6 +9717,10 @@ def _facts(payload: dict, roots: dict, *, evidence: list | None = None, executio
     if folded_top:
         extra.append(folded_top)
         _WIN_DIALECT.add(folded_top)
+    for monitor_text in monitor_ps:
+        monitor_top = strip_comments(strip_heredocs(join_continuations(monitor_text)))
+        extra.append(monitor_top)
+        _WIN_DIALECT.add(monitor_top)
     # ...and an EXPANDING body (unquoted delimiter) runs its `$(...)` / backticks (FX-P2).
     extra += heredoc_substitutions(spliced)
     # ...and a heredoc fed to a cmd.exe reading stdin is a cmd PROGRAM (reviewer E4).
