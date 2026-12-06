@@ -229,7 +229,7 @@ def test_the_bundle_is_named_for_the_v4_product(tmp_path):
     (r / "scripts").mkdir(parents=True)
     shutil.copy2(SCRIPT, r / "scripts" / "build-release.sh")
     (r / "a.txt").write_text("x\n", encoding="utf-8")
-    (r / "CHANGELOG.md").write_text("# Changelog\n\n## v9.9.9\n", encoding="utf-8")   # a tag names itself
+    (r / "CHANGELOG.md").write_text("# Changelog\n\n## v9.9.9 - 2026-01-01\n", encoding="utf-8")   # a tag names itself, dated (#60)
     (r / "tools" / "x4validate").mkdir(parents=True)
     (r / "tools" / "x4validate" / "pyproject.toml").write_text('[project]\nversion = "9.9.9"\n', encoding="utf-8")
     for a in (["init", "-q", "."], ["config", "user.name", "t"], ["config", "user.email", "t@t"],
@@ -356,6 +356,9 @@ def _release_repo(tmp_path, heading, version, tag="v4.0.1"):
     ("## Unreleased", "4.0.1", False),            # clause A alone: the top heading is not the tag
     ("## v4.0.1 - 2026-10-25", "4.0.0", False),   # clause B alone: the package says another version
     ("## v4.0.1 - 2026-10-25", "4.0.1", True),    # twin: both agree with the tag
+    ("## v4.0.1", "4.0.1", False),                # #60: v4.3.2 shipped an undated heading
+    ("## v4.0.1 — unreleased", "4.0.1", False),   # #60: a placeholder is not a date
+    ("## v4.0.1 — 2026-10-25", "4.0.1", True),    # the em-dash form the real CHANGELOG uses
 ])
 def test_a_version_tag_builds_only_when_its_notes_and_package_name_that_version(tmp_path, heading, version, ok):
     """Skyrim toolkit 2026-10 release review, probed here: a tag whose CHANGELOG still opened with
