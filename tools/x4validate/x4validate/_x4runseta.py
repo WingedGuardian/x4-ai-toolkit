@@ -135,9 +135,16 @@ class Seta:
         return first, second, rate(first, second)
 
     def _dispatch(self, action, ship):
-        request = {"id": uuid.uuid4().hex, "provider": PROVIDER, "action": action, "arguments": {"ship": ship},
-                   "binding": self.binding}
-        receipt = self.client.prepare(request)
+        from ._liveactions import _VERSION, ActionRefused
+        # The full request contract (_liveactions.validate_request): version and the CURRENT load's session too,
+        # as the automation CLI builds it. 2026-12-05: without them the real client refused every SETA request.
+        try:
+            request = {"version": _VERSION, "id": uuid.uuid4().hex, "session": self.client.identity()["session"],
+                       "provider": PROVIDER, "action": action, "arguments": {"ship": ship},
+                       "binding": self.binding}
+            receipt = self.client.prepare(request)
+        except ActionRefused as exc:     # refused before any dispatch: nothing reached the game
+            raise SetaRefused(f"{action} was refused before dispatch: {exc}") from exc
         if receipt.get("status") != "prepared":
             raise SetaRefused(f"{action} was not prepared: {receipt.get('reason') or receipt.get('status')}")
         return request["id"], self.client.execute(request["id"])     # ActionUncertain propagates: never resent

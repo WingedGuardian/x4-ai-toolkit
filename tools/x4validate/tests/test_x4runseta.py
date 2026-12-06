@@ -83,11 +83,24 @@ class Game:
     def sample(self, ship):
         return seta.Sample(self.game, self.now_ns, self.has, self.can, self.active)
 
-    # AutomationClient surface
+    # AutomationClient surface. prepare() refuses exactly as the real client does (_liveautomation._request): the
+    # real validator, then the session check. 2026-12-05: a fake that skipped both let a request without
+    # version/session pass every test while the real client refused all of them.
+    SESSION = "load-7f3a"
+
+    def identity(self):
+        return {"session": self.SESSION}
+
     def prepare(self, request):
-        assert request["provider"] == "x4-native-v1" and request["binding"] == "c" * 64
+        from x4validate._liveactions import ActionRefused, validate_request
+        request = validate_request(request)
+        if request["session"] != self.identity()["session"]:
+            raise ActionRefused("action belongs to another load")
+        assert request["provider"] == "x4-native-v1" and request["binding"] == self.BINDING
         self.prepared = request
         return {"status": "prepared"}
+
+    BINDING = "c" * 64
 
     def execute(self, request_id):
         assert request_id == self.prepared["id"]
@@ -177,3 +190,16 @@ def test_stop_can_run_over_a_new_connection():
     other.prepared = None
     assert s.stop(client=other, sampler=other.sample)["status"] == "stopped"
     assert other.dispatched == ["time.stop"] and game.dispatched == ["time.start"]
+
+
+def test_a_request_refused_at_prepare_is_a_refusal_with_nothing_to_stop():
+    from x4validate._liveactions import ActionRefused
+    game = Game()
+
+    def refuse(request):                         # the client refuses before anything is dispatched
+        raise ActionRefused("action belongs to another load")
+    game.prepare = refuse
+    s = controller(game)
+    with pytest.raises(seta.SetaRefused, match="refused before dispatch: action belongs to another load"):
+        s.start("1046331ULL")
+    assert game.dispatched == [] and s.started is None and s.stop() is None

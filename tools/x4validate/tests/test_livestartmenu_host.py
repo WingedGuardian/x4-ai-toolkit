@@ -470,10 +470,7 @@ def exercise_run_save_loader(tmp_path, monkeypatch, world_state):
             assert verb == "player"
             return Reply(1, "OK", "occupiedship=1046331ULL\tplayerid=77ULL\toccupiedship_present=true")
 
-        def prepare(self, request):
-            assert request["provider"] == "x4-native-v1" and request["binding"] == BUILD
-            self.prepared = request
-            return {"status": "prepared"}
+        BINDING = BUILD                          # the real prepare() (validator + session check) is inherited
     seta_game, seta_modes = SetaGame(), []
 
     def seta_session(state, mode):
