@@ -185,14 +185,20 @@ evade this policy. Missing preservation or evaluation is a refusal, not permissi
   game runs) or under 512 MiB commit; low priority, at most eight test workers; probes idle and
   time-boxed. The game is exempt; user-directed work is exempt from the limits, not the floors.
   Floors: the system drive keeps min(pagefile, 50 GB) free, other drives min(5%, 50 GB); stop our
-  job below 256 MiB commit or 2 GiB RAM for 10 s, or 128 MiB / 1 GiB at once (RAM means physical
-  RAM; commit is a fixed margin). Raise a concern only when a job could reach a floor; never
+  job below 256 MiB commit or 2 GiB RAM for 10 s, or 128 MiB / 1 GiB at once. Raise a concern only when a job could reach a floor; never
   terminate another session's processes.
+- **No visible helper windows.** Helpers you start (tests, scans, watchers) never pop up a console
+  or take focus: start them hidden (Windows: `CREATE_NO_WINDOW`); never poll by launching shells.
+- **Tool updates are expected.** Check a minimum version or a capability, never an exact one;
+  record versions as provenance. Block a newer tool only for a named, evidenced incompatibility;
+  never downgrade unasked.
+- **Never open a running app's database**, not even read-only: a reader's lock can make the app's
+  own writes fail and be lost. While it runs use its live interface (API, logs); copy the file
+  only once it is closed.
 
 ### Iteration snapshots (standing process)
 Before experimenting on a working state, snapshot it to `.claude\backups\known-good-<name>\`.
-After confirming a state works in-game, snapshot it named for *what works*. Especially
-important for large files iterated many times.
+After confirming a state works in-game, snapshot it named for *what works*.
 
 ## Confidence Levels (Mandatory)
 
@@ -343,18 +349,14 @@ already failed.** Two rules, both non-negotiable.
 | You measured **the corpus, with a denominator** | *"X is how it works"* / *"N of M do X"* |
 
 **One file NEVER supports a statement about the engine, the schema, or "how it works now."** A
-real engine change shows up across the whole corpus, and checking the corpus is one query. From
-ONE macro file carrying `<explosiondamage value=...>` with no `@shield` I once asserted that 9.0
-had consolidated the attribute — into the knowledgebase and an upstream report. Measured
-afterwards: **488 of 610** occurrences still carry `@shield`, and **183 of 185** among ship
-macros. It was a mod-vs-mod convention mismatch, and the query that would have caught it took
-seconds. **A surprising observation is a QUESTION, not an ANSWER.**
+real engine change shows up across the whole corpus, and checking the corpus is one query (one
+macro file once "proved" 9.0 dropped `@shield`; measured, **488 of 610** still carry it). **A
+surprising observation is a QUESTION, not an ANSWER.**
 
 ### 1b. An AGGREGATE can hide the very thing you are measuring — compare PER ITEM
 
-A performance run over 115 mods totalled **594.4 s → 595.7 s = 1.00x**, clean by any reading,
-while two mods had gone **2.8 s → 112 s (39x)** and **2.4 s → 121 s (51x)** — hidden because a
-third got faster and cancelled them out. Whenever you compare two states — timings, counts,
+A run totalling **1.00x** once hid two mods gone **39x** and **51x** slower, cancelled out by a
+third getting faster. Whenever you compare two states — timings, counts,
 findings, collision rows — **diff the ITEMS, not the totals**, and quote the aggregate only as
 context. The same holds for a COUNT of findings: "42 added, 0 removed" is reassuring only once
 every one of the 42 is attributed to an intended cause.
@@ -368,9 +370,8 @@ every one of the 42 is attributed to an intended cause.
 
 **Never write an INFERRED claim into permanent record in the grammar of a fact.** Permanent record
 has no tone of voice: the next session reads a confident sentence as measured truth and builds on
-it. *"`hunterpack_small_turrets` is the foundation dependency of the hunterpack ship family"* was
-an inference written as a fact, then re-quoted as a fact later; measured, it defines 22 S-turret
-macros that the ships reference **zero** of. If verifying is too expensive right now, hedge it and
+it (an inferred "foundation dependency", re-quoted as fact, defined 22 macros the ships use
+**zero** of). If verifying is too expensive right now, hedge it and
 flag it as open — what is never fine is an unverified claim wearing the grammar of a verified one.
 
 ## Discovery vs. Proof (Standing Rule — which tool answers which question)
