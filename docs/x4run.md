@@ -200,6 +200,15 @@ and the configured X4 profile must have a numeric personal-folder ID. The driver
 the actual process arguments before sending the request. It accepts one disk file
 matching the slot and checks its bytes against the verified save receipt.
 
+Before anything starts, x4run also reads the save's header and compares every extension it requires (its current
+`<patches>`) with what the engine will load: the profile's enabled mods with their dependencies resolved, plus the
+installed DLC. The game's own load menu refuses a save whose extensions are missing, old or disabled, and without
+this check x4run only learned that after a full launch. x4run refuses with every blocking extension named and
+nothing started. A version that is not a whole number on either side is not compared; it is reported in the ready
+line instead. Mods the active set left out are named in the refusal. Checked against three saves with known
+outcomes (two loaded, one refused for an older Independent Criminals); the missing and disabled branches follow
+the game's own text and have no run behind them.
+
 The startup pipe opens before launch. It waits for the native main-menu catalogue,
 binds the request to the owned game process, and requests one load. The startup
 reply acknowledges scheduling only. Once a live player answers in the same process,
@@ -256,10 +265,11 @@ Otherwise it says `SETA requested, not observed`, or `SETA not started: <why>` (
 that was already on is left alone. Just before the close, x4run stops the SETA it started; closing the game would
 end it anyway. Every step is journaled in `startup-loads/<run>/seta.jsonl`.
 
-Limits: needs the composed automation helper (the startup save-load capability already does). The acceleration
-factor, its ramp-up and whether results are the same with and without SETA are NOT measured. Do not use a SETA run
-for combat or balance conclusions until a with/without comparison exists. Offline-tested only; the first approved
-in-game run qualifies it.
+Limits: needs the composed automation helper (the startup save-load capability already does). MEASURED once,
+2026-12-05 (one approved run, one save): game time went from 1.00 to 5.99 times real time, stayed on through a
+pause and unpause (6.00 after), and the stop turned it off. The ramp-up time and whether results are the same with
+and without SETA are NOT measured. Do not use a SETA run for combat or balance conclusions until a with/without
+comparison exists.
 
 ### Screenshots
 

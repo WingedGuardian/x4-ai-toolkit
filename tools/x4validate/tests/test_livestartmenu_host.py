@@ -401,7 +401,8 @@ def test_lost_load_ack_never_resends(case):
 
 @pytest.mark.parametrize("world_state", ["ready", "no-player", "wrong-process", "menu-dialog", "menu-other-page",
                                          "helper_silent", "world_held", "world_paused", "world_frozen", "world_hung",
-                                         "old-helper", "exited", "wrong-build", "seta", "seta-missing"])
+                                         "old-helper", "exited", "wrong-build", "seta", "seta-missing",
+                                         "patches-refused"])
 def check_run_save_loader_requires_native_dispatch_then_owned_world(tmp_path, world_state):
     with pytest.MonkeyPatch.context() as patch:
         exercise_run_save_loader(tmp_path, patch, world_state)
@@ -447,7 +448,7 @@ def exercise_run_save_loader(tmp_path, monkeypatch, world_state):
     fake = FakeX4({"ready": "menu_ready", "no-player": "not_in_world", "wrong-process": "wrong_process",
                    "menu-dialog": "menu_dialog", "menu-other-page": "menu_other_page",
                    "wrong-build": "menu_ready", "old-helper": "menu_ready", "seta": "menu_ready",
-                   "seta-missing": "menu_ready"}.get(world_state, world_state),
+                   "seta-missing": "menu_ready", "patches-refused": "menu_ready"}.get(world_state, world_state),
                   lua_pipe=ActualLuaPipe, peer=PEER, gametime=world_state != "old-helper")
     StartupPipe = fake.startup_pipe_class()
     WorldPipe = fake.world_pipe_class(reply_cls=Reply, unavailable=LiveQueryUnavailable)
@@ -482,9 +483,23 @@ def exercise_run_save_loader(tmp_path, monkeypatch, world_state):
         now += seconds
         seta_game.sleep(seconds)
     fake.clock = lambda: now
+    patch_calls = []
+
+    def check_patches(save, root):
+        patch_calls.append((save, root))
+        if world_state == "patches-refused":
+            from x4validate._x4runpatches import PatchesRefused
+            raise PatchesRefused("save_010.xml.gz needs extensions ...: ic: the save needs v103, v102 is installed")
+        return ["odd: save v1.2, installed v1.1 (not comparable; not checked)"] if world_state == "ready" else []
     options = dict(timeout=1, clock=lambda: now, sleep=sleep, capture=fake.capture, window_flags=fake.window_flags,
                    seta=world_state.startswith("seta"), seta_session=seta_session,
-                   seta_sampler=lambda client: client.sample)
+                   seta_sampler=lambda client: client.sample, patch_check=check_patches)
+    if world_state == "patches-refused":
+        # L655a37: refused from the save header BEFORE launch: no pipe opened, nothing loaded or dispatched.
+        with pytest.raises(loader.SaveLoadUnavailable, match="ic: the save needs v103, v102 is installed"):
+            loader.SaveLoader(game, state_dir, approval, **options)
+        assert patch_calls == [(selected, game)] and fake.startup is None and seta_modes == []
+        return
     if world_state == "seta-missing":
         # Refused BEFORE launch: no pipe opened, nothing dispatched.
         with pytest.raises(loader.SaveLoadUnavailable, match="--seta: .*holds no SETA .*never grants"):
@@ -506,6 +521,7 @@ def exercise_run_save_loader(tmp_path, monkeypatch, world_state):
             said = route.load(state)
             assert "a live player answered" in said and "liveness: running: game time +2.00 s" in said, said
             assert "rate 1.00" in said, said
+            assert "extension versions not compared: odd: save v1.2" in said, said    # L655a37 notes reach the run
             assert list(fake.startup.rt.globals().calls.values()) == ["load:save_010"]   # one native load, no more
             assert fake.captures == []                                   # R4: a load that worked takes no screenshot
         elif world_state == "old-helper":

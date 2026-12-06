@@ -8,7 +8,7 @@ from dataclasses import asdict
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import _livesave, _paths, _x4runlive, _x4runsaves, _x4runseta, _x4runshot
+from . import _livesave, _paths, _x4runlive, _x4runpatches, _x4runsaves, _x4runseta, _x4runshot
 from ._livepersistence import _file, _route
 from ._livepipe import LivePipe, LiveQueryDegraded, LiveQueryUnavailable
 from ._livepeerprofile import ProfilePeer
@@ -82,7 +82,7 @@ def describe_blocking(observed):
 
 class SaveLoader:
     def __init__(self, game_root, state_dir, approval, *, timeout, clock, sleep, capture=None, window_flags=None,
-                 seta=False, seta_session=None, seta_sampler=None):
+                 seta=False, seta_session=None, seta_sampler=None, patch_check=None):
         target = re.fullmatch(rf"({MANUAL_SAVE_SLOT})(?:\.xml(?:\.gz)?)?", approval.target, re.I)
         if not target or approval.mode != "load-save":
             raise SaveLoadUnavailable("load-save requires an approved manual slot such as save_010")
@@ -97,6 +97,12 @@ class SaveLoader:
                     (self.slot + ".xml", self.slot + ".xml.gz")]
         if len(selected) != 1 or not selected[0].is_file():
             raise SaveLoadUnavailable(f"expected one local file for {self.slot}")
+        # L655a37: the game's load menu refuses a save whose required extensions are missing, old or disabled;
+        # find that out from the save header now, not after a full launch. Injected in tests.
+        try:
+            self.patch_notes = (patch_check or _x4runpatches.check)(selected[0], game_root)
+        except _x4runpatches.PatchesRefused as exc:
+            raise SaveLoadUnavailable(str(exc)) from exc
         bundle = game_root / "extensions/x4_toolkit_helper/ui/live_automation_bundle.lua"
         try:
             with bundle.open("rb") as stream:
@@ -199,6 +205,8 @@ class SaveLoader:
                 shot = self.capture(state.process, self.state_dir, state.run_id, "stall")
                 exc.add_note(_x4runshot.describe(shot))
             raise
+        if self.patch_notes:
+            note += "; extension versions not compared: " + "; ".join(self.patch_notes)
         if self.seta:
             note += "; " + self._seta_start(state)
         return note
