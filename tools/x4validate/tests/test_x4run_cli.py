@@ -167,9 +167,10 @@ def test_help_names_every_flag(capsys):
     with pytest.raises(SystemExit):
         cli.main(["--help"])
     top = capsys.readouterr().out
-    assert "run against the real game once (menu only, no save loaded)" in top    # the epilog banner
-    assert "treat every result as unverified" in top
+    assert "only --mode load-save has run against the real game end to end" in top    # the epilog banner
+    assert "treat their results as unverified" in top
     assert "until step 2" not in top                        # the first real run IS step 2
+    assert "menu only, no save loaded" not in top           # the 2026-11-25 wording is out of date
     for name in subs.choices:
         assert name in top
 
@@ -202,7 +203,7 @@ def test_run_says_plainly_how_little_it_has_been_run(tmp_path, capsys):
     fake, store = _world(tmp_path)
     _main(fake, store, _run_argv("--no-ready-check"))
     out = capsys.readouterr().out
-    assert "once (menu only, no save loaded): treat every result as unverified" in out
+    assert "other modes and the terminate fallback never have; treat their results as unverified" in out
 
 
 def test_an_injected_probe_is_used_instead_of_the_stub(tmp_path):

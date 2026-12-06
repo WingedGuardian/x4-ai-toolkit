@@ -404,13 +404,19 @@ modlist, n = 1; treat as a first data point, not a guarantee):**
 The revised PowerShell identity check passed a read-only probe against a local process
 and refused a mismatched identity. That probe sent no close or terminate request.
 
-**Unmeasured (every item is a guess until step 3 or a later run):**
+**Measured by two `--mode load-save` runs, 2026-12-05 (n = 2, one machine; the test profile `save_001` at 02:06 and
+profile 1 `save_004` at 21:36):** the world loaded and a live player answered; `x4live pausestate` and `gametime` ran
+as the command; `window-close` ended the game with the world loaded in 13 s and 19 s; the save folder was
+byte-identical afterwards both times (no autosave appeared or changed in it); the helper was restored 24 of 24
+and the queue slots released. The 21:17 run on `save_009` was refused by the game's own load menu after a full launch
+(a save whose extensions the game would refuse); the pre-launch extension check now catches that first.
 
-* autosave on exit while a world is loaded (a world was never loaded);
-* the close request while a world is loaded, or while a crash dump is written;
+**Unmeasured (every item is a guess until a later run):**
+
+* the close request while a crash dump is written;
 * whether `steam.exe -applaunch 392160 [args]` appends arguments to the saved launch options;
 * what the `steam.exe -applaunch` forwarder's exit codes mean, and how long the call takes;
-* the real native startup transition for a named save and autonomous new-game creation;
+* autonomous new-game creation (the startup transition for a named save is measured above);
 * whether X4 renders on a private background desktop;
 * the terminate request on this machine (the close request sufficed, so it never ran);
 * the 30 s terminate wait and 180 s start wait are defaults: the start was measured at about
@@ -435,5 +441,6 @@ and refused a mismatched identity. That probe sent no close or terminate request
 2. **One approved launch, measuring only** (done 2026-11-25): the first real `x4run run`. Start through Steam,
    reach the main menu, check the pipe, close, verify nothing is left; measures the items
    above. No save is loaded. Needs its own approval.
-3. **A full run:** load a named test save, run `x4live` checks, close; wires the real
-   readiness probe. Needs its own approval.
+3. **A full run** (done 2026-12-05, `--mode load-save`): load a named test save, wait for a running world,
+   run `x4live` checks, close. Two passing runs on two profiles. New-game and the other modes are still
+   unbuilt. Each launch needs its own approval.

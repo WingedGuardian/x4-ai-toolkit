@@ -288,14 +288,14 @@ through immutable pages and keeps native group summaries separate from slot coun
 This equipment path is **offline-tested, runtime unqualified**; a complete capture is
 not a compatibility or functionality verdict. See [equipment coverage and limits](docs/live-equipment.md).
 
-### `x4run` — start X4, run a check, close X4 (early: run against the real game once, menu only)
+### `x4run` — start X4, run a check, close X4 (early: `--mode load-save` has run against the real game; nothing else has)
 
 `x4run` is a driver meant to start the game through Steam, let a caller's command run, and
 close the game again, verifying that no `X4.exe` is left. It is tested with a scripted stand-in
-for the process runner and **has been run against the real game once, at the main menu with no
-save loaded: treat every result as unverified**. Loading a save, closing with a world loaded and
-the terminate fallback have never run against the game. Every launch needs the user's approval of
-that specific run; the driver records the approval but cannot grant it. See
+for the process runner. **Only `--mode load-save` has run against the real game end to end** (two passing runs
+on one machine, 2026-12-05: load a named save, confirm the world runs, run a check, close with the world loaded).
+Other modes and the terminate fallback have never run, so treat their results as unverified. Every launch needs
+the user's approval of that specific run; the driver records the approval but cannot grant it. See
 [the x4run guide](https://github.com/WingedGuardian/x4-ai-toolkit/blob/master/docs/x4run.md) for the commands, exit codes, recovery steps and what is
 measured versus unmeasured.
 

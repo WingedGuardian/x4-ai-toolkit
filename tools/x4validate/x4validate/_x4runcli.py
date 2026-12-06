@@ -60,8 +60,8 @@ from ._x4run import (
 )
 
 #: Printed on every `run` and in the top-level `--help`.
-BANNER = ("x4run: an earlier driver build was run against the real game once (menu only, no save loaded): "
-          "treat every result as unverified (build step 2 of 3 done).")
+BANNER = ("x4run: only --mode load-save has run against the real game end to end (two passing runs, "
+          "2026-12-05): other modes and the terminate fallback never have; treat their results as unverified.")
 
 #: The exception types that are REFUSALS (exit 2) unless they carry the unclosed note.
 REFUSALS = (UnapprovedLaunch, UnfinishedRun, InvalidState, CorruptState, StopCannotRead,

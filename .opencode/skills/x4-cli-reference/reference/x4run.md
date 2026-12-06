@@ -20,7 +20,7 @@ options:
   -h, --help            show this help message and exit
   --version             show program's version number and exit
 
-x4run: an earlier driver build was run against the real game once (menu only, no save loaded): treat every result as unverified (build step 2 of 3 done). See https://github.com/WingedGuardian/x4-ai-toolkit/blob/master/docs/x4run.md.
+x4run: only --mode load-save has run against the real game end to end (two passing runs, 2026-12-05): other modes and the terminate fallback never have; treat their results as unverified. See https://github.com/WingedGuardian/x4-ai-toolkit/blob/master/docs/x4run.md.
 ```
 
 ## `x4run status`
@@ -44,7 +44,7 @@ usage: x4run run [-h] --approved-by WHO --exclusive-launch --mode {menu-only,loa
                  [--ready-timeout SECONDS] [--command-timeout SECONDS] [--hold SECONDS]
                  [COMMAND ...]
 
-Start X4 through Steam, wait until it is ready, run COMMAND, then ALWAYS close the game and verify it is gone. Every approval flag is required: the driver records the user's approval but cannot grant it. x4run: an earlier driver build was run against the real game once (menu only, no save loaded): treat every result as unverified (build step 2 of 3 done).
+Start X4 through Steam, wait until it is ready, run COMMAND, then ALWAYS close the game and verify it is gone. Every approval flag is required: the driver records the user's approval but cannot grant it. x4run: only --mode load-save has run against the real game end to end (two passing runs, 2026-12-05): other modes and the terminate fallback never have; treat their results as unverified.
 
 positional arguments:
   COMMAND               the command to run once the game is ready, after `--`: an argv list, never
