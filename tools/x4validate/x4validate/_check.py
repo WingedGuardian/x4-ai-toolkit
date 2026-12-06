@@ -12,7 +12,7 @@ from typing import NamedTuple
 from lxml import etree
 
 from . import (_cat, _compat, _debuglog, _effective, _exprlint, _loadorder, _merge,
-               _migration, _refs, _registry, _resolve, _scan, _xref, _xsd, _modfiles)
+               _manifestcheck, _migration, _refs, _registry, _resolve, _scan, _xref, _xsd, _modfiles)
 
 # A ship variant macro file: <base>_<a|b|c|...>_macro.xml
 VARIANT_RE = re.compile(r"^(?P<base>.+)_(?P<v>[a-z0-9])_macro\.xml$")
@@ -3570,6 +3570,7 @@ def validate(
                     f"and schema were NOT run -- {mode} runs sel-resolution only")
         return report
     check_readability(mod_dir, config, report)  # first: names what every other check will miss
+    _manifestcheck.check_manifest(mod_dir, config, report)  # the mod's OWN content.xml (C1)
     # PATCH-TIME tree: a selector only sees what has loaded by this mod's turn.
     check_sel_resolution(mod_dir, config, report)
     # RUNTIME tree: "does this id resolve?" is answered after every extension loads,
