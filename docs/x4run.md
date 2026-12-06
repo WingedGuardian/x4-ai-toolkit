@@ -420,6 +420,11 @@ and refused a mismatched identity. That probe sent no close or terminate request
 
 * No launch approval in code (see above); no automatic retry of a launch; no launch inside a
   test script.
+* No OS input: x4run never presses a key, moves the mouse, takes focus or posts window messages. It controls the
+  game only through the helper's pipes, so a dialog that needs answering (a privacy or EULA prompt) is left to you.
+  `tests/test_x4run_no_os_input.py` bans the input and focus APIs in every module x4run reaches, and goes red if
+  x4run ever imports the separate, unqualified x4live conversation-shortcut prototype (`_livedialoginput`), which
+  does use `SendInput`.
 * No change to the game, the profile or save files by the driver itself. Saves are only ever
   written by `x4live save`, into an empty slot.
 
