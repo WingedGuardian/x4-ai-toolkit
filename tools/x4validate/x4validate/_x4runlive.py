@@ -66,7 +66,7 @@ def _number(text):
     try:
         value = float(text)
     except (TypeError, ValueError):
-        return None
+        return None  # silent-ok: None IS the channel -- callers classify an unreadable time as state "unknown"
     return value if math.isfinite(value) else None
 
 
