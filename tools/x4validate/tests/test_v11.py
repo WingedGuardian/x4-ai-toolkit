@@ -3,6 +3,8 @@
 from pathlib import Path
 import hashlib
 
+import pytest
+
 from x4validate import _check, _merge
 
 
@@ -166,6 +168,32 @@ def test_identity_values_accepts_real_race(tmp_path):
     rep = _check.Report()
     _check.check_identity_values(mod, _merge.Config(reference=ref), rep)
     assert [f for f in rep.findings if f.category == "identity"] == []
+
+
+def _makerrace_findings(tmp_path, value):
+    ref = tmp_path / "reference"
+    _w(ref / "libraries/races.xml", '<races><race id="argon"/><race id="teladi"/></races>')
+    mod = tmp_path / "mod"
+    _w(mod / "assets/m/macros/ship.xml",
+       '<macros><macro name="ship"><properties>'
+       f'<identification makerrace="{value}"/>'
+       '</properties></macro></macros>')
+    rep = _check.Report()
+    _check.check_identity_values(mod, _merge.Config(reference=ref), rep)
+    return [f for f in rep.findings if f.category == "identity"]
+
+
+@pytest.mark.parametrize("value", ["argon teladi", "  argon\tteladi ", "teladi argon"])
+def test_identity_values_accept_a_space_separated_race_list(tmp_path, value):
+    """Issue #66: makerrace is a LIST in the game files (vanilla Envoy Pack: "argon teladi")."""
+    assert _makerrace_findings(tmp_path, value) == []
+
+
+def test_identity_values_name_only_the_list_member_that_is_not_a_race(tmp_path):
+    found = _makerrace_findings(tmp_path, "argon notarace teladi loanshark")
+    assert len(found) == 1 and found[0].severity == "error"
+    msg = found[0].message
+    assert "'notarace'" in msg and "'loanshark'" in msg and "'argon'" not in msg and "'teladi'" not in msg
 
 
 def test_identity_values_accepts_mod_added_race(tmp_path):

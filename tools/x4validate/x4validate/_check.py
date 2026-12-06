@@ -2264,10 +2264,15 @@ def check_identity_values(mod_dir: Path, config: _merge.Config, report: Report) 
         return
     for vpath, root in iter_mod_xml_roots(mod_dir):
         for ident in root.xpath("//identification[@makerrace]"):
-            race = ident.get("makerrace")
-            if race and race not in races:
+            # A whitespace-separated LIST in the game files (issue #66: the Envoy Pack ships
+            # makerrace="argon teladi"); each member is checked and only non-races are named.
+            bad = [tok for tok in (ident.get("makerrace") or "").split() if tok not in races]
+            if bad:
                 report.add("error", "identity",
-                           f"identification makerrace='{race}' is not a valid race id",
+                           "identification makerrace=" + ", ".join(f"'{tok}'" for tok in bad)
+                           + (" is not a valid race id" if len(bad) == 1 else " are not valid race ids")
+                           + (f" (in the list '{ident.get('makerrace')}')"
+                              if len((ident.get("makerrace") or "").split()) > 1 else ""),
                            vpath, ident.sourceline or 0)
 
 
