@@ -163,3 +163,58 @@ def test_connections_of_distinguishes_unparseable_from_empty():
     assert _resolve.connections_of(b"<components/>") == set()
     assert _resolve.connections_of(b"<compo") is None, \
         "un-evaluable must not read as 'this component has zero connections'"
+
+
+# --- #43: an index value that already ends in `.xml` -----------------------------
+# Vanilla index/macros.xml has 3 such values and a measured mod with 102 loaded fine, so the
+# engine tolerates the suffix; appending a second `.xml` invented a "file missing" ERROR.
+
+import pytest  # noqa: E402
+
+
+@pytest.mark.parametrize("suffix", [".xml", ".XML"])
+def test_an_index_value_already_ending_in_xml_names_the_single_xml_file(tmp_path, suffix):
+    cfg = _reference(tmp_path)
+    mod = tmp_path / "loose_mod"
+    (mod / "index").mkdir(parents=True)
+    (mod / "index" / "macros.xml").write_text(
+        _index_xml(MACRO, r"extensions\loose_mod\assets\ship" + suffix), encoding="utf-8")
+    (mod / "assets").mkdir()
+    (mod / "assets" / "ship.xml").write_text(f'<macros><macro name="{MACRO}"/></macros>', encoding="utf-8")
+    index = _resolve.build_index(cfg, [mod], _resolve.MACRO_INDEX)
+    assert _resolve.read_indexed(index, MACRO) is not None
+    assert _resolve.macro_component_links(MACRO, index, {}) == []
+    assert not str(_resolve.resolve_path(*index[MACRO])).lower().endswith(".xml.xml")
+
+
+def test_a_packed_index_value_ending_in_xml_finds_its_packed_file(tmp_path):
+    cfg = _reference(tmp_path)
+    packed = tmp_path / "packed_mod"
+    _write_cat(packed, "ext_01.cat", [
+        ("index/macros.xml", _index_xml(MACRO, r"extensions\packed_mod\assets\ship.xml").encode()),
+        ("assets/ship.xml", f'<macros><macro name="{MACRO}"/></macros>'.encode()),
+    ])
+    index = _resolve.build_index(cfg, [packed], _resolve.MACRO_INDEX)
+    located = _resolve.read_indexed(index, MACRO)
+    assert located is not None and located.packed
+    assert _resolve.macro_component_links(MACRO, index, {}) == []
+
+
+def test_a_suffixed_value_whose_file_is_absent_is_still_missing(tmp_path):
+    cfg = _reference(tmp_path)
+    mod = tmp_path / "loose_mod"
+    (mod / "index").mkdir(parents=True)
+    (mod / "index" / "macros.xml").write_text(
+        _index_xml(MACRO, r"extensions\loose_mod\assets\nowhere.xml"), encoding="utf-8")
+    index = _resolve.build_index(cfg, [mod], _resolve.MACRO_INDEX)
+    msgs = _resolve.macro_component_links(MACRO, index, {})
+    assert msgs and "file missing" in msgs[0] and not msgs[0].lower().endswith(".xml.xml")
+
+
+@pytest.mark.parametrize("value,want", [
+    (r"assets\units\ship", "assets/units/ship.xml"),
+    ("assets/units/ship.xml", "assets/units/ship.xml"),
+    (r"\assets\units\ship.XML", "assets/units/ship.XML"),
+])
+def test_index_value_rel_adds_xml_exactly_once(value, want):
+    assert _merge.index_value_rel(value) == want

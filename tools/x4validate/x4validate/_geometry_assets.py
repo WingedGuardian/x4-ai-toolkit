@@ -378,14 +378,14 @@ class World:
         entries = [e for e in root.iter("entry") if e.get("name", "").lower() == name.lower()]
         if len(entries) != 1 or not entries[0].get("value"):
             raise GeometryError(f"component {name}: missing/ambiguous exact index entry; wildcard discovery unqualified")
-        return safe_path(entries[0].get("value"))+".xml"
+        return _merge.index_value_rel(safe_path(entries[0].get("value")))
 
     def macro_path(self, name):
         root = self.xml("index/macros.xml")
         entries = [e for e in root.iter("entry") if e.get("name", "").lower() == name.lower()]
         if len(entries) != 1 or not entries[0].get("value"):
             raise GeometryError(f"macro {name}: missing/ambiguous exact index entry")
-        return safe_path(entries[0].get("value"))+".xml"
+        return _merge.index_value_rel(safe_path(entries[0].get("value")))
 
     def assemble(self, macro_path, label=None, *, instanced=False, audit=False, max_instances=512):
         if instanced or audit:
