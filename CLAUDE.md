@@ -378,7 +378,7 @@ skill.
 | what changed between two mod versions? | **x4diff** | `diff -rq` (line endings swamp it) |
 | what a savegame bakes in and references, or a mod's setting in it? | **x4save** (`vars <pattern> <save name>`) | assuming dangling refs (the engine deletes them silently) |
 | the RUNNING game's state? | **x4live** (needs the game running) | inferring it from files on disk |
-| new toolkit release? (no hooks) | `python tools/agent-harness.py update-check` per session; skill `x4-toolkit-update` | — |
+| toolkit update? (no hooks) | `python tools/agent-harness.py update-check` per session; skill `x4-toolkit-update` | — |
 | **does a file with this NAME exist?** | a file-NAME search (glob/find) | a CONTENT search (a file need not contain its own name) |
 | find text in one known area | a CONTENT search (ripgrep) | `grep -r` via the shell |
 
