@@ -376,13 +376,11 @@ saying the tool can't. **Never state a negative from a tool that cannot see the 
 (what the game actually sees) is **x4validate / x4effective**: packed `.cat`, diffs in load
 order, the merged tree.
 
-**A BaseX negative is admissible — but only with a denominator.** A **bare** "0 hits" is only a
-lead; `tools\basex\ask.py` refuses to render a zero as a finding unless `coverage-<db>.json`
-says coverage is complete or accounted, printing *"NEGATIVE CONFIRMED over N of M documents"*
-with every exclusion named. Prefer **`--db x4eff`** for any claim about what is LIVE. Load
-order is MEASURED against the engine (F128). x4validate is the authority. A raw-query zero is
-certified only in the grammar of `tools/basex/QUERIES.md` (or via `refs`/`attr`); others
-return 4. That recognizer is no sandbox: run read-only XQuery only.
+**A BaseX negative needs a denominator.** A bare "0 hits" is a lead; `tools\basex\ask.py` certifies
+a zero only when coverage is complete or accounted (*"NEGATIVE CONFIRMED over N of M documents"*,
+exclusions named), and a raw query only in the grammar of `tools/basex/QUERIES.md` (others
+return 4). Prefer **`--db x4eff`** for what is LIVE; x4validate is the authority. Run read-only
+XQuery only.
 
 **Validate the DEPLOYED copy whenever load order could matter.** Tier B places an uninstalled
 copy by its folder NAME, so a differently named dev folder lands elsewhere.
@@ -427,11 +425,14 @@ say which regime a formula belongs to, and the packed-inclusive scoping rule.
 
 **Working ON the toolkit** — its code, gates, hooks, generator or `agent/` source — **load the `x4-toolkit-dev` skill first**: it holds the rules for derived-artifact freshness, narrowing steps, the bug funnel, concurrent sessions, trusting tools before a modlist lock, and CI (it gates releases; nothing local waits for it).
 
-**A CLI banner saying UNKNOWN or STALE means the artifact may not describe your files: rebuild** (`uv run x4effective build` · `uv run x4xref build` · `cd tools/basex; bash build-corpus.sh; bash build-effective.sh`) before you trust a number from it. An absent fingerprint is UNKNOWN, never fresh.
-
-**BaseX staleness is a maintenance task, never a reason to skip BaseX.** When freshness is stale or unknown, refresh the required database, verify its freshness and coverage, then use it. If refresh is blocked, resolve or report the blocker; never pass off an old result or a narrower search as current corpus evidence.
+**A CLI banner saying UNKNOWN or STALE means the artifact may not describe your files: rebuild** (`uv run x4effective build` · `uv run x4xref build` · `cd tools/basex; bash build-corpus.sh; bash build-effective.sh`) before you trust a number from it. An absent fingerprint is UNKNOWN, never fresh. A stale BaseX is a reason to refresh it, never to skip it; if refresh is blocked, report that, and never pass off an old result or a narrower search as current corpus evidence.
 
 **Learned facts and preferences go in `KNOWLEDGEBASE.local.md`** as above. Also read an existing `X4-NOTES.md` (preserved legacy evidence). Never edit {{GENERATED_FILES}}: they are regenerated and your edit is lost.
+
+**A verified defect in this toolkit: offer to report it.** Tell the user and offer to file it at
+https://github.com/WingedGuardian/x4-ai-toolkit/issues (search open and closed issues first); file
+only after they agree. Include repro, expected vs actual and the version; never secrets, private
+paths or game data.
 
 **`KNOWLEDGEBASE.md` and the other protected files are kept read-only by x4lock** to catch accidental or runaway writes, not intended ones. To edit one deliberately: `python <toolkit>/scripts/x4lock.py unlock <file>`, edit, `python <toolkit>/scripts/x4lock.py lock`, then commit it.
 
