@@ -375,6 +375,18 @@ def build_index(config: _merge.Config, extra_overlays, index_rel: str,
     return index
 
 
+def wildcard_names(config: _merge.Config, extra_overlays, index_rel: str) -> list[str]:
+    """The wildcard `name=` patterns (`shiptest_gen_sector*`) of the same effective index
+    `build_index` reads. `build_index` skips them, so a name registered ONLY by a wildcard is
+    absent from its dict; a caller must not report such a name as unregistered (issue #44:
+    3 of 19 hits over the installed modlist were exactly this)."""
+    ordered, _known = ordered_roots(config, extra_overlays)
+    effective = _merge.EffectiveIndex.of(index_rel, config, ordered)
+    if effective.tree is None:
+        return []
+    return [e.get("name") for e in effective.tree.xpath("//entry[@name]") if "*" in e.get("name")]
+
+
 def resolve_path(root: Path, value: str) -> Path:
     return root / _merge.index_value_rel(value)
 

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+import fnmatch
 import os
 import re
 from dataclasses import dataclass, field, replace
@@ -2128,6 +2129,60 @@ def check_file_existence(mod_dir: Path, config: _merge.Config, report: Report) -
                     continue   # the skip is recorded; no link verdict from a guess
                 for msg in _resolve.macro_component_links(macro, macro_index, component_index):
                     report.add("error", "file", msg, vpath, comp.sourceline or 0)
+
+    # Issue #44: the mod's own COMPLETE macro files. A new ship brings its storage, shield and engine
+    # macros by <connection><macro ref>, and its own hull by <macro><component ref>; neither was
+    # followed, so a missing or unregistered one read as a clean run.
+    # MEASURED 2026-12-06 over 240 installed mods, Tier A: 19 hits, every one classified --
+    # 15 names a companion mod registers (ROR for ror_mk4, VRO for ship packs), 3 registered only
+    # by a wildcard entry (which build_index skips), 1 genuine (a macro nothing defines). So
+    # "not registered" is INFO when the mod is checked alone (a dependency may register it) and
+    # WARN when the other mods are loaded (--tier b); a registered name whose FILE is missing is
+    # an error, as on the diff route; a wildcard-only name is disclosed, never judged.
+    others = any(Path(p).resolve() != mod_dir.resolve()
+                 for p in (*config.overlays, *config.final_overlays))
+    unregistered_sev = "warn" if others else "info"
+    unregistered_hint = "" if others else (
+        " by base, DLC or this mod (a dependency may register it: check with --tier b)")
+    wild = [w.lower() for w in _resolve.wildcard_names(config, mod_overlay, _resolve.MACRO_INDEX)]
+    wildcard_only: list[str] = []
+
+    def _link(msg: str, vpath: str, line: int) -> None:
+        unreg = "not registered in index/" in msg
+        report.add(unregistered_sev if unreg else "error", "file",
+                   msg + (unregistered_hint if unreg else ""), vpath, line)
+
+    for vpath, root in iter_mod_xml_roots(mod_dir):
+        if root.tag != "macros":
+            continue
+        for mac in root.xpath("/macros/macro[@name]"):
+            name = mac.get("name")
+            if name in macro_index and name not in seen:
+                seen.add(name)
+                for comp in mac.xpath("component[@ref]")[:1]:
+                    for msg in _resolve._component_link(name, comp.get("ref"), component_index):
+                        _link(msg, vpath, comp.sourceline or 0)
+        for sub in root.xpath("//connection/macro[@ref]"):
+            macro = sub.get("ref")
+            if macro in seen:
+                continue
+            seen.add(macro)
+            if macro not in macro_index:
+                if any(fnmatch.fnmatchcase(macro.lower(), w) for w in wild):
+                    wildcard_only.append(macro)
+                    continue
+                _link(f"macro '{macro}' (referenced from a connection) is not registered in "
+                      "index/macros.xml", vpath, sub.sourceline or 0)
+                continue
+            if docs.node("macro", macro) is EngineDocs.UNKNOWN:
+                continue   # the skip is recorded; no link verdict from a guess
+            for msg in _resolve.macro_component_links(macro, macro_index, component_index):
+                _link(msg, vpath, sub.sourceline or 0)
+    if wildcard_only:
+        report.skip("sub-macro file links",
+                    f"{len(wildcard_only)} sub-macro(s) are registered only by a wildcard index entry "
+                    f"({', '.join(sorted(wildcard_only)[:3])}{', ...' if len(wildcard_only) > 3 else ''}); "
+                    "their files were not followed", degraded=False)
 
 
 def check_page_collisions(mod_dir: Path, config: _merge.Config, report: Report) -> None:
