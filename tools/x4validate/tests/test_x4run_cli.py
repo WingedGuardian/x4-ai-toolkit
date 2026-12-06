@@ -1462,3 +1462,32 @@ def test_seta_outside_load_save_is_refused_before_anything_starts(tmp_path, caps
     assert "--seta needs --mode load-save" in capsys.readouterr().err
     assert not any("X4" in " ".join(map(str, c)) for c in getattr(fake, "launches", []))
     assert not store.path.exists()
+
+
+# --- #48: slots above save_010 -----------------------------------------------------
+
+@pytest.mark.parametrize("target", ["save_011", "save_042.xml.gz", "SAVE_100"])
+def test_a_slot_above_010_is_refused_with_the_reason_and_the_copy_route(tmp_path, target):
+    from x4validate import _x4runload
+    approval = X.Approval("user", "load-save", target, "secondary", "2026-11-24T10:00:00Z")
+    with pytest.raises(_x4runload.SaveLoadUnavailable) as info:
+        _x4runload.SaveLoader(tmp_path, tmp_path, approval, timeout=1, clock=lambda: 0.0, sleep=lambda s: None)
+    msg = str(info.value)
+    assert "save_001" in msg and "save_010" in msg and "copy" in msg and "test profile" in msg
+
+
+@pytest.mark.parametrize("target", ["autosave_01", "quicksave", "save_1", "save_000"])
+def test_other_non_manual_targets_keep_the_plain_refusal(tmp_path, target):
+    from x4validate import _x4runload
+    approval = X.Approval("user", "load-save", target, "secondary", "2026-11-24T10:00:00Z")
+    with pytest.raises(_x4runload.SaveLoadUnavailable, match="requires an approved manual slot") as info:
+        _x4runload.SaveLoader(tmp_path, tmp_path, approval, timeout=1, clock=lambda: 0.0, sleep=lambda s: None)
+    assert "copy" not in str(info.value)
+
+
+def test_a_high_slot_under_another_mode_keeps_the_plain_refusal(tmp_path):
+    from x4validate import _x4runload
+    approval = X.Approval("user", "menu-only", "save_011", "secondary", "2026-11-24T10:00:00Z")
+    with pytest.raises(_x4runload.SaveLoadUnavailable, match="requires an approved manual slot") as info:
+        _x4runload.SaveLoader(tmp_path, tmp_path, approval, timeout=1, clock=lambda: 0.0, sleep=lambda s: None)
+    assert "copy" not in str(info.value)

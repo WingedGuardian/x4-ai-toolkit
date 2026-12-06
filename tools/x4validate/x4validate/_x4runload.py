@@ -85,6 +85,15 @@ class SaveLoader:
                  seta=False, seta_session=None, seta_sampler=None, patch_check=None):
         target = re.fullmatch(rf"({MANUAL_SAVE_SLOT})(?:\.xml(?:\.gz)?)?", approval.target, re.I)
         if not target or approval.mode != "load-save":
+            high = re.fullmatch(r"save_(\d{3})(?:\.xml(?:\.gz)?)?", approval.target, re.I)
+            if high and int(high.group(1)) > 10 and approval.mode == "load-save":
+                # #48: a profile carried over from an older game version can hold save_011+; the game's load
+                # menu lists manual slots 1-10 only (ui/addons/ego_gameoptions/gameoptions.lua), so the startup
+                # load cannot request one. Whether a higher slot loads by any route is UNMEASURED.
+                raise SaveLoadUnavailable(
+                    f"{approval.target} is not loadable automatically: the game lists manual slots save_001 to "
+                    "save_010 only. To use that save, copy it into a free manual slot, best in a separate test "
+                    "profile so the player's own profile is never touched")
             raise SaveLoadUnavailable("load-save requires an approved manual slot such as save_010")
         folder = _paths.profile()
         if folder is None or not re.fullmatch(r"[0-9]{1,20}", folder.name):

@@ -195,7 +195,10 @@ from Steam directly is not affected by any of this: the hooks govern agents only
 ## Automatic save loading
 
 Use `--mode load-save` with a standard manual slot from `save_001` through
-`save_010`. The installed toolkit helper needs the startup save-load capability,
+`save_010`. The game's load menu lists only those ten, so a profile carried over from an older game version
+that still holds `save_011` or higher cannot have that save loaded automatically: copy it into a free manual
+slot first, best in a separate test profile so the player's own profile is never touched. Whether a save copied
+from one profile loads in another, and whether a higher slot loads by any route, are not yet measured. The installed toolkit helper needs the startup save-load capability,
 and the configured X4 profile must have a numeric personal-folder ID. The driver passes that profile to Steam and checks
 the actual process arguments before sending the request. It accepts one disk file
 matching the slot and checks its bytes against the verified save receipt.
