@@ -18,7 +18,7 @@ from __future__ import annotations
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
-from . import _registry
+from . import _merge, _registry
 from ._savecli import SaveUnreadable, patch_lists, read_header
 
 
@@ -39,6 +39,11 @@ def required(save: Path) -> list[tuple[str, str]]:
     return current
 
 
+def _dlc_names() -> list[str]:
+    """Every DLC the install knows, asked of Config (never a hardcoded list: tests/test_dlc_enumeration.py)."""
+    return [d.name for d in _merge.Config().dlc_dirs()]
+
+
 def loadable(game_root: Path) -> tuple[dict[str, str], str | None]:
     """{extension id: installed version} for everything the engine will load, and the disclosure of any mod the
     active set left out (None when nothing was)."""
@@ -46,9 +51,10 @@ def loadable(game_root: Path) -> tuple[dict[str, str], str | None]:
     versions = {m["id"]: str(m.get("version") or "") for m in active if m.get("id")}
     # A DLC the profile disables does not load; one the profile does not list loads (profile_flag's convention).
     profile = dict(_registry.ingest_content_xml())
-    for folder in sorted((game_root / "extensions").glob("ego_dlc_*")):
+    for name in _dlc_names():
+        # The reference copies carry no content.xml; the installed game folder holds the manifest and its version.
         try:
-            root = ET.parse(folder / "content.xml").getroot()
+            root = ET.parse(game_root / "extensions" / name / "content.xml").getroot()
         except (OSError, ET.ParseError):
             continue  # silent-ok: an unreadable DLC is simply not loadable; a save needing it reads "not loaded"
         ext = root.get("id")

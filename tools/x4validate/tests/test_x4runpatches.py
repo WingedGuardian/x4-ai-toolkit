@@ -79,6 +79,7 @@ def game(tmp_path, monkeypatch):
     _mod(ext, "needy", deps=("nothing_provides_this",))
     _mod(ext, "ego_dlc_on", "900")
     _mod(ext, "ego_dlc_off", "900")
+    monkeypatch.setattr(patches, "_dlc_names", lambda: ["ego_dlc_on", "ego_dlc_off", "ego_dlc_unpacked_only"])
     return root
 
 
