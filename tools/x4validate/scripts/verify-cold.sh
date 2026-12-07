@@ -107,7 +107,9 @@ echo "   registry=None game_extensions=None reference=None game_root=None  <- ge
 
 echo
 echo "== running the suite as a new user would =="
-env "${UNSET[@]}" PYTHONDONTWRITEBYTECODE=1 uv run --frozen python -m pytest -q
+# --durations names the slowest tests: on CI this run grew from 113 min (4.3.2) past its 180-min limit, 137 min
+# of it in one 4% stretch of the suite, and `-q` alone cannot say which tests those are (2026-12-06).
+env "${UNSET[@]}" PYTHONDONTWRITEBYTECODE=1 uv run --frozen python -m pytest -q --durations=25
 rc=$?
 
 # --- the CLI matrix ---------------------------------------------------------
