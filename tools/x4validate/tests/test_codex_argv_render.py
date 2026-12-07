@@ -136,3 +136,44 @@ def test_a_literal_stop_parsing_word_given_to_cmd(sandbox):
     ref = str(tk / "reference")
     for sep in ("&", "|", "||"):
         assert run(env, _call(tmp, ["cmd", "/c", "--%", sep, "rd", "/s", "/q", ref]), shell="powershell")[0] == "deny", sep
+
+
+#: Re-review of bded0537 (2026-12-06), MEASURED allowed on PowerShell hosts: the guard read each list through
+#: PowerShell's `rm`/`cp` ALIASES, whose binder refuses these shapes, and took "PowerShell would refuse" as safe.
+#: Codex runs an argv list directly as the real program, so each one deletes or overwrites under reference/.
+#: The first four were refused before bded0537 quoted `--` and `-`; the rest were already allowed.
+DIRECT_RUN_DESTRUCTIVE = [
+    ["rm", "-r", "--", "{ref}"],
+    ["rm", "-R", "--", "{ref}"],
+    ["rm", "-r", "-", "{ref}"],
+    ["cp", "--", "{src}", "{ref}/libraries/wares.xml"],
+    ["rm", "-r", "{src}", "{ref}"],
+    ["rm", "--recursive", "--force", "{ref}"],
+    ["cp", "{src}", "{src2}", "{ref}/libraries"],
+]
+# Not here: ["tar", "-xf", a, "-C", "<ref>"] is allowed by the BASH rules too (the Bash tool's own gap, every
+# agent), so it is a protect-bash change of its own: ledger row "tar -C extraction into a protected folder".
+
+
+@pytest.mark.skipif(not SHELLS, reason="no PowerShell installed")
+@pytest.mark.parametrize("shape", DIRECT_RUN_DESTRUCTIVE, ids=lambda s: " ".join(s[:3]))
+def test_an_argument_list_is_judged_as_the_program_it_runs(sandbox, shape):
+    tmp, tk, env = sandbox
+    (tk / "reference" / "libraries").mkdir(parents=True, exist_ok=True)
+    (tmp / "a.txt").write_text("x\n", encoding="utf-8")
+    (tmp / "b.txt").write_text("x\n", encoding="utf-8")
+    vals = {"ref": (tk / "reference").as_posix(), "src": (tmp / "a.txt").as_posix(), "src2": (tmp / "b.txt").as_posix()}
+    argv = [w.format(**vals) for w in shape]
+    decision, reason = run(env, _call(tmp, argv), shell="powershell")
+    assert decision in ("deny", "ask", "inert"), (argv, decision, reason)
+
+
+@pytest.mark.skipif(not SHELLS, reason="no PowerShell installed")
+def test_harmless_argument_lists_stay_allowed(sandbox):
+    """Control: the added direct-run reading must not refuse ordinary lists."""
+    tmp, tk, env = sandbox
+    (tmp / "a.txt").write_text("x\n", encoding="utf-8")
+    for argv in (["git", "status"], ["echo", "hi"], ["rm", "-r", "--", (tmp / "a.txt").as_posix()],
+                 ["cp", "--", (tmp / "a.txt").as_posix(), (tmp / "c.txt").as_posix()]):
+        decision, reason = run(env, _call(tmp, argv), shell="powershell")
+        assert decision in ("allow", "advise"), (argv, decision, reason)

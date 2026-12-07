@@ -113,6 +113,14 @@ _PS_KEYWORDS = frozenset("""begin break catch class configuration continue data 
 _PS_QUOTES = re.compile("['‘’‚‛]")
 
 
+def _command_list(payload: dict):
+    """The command when it was given as a list of strings (already validated by classify), else None."""
+    ti = payload.get("tool_input") if isinstance(payload.get("tool_input"), dict) else {}
+    keys = [k for k in COMMAND_KEYS if k in ti and k != "chars"]
+    value = ti[keys[0]] if len(keys) == 1 else None
+    return value if _argv_text(value, "bash") is not None else None
+
+
 def classify(payload: dict, shell: str) -> tuple:
     """('shell', command) | ('stdin', chars) | ('patch', text) | ('other', None). ONE reader for the
     pre, detached and backup paths (the R2-F9 lesson: separate readers drift). Raises UnreadableCall
@@ -239,6 +247,13 @@ def translate(payload: dict, event: str, *, shell: str) -> list[tuple]:
         # Native Codex labels exec_command as Bash and may omit its yield options.
         # Preserve the host contract, not a fabricated Claude background flag.
         calls = [("shell", shell, text, None, "shell command", {"execution_host": "codex"})]
+        argv = _command_list(payload)
+        if argv is not None and shell != "bash":
+            # ADDED, never swapped (re-review of bded0537): Codex runs a list as the program itself, not through
+            # PowerShell, whose `rm`/`cp` aliases refuse shapes like `rm -r -- <dir>` that rm.exe runs. So the list
+            # is also judged as bash would run it directly, and the strictest verdict wins.
+            calls.append(("shell", "bash", _argv_text(argv, "bash"), None, "argument list, run directly",
+                          {"execution_host": "codex"}))
         found = patch_paths.shell_patch(text)
         if found is not None:
             body, cd = found
