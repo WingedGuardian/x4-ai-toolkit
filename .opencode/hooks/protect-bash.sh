@@ -543,6 +543,41 @@ $_x4_cfg_paths
 EOF
 fi
 
+# === HARD BLOCK — every LOCKED reference, not only the configured one (2026-12-07) ===
+# MEASURED on this install: a session pointed X4_REFERENCE at a new `reference-<build>` for a game hotfix, and the
+# old full reference -- still carrying its `.unpacked-and-locked` marker -- became deletable, because every rule
+# reads the ONE configured root. ADDITIVE, like the Skyrim guard's default folders: a locked folder beside the
+# configured reference, or the toolkit's own `reference/`, is judged by the same parse pass with it in the
+# reference slot (as the config pass above). COST: a pass only for a command whose TEXT names that folder's leaf
+# name. ACCEPTED RESIDUAL (as above): a name built so its text never appears, or a write from inside an
+# interpreter, is not seen; the configured root keeps its full checks.
+_x4_norm() { local p="${1//\\//}"; p="${p%/}"; printf '%s' "${p,,}"; }
+_x4_lr_cfg=$(_x4_norm "${X4_REFERENCE:-}")
+_x4_lr_seen=" "
+_x4_lr_cmd="${COMMAND,,}"
+for _x4_lr_parent in "${X4_REFERENCE%[/\\]}" "${X4_TOOLKIT:-}"; do
+  [ -n "$_x4_lr_parent" ] || continue
+  case "$_x4_lr_parent" in "${X4_REFERENCE%[/\\]}") _x4_lr_parent="${_x4_lr_parent%[/\\]*}" ;; esac
+  [ -d "$_x4_lr_parent" ] || continue
+  for _x4_lr_mark in "$_x4_lr_parent"/*/.unpacked-and-locked; do
+    [ -f "$_x4_lr_mark" ] || continue
+    _x4_lr_dir="${_x4_lr_mark%/.unpacked-and-locked}"
+    _x4_lr_key=$(_x4_norm "$_x4_lr_dir")
+    [ -n "$_x4_lr_key" ] && [ "$_x4_lr_key" != "$_x4_lr_cfg" ] || continue
+    case "$_x4_lr_seen" in *" $_x4_lr_key "*) continue ;; esac
+    _x4_lr_seen="$_x4_lr_seen$_x4_lr_key "
+    _x4_lr_leaf="${_x4_lr_key##*/}"
+    case "$_x4_lr_cmd" in *"$_x4_lr_leaf"*) ;; *) continue ;; esac
+    _lfacts=$( { emit_roots "$_x4_lr_dir"; printf '%s' "$INPUT"; } \
+               | "$PY" "${X4_PYI[@]}" "$HOOK_DIR/hook_facts.py" 2>/dev/null)
+    _lfacts="${_lfacts%%$SENT*}"
+    case $'\n'"${_lfacts//$'\r'/}"$'\n' in
+      *$'\nwrites_reference\t1\n'*|*$'\nrm_targets_reference\t1\n'*|*$'\nrm_contains_reference\t1\n'*)
+        deny "BLOCKED: $_x4_lr_dir is a locked copy of the read-only unpacked base game data (it holds .unpacked-and-locked), even though the toolkit config now names another reference folder. Never write into it or delete it; to retire it, the user removes its .unpacked-and-locked marker by hand first. Command: $COMMAND" ;;
+    esac
+  done
+done
+
 # === DENY — a SHELL write to a Claude Code settings file (user decision 2026-10-05) ===
 # A settings `env` block reaches every hook (MEASURED, Claude Code 2.1.290), so `"X4_GUARD":
 # "off"` written there switches the guards off at the next launch. A shell write's resulting

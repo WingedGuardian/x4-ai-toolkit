@@ -2107,6 +2107,83 @@ class TestStopParsingIsReadVerbatim(_PSE2E):
                                            "PowerShell")[0], "deny")
 
 
+class TestEveryLockedReferenceStaysProtected(_RR):
+    """2026-12-07 (MEASURED on the installed guard): a session pointed X4_REFERENCE at a new reference for a game
+    hotfix (`reference-<build>`, beside the old one). The guard protects only the CONFIGURED root, so the old full
+    reference -- still locked by its `.unpacked-and-locked` marker -- became deletable. A locked reference beside the
+    configured one, or the toolkit's own `reference/`, stays protected whatever the config says (additive, as the
+    Skyrim guard keeps its default folders when its config moves)."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = pathlib.Path(tempfile.mkdtemp(prefix="x4lockref_"))
+        t = cls.tmp
+        cls.M = t / "Modding" / "X4"
+        cls.ref = cls.M / "reference-27093066"          # configured (the hotfix copy)
+        cls.old = cls.M / "reference"                    # older, still locked
+        cls.loose = cls.M / "reference-scratch"          # never locked: not protected
+        cls.tk = t / "tk"
+        cls.tkref = cls.tk / "reference"                 # the toolkit's own default location, locked
+        cls.game, cls.prof = t / "game", t / "P" / "profile"
+        for d in (cls.ref / "libraries", cls.old / "libraries", cls.loose / "libraries", cls.tkref / "libraries",
+                  cls.game / "extensions", cls.prof / "save"):
+            d.mkdir(parents=True)
+        for d in (cls.ref, cls.old, cls.tkref):
+            (d / ".unpacked-and-locked").write_text("buildid 1" + chr(10), encoding="utf-8")
+        for d in (cls.ref, cls.old, cls.loose, cls.tkref):
+            (d / "libraries" / "wares.xml").write_text("<wares/>" + chr(10), encoding="utf-8")
+        cls.env = _owned_env(t, X4_GAME=str(cls.game), X4_REFERENCE=str(cls.ref), X4_PROFILE=str(cls.prof),
+                             X4_TOOLKIT=str(cls.tk), X4_MODS=str(cls.tk / "dev"),
+                             X4_DOCUMENTS=str(t / "documents"), X4_CONFIG=str(t / "none.env"))
+        cls.env.pop("CLAUDE_PROJECT_DIR", None)
+        cls.Rf, cls.Gf, cls.Sf = cls.ref.as_posix(), cls.game.as_posix(), (cls.prof / "save").as_posix()
+
+    def test_a_locked_reference_beside_the_configured_one_is_protected(self):
+        q, rm = "'", "r" + "m"
+        for root in (self.old, self.tkref):
+            r = root.as_posix()
+            self.expect([
+                ("deny", rm + " -rf " + q + r + q),
+                ("deny", rm + " -r " + q + r + "/libraries" + q),
+                ("deny", "echo x > " + q + r + "/libraries/wares.xml" + q),
+                ("deny", "cp " + q + self.loose.as_posix() + "/libraries/wares.xml" + q + " " + q + r + "/libraries/wares.xml" + q),
+                ("deny", "d=" + q + root.parent.as_posix() + q + "; " + rm + " -rf " + q + "$d/" + root.name + q),
+            ], tool="Bash")
+            self.expect([
+                ("deny", "Remove-Item -Recurse -Force " + q + str(root) + q),
+                ("deny", "Set-Content -LiteralPath " + q + str(root / "libraries" / "wares.xml") + q + " -Value x"),
+            ], tool="PowerShell")
+
+    def test_TWIN_the_configured_root_and_harmless_neighbours(self):
+        q, rm = "'", "r" + "m"
+        self.expect([
+            ("deny", rm + " -rf " + q + self.Rf + q),                                   # the configured root, as before
+            ("allow", rm + " -rf " + q + self.loose.as_posix() + q),                    # never locked: not reference data
+            ("allow", rm + " -rf " + q + self.old.as_posix() + "x" + q),                # a sibling NAME, not the folder
+            ("allow", "cat " + q + self.old.as_posix() + "/libraries/wares.xml" + q),  # reading stays free
+            ("allow", "ls " + q + self.old.as_posix() + q),
+        ], tool="Bash")
+
+    def file_tool(self, tool, path):
+        tin = {"file_path": str(path), "content": "x"} if tool == "Write" else \
+              {"file_path": str(path), "old_string": "<wares/>", "new_string": "<wares></wares>"}
+        p = subprocess.run([BASH, str(HOOKS / "protect-files.sh")], capture_output=True, text=True, env=self.env,
+                           input=json.dumps({"tool_name": tool, "tool_input": tin}), timeout=120)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        return json.loads(p.stdout)["hookSpecificOutput"].get("permissionDecision", "advise") if p.stdout.strip() else "allow"
+
+    def test_the_file_tools_cannot_edit_any_locked_reference(self):
+        got = {(tool, str(path)): self.file_tool(tool, path)
+               for tool in ("Edit", "Write")
+               for path in (self.ref / "libraries" / "wares.xml", self.old / "libraries" / "wares.xml",
+                            self.tkref / "libraries" / "wares.xml", self.old / "libraries" / "new" / "deep.xml")}
+        self.assertEqual({k: v for k, v in got.items() if v != "deny"}, {})
+
+    def test_TWIN_the_file_tools_edit_an_unlocked_copy(self):
+        for tool in ("Edit", "Write"):
+            self.assertEqual(self.file_tool(tool, self.loose / "libraries" / "wares.xml"), "allow", tool)
+
+
 if __name__ == "__main__":
     _run = unittest.main(exit=False)
     sys.exit((0 if _run.result.wasSuccessful() else 1) or translator_skip_ceiling(len(_TRANSLATOR_SKIPS)))
