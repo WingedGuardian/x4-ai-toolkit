@@ -578,6 +578,10 @@ fi
 # reference root ASK. Accepted residual (lane D Q3): an opaque interpreter (`python -c`
 # calling icacls) is not seen -- this stops accidents, not intent.
 on lifts_reference_deny && ask "This LIFTS the OS delete/write protection on reference/ (the read-only unpacked base game). Lifting a protection is the user's step -- confirm only if they asked for it: $COMMAND"
+if on locked_reference_lift; then
+  _x4_lr_dir="${FACTS_NL#*$'\n'locked_reference_lift_dir$'\t'}"; _x4_lr_dir="${_x4_lr_dir%%$'\n'*}"
+  ask "This LIFTS the OS delete/write protection on $_x4_lr_dir, a locked copy of the read-only unpacked base game (it holds .unpacked-and-locked). Lifting a protection is the user's step -- confirm only if they asked for it: $COMMAND"
+fi
 
 # === CONFIRM — the optional save locks, on or off (4.1.0 review F9) ===
 # `on` makes locks only an elevated prompt can lift, and they also stop the game overwriting a locked slot; `off` and

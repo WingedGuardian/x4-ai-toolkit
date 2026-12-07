@@ -2206,6 +2206,24 @@ class TestEveryLockedReferenceStaysProtected(_RR):
         self.assertEqual(self.verdict_in("r" + "m -rf jold/libraries", "Bash", work)[0], "deny")
         self.assertEqual(self.verdict_in("echo x > jold/libraries/wares.xml", "Bash", work)[0], "deny")
 
+    def test_the_configured_references_other_rules_cover_a_locked_copy(self):
+        """Re-review of 839dcd77 (MEASURED allowed): re-unpacking over, linking to and lifting the OS protection
+        of a locked copy get the configured reference's verdicts: deny, deny, ask."""
+        o = self.old.as_posix()
+        for cmd, want in (("bin/xrcat -in 01.cat -out '" + o + "'", "deny"),
+                          ("ln -s '" + o + "' lnk", "deny"),
+                          ("icacls '" + o + "' /reset /T", "ask")):
+            with self.subTest(cmd):
+                dec, why = self.verdict_in(cmd, "Bash", self.tmp)
+                self.assertEqual(dec, want, why[:300])
+                self.assertIn("locked copy", why)
+
+    def test_TWIN_reading_and_linking_elsewhere_stay_allowed(self):
+        lo = self.loose.as_posix()
+        for cmd in ("ln -s '" + lo + "' lnk", "icacls '" + lo + "'", "ls '" + self.old.as_posix() + "'"):
+            with self.subTest(cmd):
+                self.assertEqual(self.verdict_in(cmd, "Bash", self.tmp)[0], "allow")
+
     def test_the_rule_backend_alone_sends_the_locked_folders_too(self):
         """The rule backend analyses a command ITSELF when the save bridge hands it no facts (no --facts-stdin);
         its own root emitter must list the other locked references as well."""

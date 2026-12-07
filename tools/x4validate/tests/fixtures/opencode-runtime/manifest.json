@@ -11,7 +11,7 @@
     },
     "codex_adapter.py": {
       "source": ".opencode/hooks/codex_adapter.py",
-      "sha256": "ea9a485cef8a47c46e4e5c9247685d17722e7d45438ed0aedc03914244b9dd69"
+      "sha256": "0bc49e62d0db98b17945dca21b41f21a8798e944fdb2825b7d95dc6ec243a8f8"
     },
     "patch_paths.py": {
       "source": ".opencode/hooks/patch_paths.py",

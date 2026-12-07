@@ -122,7 +122,8 @@ def _argv_msys_text(argv):
     program splits an argument at CR/LF and expands `* ? [ ]` and `{a,b}` itself, so `<ref>` + LF + `x` reaches
     rm as `<ref>` and `x`. Here each element is split at CR/LF, and glob and brace characters (with the commas of
     an element that has braces) stay unquoted; everything else is single-quoted. An extra reading only: the
-    quoted one stays, and the strictest verdict wins."""
+    quoted one stays, and the strictest verdict wins. NOT modelled: an `@file` argument, which such a program
+    replaces with the file's contents (ledger row; it reaches the Bash tool through `cmd /c` too)."""
     import shlex
     if not any(_MSYS_SPECIAL.search(a) for a in argv):
         return None
@@ -289,10 +290,12 @@ def translate(payload: dict, event: str, *, shell: str) -> list[tuple]:
             # is also judged as bash would run it directly, and the strictest verdict wins.
             calls.append(("shell", "bash", _argv_text(argv, "bash"), None, "argument list, run directly",
                           {"execution_host": "codex"}))
-            msys = _argv_msys_text(argv)
-            if msys is not None:
-                calls.append(("shell", "bash", msys, None, "argument list, as an MSYS program re-reads it",
-                              {"execution_host": "codex"}))
+        # On EVERY host, the bash one too (re-review of 839dcd77, MEASURED: X4_CODEX_SHELL=bash only advised on
+        # `<dir>` LF `x`): the program that runs a list is still Git's MSYS rm/cp/mv, which re-reads its arguments.
+        msys = _argv_msys_text(argv) if argv is not None else None
+        if msys is not None:
+            calls.append(("shell", "bash", msys, None, "argument list, as an MSYS program re-reads it",
+                          {"execution_host": "codex"}))
         found = patch_paths.shell_patch(text)
         if found is not None:
             body, cd = found

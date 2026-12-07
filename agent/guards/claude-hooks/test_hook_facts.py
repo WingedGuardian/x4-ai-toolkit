@@ -5640,6 +5640,23 @@ class TestLockedReferenceReadings(unittest.TestCase):
         self.assertIn("\nlocked_reference_hit\t1\n", "\n" + text)
         self.assertIn("\nlocked_reference_dir\t/r/old\n", "\n" + text)
 
+    def test_each_hit_fact_alone_is_reported(self):
+        for k in H.LOCKED_HIT_FACTS:
+            with self.subTest(k):
+                (rc, out, _f), _c = self._ipc_with([{}, {k: True}])
+                self.assertIn("\nlocked_reference_hit\t1\n", "\n" + out.decode("utf-8"))
+
+    def test_a_fact_the_main_reading_has_is_left_to_its_own_rule(self):
+        (rc, out, _f), _c = self._ipc_with([{"link_into_protected": True}, {"link_into_protected": True}])
+        self.assertNotIn("locked_reference_hit", out.decode("utf-8"))
+
+    def test_lifting_the_protection_of_a_locked_copy_is_reported_to_ask(self):
+        (rc, out, _f), _c = self._ipc_with([{}, {"lifts_reference_deny": True}])
+        text = "\n" + out.decode("utf-8")
+        self.assertIn("\nlocked_reference_lift\t1\n", text)
+        self.assertIn("\nlocked_reference_lift_dir\t/r/old\n", text)
+        self.assertNotIn("locked_reference_hit", text)
+
     def test_TWIN_a_clean_extra_reading_reports_nothing(self):
         (rc, out, _f), _calls = self._ipc_with([{}, {"rm_targets_reference": False}])
         self.assertEqual(rc, 0)

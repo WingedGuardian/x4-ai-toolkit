@@ -11002,7 +11002,10 @@ PS_PARSE_ERROR = "does not parse as PowerShell"
 #: The root packet's repeatable key for every OTHER folder holding `.unpacked-and-locked` (protect-bash.sh finds them);
 #: ipc() judges the command once more per folder, with it in the reference slot.
 LOCKED_KEY = "locked_reference"
-LOCKED_HIT_FACTS = ("writes_reference", "rm_targets_reference", "rm_contains_reference")
+LOCKED_HIT_FACTS = ("writes_reference", "rm_targets_reference", "rm_contains_reference", "xrcat_reunpack",
+                    "link_into_protected")
+#: Lifting the OS protection is the user's step: it ASKS for a locked copy too, as for the configured one.
+LOCKED_ASK_FACTS = ("lifts_reference_deny",)
 
 
 def ipc_roots(head: str) -> dict:
@@ -11060,10 +11063,14 @@ def ipc(payload: dict, roots: dict, *, evidence: list | None = None, protected_s
         if lf.get("powershell_error"):
             f["powershell_error"] = lf["powershell_error"]
             break
-        if any(lf.get(k) for k in LOCKED_HIT_FACTS):
+        # Only what the main reading lacked: a fact it already has is denied by its own rule, with its own reason.
+        if any(lf.get(k) and not f.get(k) for k in LOCKED_HIT_FACTS):
             f["locked_reference_hit"] = True
             f["locked_reference_dir"] = lr
             break
+        if any(lf.get(k) and not f.get(k) for k in LOCKED_ASK_FACTS) and not f.get("locked_reference_lift"):
+            f["locked_reference_lift"] = True
+            f["locked_reference_lift_dir"] = lr
     if f.get("analysis_timeout"):
         # rc 6: the analysis deadline passed (round 7, 1). Nothing was fully analysed: the caller DENIES.
         return 6, str(f["analysis_timeout"]).encode("utf-8", "replace"), f

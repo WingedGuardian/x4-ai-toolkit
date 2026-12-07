@@ -184,3 +184,14 @@ def test_harmless_argument_lists_stay_allowed(sandbox):
                  ["cp", "--", (tmp / "a.txt").as_posix(), (tmp / "c.txt").as_posix()]):
         decision, reason = run(env, _call(tmp, argv), shell="powershell")
         assert decision in ("allow", "advise"), (argv, decision, reason)
+
+
+@pytest.mark.parametrize("sep", ["\n", "\r\n"], ids=["lf", "crlf"])
+def test_the_msys_reading_applies_on_a_bash_host_too(sandbox, sep):
+    """Re-review of 839dcd77 (MEASURED advise): with X4_CODEX_SHELL=bash the list still runs as Git's MSYS rm,
+    which splits `<ref>` + line break + `x` and deletes <ref>."""
+    tmp, tk, env = sandbox
+    (tk / "reference" / "libraries").mkdir(parents=True, exist_ok=True)
+    argv = ["rm", "-rf", "--", (tk / "reference").as_posix() + sep + "x"]
+    decision, reason = run(env, _call(tmp, argv), shell="bash")
+    assert decision == "deny" and "INERT" not in (reason or ""), (argv, decision, reason)
