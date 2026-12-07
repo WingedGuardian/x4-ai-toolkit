@@ -1164,17 +1164,19 @@ x4_strip_slashes() {
   printf '%s' "$p"
 }
 x4_locked_references() {
-  local cfg parent mark dir nl=$'\n' seen
+  local cfg parent mark dir low nl=$'\n' seen
   cfg=$(x4_strip_slashes "${X4_REFERENCE:-}")
   [ -n "$cfg" ] || return 0
-  seen="$nl${cfg,,}$nl"
+  # Lowercased with tr, never the bash-4 case-change expansion: macOS bash 3.2 would kill the hook silently.
+  seen="$nl$(printf '%s' "$cfg" | tr '[:upper:]' '[:lower:]')$nl"
   for parent in "${cfg%/*}" "$(x4_strip_slashes "${X4_TOOLKIT:-}")"; do
     [ -n "$parent" ] && [ -d "$parent" ] || continue
     for mark in "$parent"/*/.unpacked-and-locked "$parent"/.[!.]*/.unpacked-and-locked; do
       [ -f "$mark" ] || continue
       dir="${mark%/.unpacked-and-locked}"
-      case "$seen" in *"$nl${dir,,}$nl"*) continue ;; esac
-      seen="$seen${dir,,}$nl"
+      low=$(printf '%s' "$dir" | tr '[:upper:]' '[:lower:]')
+      case "$seen" in *"$nl$low$nl"*) continue ;; esac
+      seen="$seen$low$nl"
       printf 'locked_reference\t%s\n' "$dir"
     done
   done
