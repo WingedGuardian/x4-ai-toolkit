@@ -2050,6 +2050,63 @@ class TestMonitorIsAShellTool(_PSE2E):
         self.assertEqual(p.stdout.strip(), "", p.stdout)
 
 
+class TestStopParsingIsReadVerbatim(_PSE2E):
+    """PowerShell's stop-parsing token: an UNQUOTED `--%` hands the rest of the line (up to `|`) to the program
+    as one verbatim element, `;` included (MEASURED 2026-12-06, pwsh 7 and 5.1 identical). The translator read
+    that element as one opaque word, so a delete written after `--%` reached no rule: every deny case below was
+    ALLOWED in 4.3.2, through the PowerShell tool and through Monitor."""
+
+    def test_a_delete_after_stop_parsing_is_judged_like_the_same_line_without_it(self):
+        R = self.R
+        for tool in ("PowerShell", "Monitor"):
+            self.expect([
+                ("deny", "cmd /c --% rd /s /q " + R),
+                ("deny", "cmd --% /c rd /s /q " + R),
+                ("deny", 'cmd /c --% rd /s /q "' + R + '"'),
+                ("deny", "cmd /c --% echo hi & rd /s /q " + R),
+                ("deny", "robocopy --% C:" + chr(92) + "empty " + R + " /MIR"),
+            ], tool=tool)
+
+    def test_each_case_matches_its_twin_without_the_token(self):
+        # The intended semantics, pinned per case: `--%` changes nothing about WHAT runs.
+        R = self.R
+        for with_token, without in (
+                ("cmd /c --% rd /s /q " + R, "cmd /c rd /s /q " + R),
+                ("robocopy --% C:" + chr(92) + "empty " + R + " /MIR", "robocopy C:" + chr(92) + "empty " + R + " /MIR")):
+            self.assertEqual(self.verdict_with(with_token, "PowerShell")[0],
+                             self.verdict_with(without, "PowerShell")[0], with_token)
+
+    def test_ordinary_stop_parsing_lines_are_not_refused(self):
+        for command in ("cmd /c --% echo hello",
+                        "git log --% --format=%H -n 1",
+                        "icacls C:" + chr(92) + "tmp" + chr(92) + "x --% /grant Users:(F)"):
+            got, reason = self.verdict_with(command, "PowerShell")
+            self.assertIn(got, ("allow", "advise"), command + chr(10) + "  reason: " + (reason or "(none)"))
+
+    def test_a_quoted_token_is_an_ordinary_argument(self):
+        # `'--%'` and `"--%"` do not stop parsing: a `;` after them still ends the statement, so the delete that
+        # follows is its own PowerShell statement and is seen. (`Remove-Item '--%' ... '<path>'` is no test: the
+        # second positional has no slot, so PowerShell refuses to run it and allow is right.)
+        R = self.R
+        for quoted in ("'--%'", '"--%"'):
+            got, _ = self.verdict_with("cmd /c echo " + quoted + "; Remove-Item -Recurse -Force '" + R + "'",
+                                       "PowerShell")
+            self.assertEqual(got, "deny", quoted)
+        # The token is recognised by its SOURCE text, never its value: after a quoted one the next word is an
+        # ordinary PowerShell argument, quotes removed, and `rd` really receives the protected path.
+        self.assertEqual(self.verdict_with("cmd /c rd /s /q '--%' '" + R + "'", "PowerShell")[0], "deny")
+
+    def test_a_quoted_verbatim_path_with_spaces_stays_one_word(self):
+        # The program's command line groups a double-quoted path; split at its space it names nothing.
+        # (A `%NAME%` part is read as unresolved environment text; no verdict here can show that, because an
+        # unresolved delete target is judged the same way as `$env:NAME`, which this fix does not change.)
+        # robocopy, not `cmd /c`: the cmd rule re-joins its arguments and re-splits them itself, which would hide
+        # a wrong split here (MEASURED: the quotes-kept mutant survived a `cmd /c rd` version of this case).
+        self.assertEqual(self.verdict_with('cmd /c --% rd /s /q "' + self.G + '"', "PowerShell")[0], "deny")
+        self.assertEqual(self.verdict_with('robocopy --% C:' + chr(92) + 'empty "' + self.G + '" /MIR',
+                                           "PowerShell")[0], "deny")
+
+
 if __name__ == "__main__":
     _run = unittest.main(exit=False)
     sys.exit((0 if _run.result.wasSuccessful() else 1) or translator_skip_ceiling(len(_TRANSLATOR_SKIPS)))
