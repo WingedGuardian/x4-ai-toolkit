@@ -78,6 +78,20 @@ def test_a_patch_body_under_an_unknown_key_is_a_patch(sandbox):
     assert run(env, d)[0] in ("deny", "inert")
 
 
+@pytest.mark.parametrize("patch", [
+    "*** Begin Patch\r\n*** Delete File: reference/libraries/wares.xml\r\n*** End Patch\r\n",   # CRLF
+    " *** Begin Patch\n*** Delete File: reference/libraries/wares.xml\n*** End Patch",     # NBSP indent
+    "*** Begin Patch \n*** Delete File: reference/libraries/wares.xml\n*** End Patch",     # NBSP tail
+], ids=["crlf", "nbsp-lead", "nbsp-tail"])
+def test_a_patch_body_with_other_whitespace_is_still_a_patch(sandbox, patch):
+    # Review of #51: the body pattern allowed only space and tab, so a CRLF body under an unknown key was
+    # read as no patch at all and allowed with a warning.
+    tmp, tk, env = sandbox
+    d = native("apply_patch_delete", tk)
+    d["tool_name"], d["tool_input"] = "edit_files", {"patch": patch}
+    assert run(env, d)[0] in ("deny", "inert")
+
+
 def test_a_renamed_patch_tool_is_backed_up_like_apply_patch(sandbox):
     tmp, tk, env = sandbox
     f = tk / "dev" / "mymod" / "a.xml"

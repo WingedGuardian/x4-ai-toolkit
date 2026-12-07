@@ -9690,11 +9690,16 @@ def _facts(payload: dict, roots: dict, *, evidence: list | None = None, executio
     # with unresolvable leftovers, and refusing on those denied 14 of 99 replayed bash lines that the
     # Bash tool allows. The folded reading (`$t+='x'`, the 4.3.2 built-path pass) is added like the
     # PowerShell tool's.
+    # Only text that does NOT PARSE is skipped. Any other failure (the time budget ran out, the
+    # translator crashed or returned nothing) is a reading never made, so on Windows, where Monitor
+    # may run it under PowerShell, it is refused as untranslated (review of #49, 2026-12-06).
     monitor_ps = []
     if payload.get("tool_name") == "Monitor" and cmd.strip():
-        sh_m, _unknown_m, _why_m, alt_m = powershell_to_sh(cmd)
+        sh_m, _unknown_m, why_m, alt_m = powershell_to_sh(cmd)
         if sh_m is not None:
             monitor_ps = [t for t in (sh_m, alt_m) if t and t.strip() and t.strip() != cmd.strip()]
+        elif sys.platform == "win32" and PS_PARSE_ERROR not in str(why_m or ""):
+            _UNTRANSLATED.append(str(why_m or "not translated"))
 
     # PARSE THE COMMANDS, NOT THE PROSE. Heredoc bodies are data (a body line reading
     # `rm -rf <game>` is text being written, and used to hard-deny), and a `#` comment is

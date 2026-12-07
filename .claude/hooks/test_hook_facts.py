@@ -5599,6 +5599,39 @@ class TestTranslatedResetsTheBudget(unittest.TestCase):
         self.assertEqual(got, "ls t2")
 
 
+class TestMonitorTranslatorFailureIsRefused(unittest.TestCase):
+    """Review of #49 (2026-12-06): Monitor's PowerShell reading was skipped on ANY translator failure, so a
+    timeout or a crashed translator let the command through on its bash reading alone. Only text that does
+    not PARSE as PowerShell is skipped; any other failure is a reading never made, refused on Windows."""
+
+    def _facts(self, command, why=None):
+        real = H.powershell_to_sh
+        if why is not None:
+            H.powershell_to_sh = lambda cmd: (None, [], why, "")
+        try:
+            _rc, _out, f = H.ipc({"tool_name": "Monitor", "tool_input": {"command": command}}, {})
+        finally:
+            H.powershell_to_sh = real
+        return f
+
+    @unittest.skipUnless(sys.platform == "win32", "Monitor's PowerShell reading is refused only on Windows")
+    def test_a_translator_failure_is_refused(self):
+        for why in ("the PowerShell translation budget for one command (15 s) is spent",
+                    "the PowerShell translator returned no verdict (exit 1)",
+                    "PowerShell could not be run (OSError)"):
+            with self.subTest(why):
+                f = self._facts("echo monitor-" + str(id(self)), why)
+                self.assertTrue(f.get("carrier_untranslated"), f)
+
+    def test_text_that_does_not_parse_is_skipped_not_refused(self):
+        f = self._facts("echo monitor-parse-" + str(id(self)), H.PS_PARSE_ERROR + ": unexpected token")
+        self.assertFalse(f.get("carrier_untranslated"), f)
+
+    def test_an_ordinary_bash_line_is_not_refused(self):
+        f = self._facts("tail -n 5 monitor-" + str(id(self)) + ".log")
+        self.assertFalse(f.get("carrier_untranslated"), f)
+
+
 class TestBashDirectoryStackForms(unittest.TestCase):
     """4.1.1 final round: bash's other pushd/popd forms. A bare `pushd` swaps the top two, `pushd +N`/`-N` rotate,
     `pushd -n <dir>` adds <dir> below the top without a cd, `popd -n` and `popd +N` remove an entry without a cd.

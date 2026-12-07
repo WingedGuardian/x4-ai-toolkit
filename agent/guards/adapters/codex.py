@@ -77,7 +77,8 @@ STDIN_TOOLS = ("write_stdin",)
 # Any non-MCP tool carrying one of these keys is a shell call (`chars` = keystrokes, judged per submitted
 # line); `apply_patch` in any letter case, and a patch body under any key, is a patch.
 COMMAND_KEYS = ("command", "cmd", "chars", "script")
-_PATCH_BODY = re.compile(r"(?im)^[ \t]*\*\*\*[ \t]*begin[ \t]+patch[ \t]*$")
+# Any whitespace (\s): a CRLF body or an NBSP indent is still a patch (review of #51).
+_PATCH_BODY = re.compile(r"(?im)^\s*\*\*\*\s*begin\s+patch\s*$")
 
 
 class UnreadableCall(patch_paths.PatchParseError):
@@ -91,8 +92,25 @@ def _argv_text(argv, shell: str):
     if shell == "bash":
         import shlex
         return " ".join(shlex.quote(a) for a in argv)
-    return " ".join(a if re.fullmatch(r"[A-Za-z0-9_@%+=:,./\\-]+", a) else "'" + a.replace("'", "''") + "'"
-                    for a in argv)
+    # Each element must parse back as exactly one word (tests/test_codex_argv_render.py asks PowerShell's
+    # parser). Bare only if it cannot read as anything else: a digit or `.5` is a number, `@` a splat,
+    # `,` an array, `--%` stop-parsing. Everything else is single-quoted with all five single-quote
+    # characters doubled (PowerShell also ends a quoted string at U+2018-U+201B). A quoted program needs
+    # `& `, or PowerShell reads it as a string, not a command.
+    # A `-word` stays BARE on purpose (a parameter): quoted, `rm '-rf' '<dir>'` is a positional string
+    # PowerShell's `rm` alias refuses to run, so the guard allows it, while Codex runs the real rm.exe.
+    # A keyword (`if`, `function`) as the program starts a statement, so it is quoted too.
+    words = [a if (_PS_BARE.fullmatch(a) or (_PS_DASH.fullmatch(a) and i > 0)) and not (i == 0 and a.lower() in _PS_KEYWORDS)
+             else "'" + _PS_QUOTES.sub(lambda m: m.group(0) * 2, a) + "'" for i, a in enumerate(argv)]
+    return ("& " if words[0] != argv[0] else "") + " ".join(words)
+
+
+_PS_BARE = re.compile(r"[A-Za-z_/\\][A-Za-z0-9_./\\:=+-]*|\.[A-Za-z_./\\][A-Za-z0-9_./\\:=+-]*")
+_PS_DASH = re.compile(r"--?[A-Za-z_][A-Za-z0-9_./\\:=+-]*")
+_PS_KEYWORDS = frozenset("""begin break catch class configuration continue data define do dynamicparam else elseif end
+    enum exit filter finally for foreach from function hidden if in inlinescript parallel param process return
+    sequence static switch throw trap try until using var while workflow""".split())
+_PS_QUOTES = re.compile("['‘’‚‛]")
 
 
 def classify(payload: dict, shell: str) -> tuple:
@@ -597,7 +615,8 @@ def pre_tool_use(payload: dict, shell: str, deadline: float) -> dict:
 def _ops_for_backup(payload: dict, strict=False):
     ti = payload.get("tool_input") if isinstance(payload.get("tool_input"), dict) else {}
     try:
-        role, text = classify(payload, SHELL)
+        # The same shell the pre-check judged with (X4_CODEX_SHELL), or an argv list renders differently.
+        role, text = classify(payload, os.environ.get("X4_CODEX_SHELL") or SHELL)
         if role == "patch":
             return patch_paths.parse_patch(text), os.getcwd()
         if role == "shell":
