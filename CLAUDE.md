@@ -447,7 +447,7 @@ say which regime a formula belongs to, and the packed-inclusive scoping rule.
 **A verified defect in this toolkit: offer to report it.** Tell the user and offer to file it at
 https://github.com/WingedGuardian/x4-ai-toolkit/issues (search open and closed issues first); file
 only after they agree. Include repro, expected vs actual and the version; never secrets, private
-paths or game data.
+paths or game data. Issue and PR text there ends without an AI-attribution footer.
 
 **`KNOWLEDGEBASE.md` and the other protected files are kept read-only by x4lock** to catch accidental or runaway writes, not intended ones. To edit one deliberately: `python <toolkit>/scripts/x4lock.py unlock <file>`, edit, `python <toolkit>/scripts/x4lock.py lock`, then commit it.
 
