@@ -75,7 +75,7 @@ def sandbox(tmp_path):
 
 def _call(tmp, argv):
     d = native("bash_powershell", tmp)
-    d["tool_name"], d["tool_input"] = "exec_command", {"cmd": argv}
+    d["tool_name"], d["tool_input"] = "exec_command", {"cmd": argv, "workdir": str(tmp)}
     return d
 
 
@@ -150,7 +150,12 @@ DIRECT_RUN_DESTRUCTIVE = [
     ["rm", "-r", "{src}", "{ref}"],
     ["rm", "--recursive", "--force", "{ref}"],
     ["cp", "{src}", "{src2}", "{ref}/libraries"],
+    # Re-review of e6ef451b: an MSYS rm splits an argument at a line break, so `<ref>` LF `x` deletes <ref>.
+    ["rm", "-rf", "--", "{ref}" + chr(10) + "x"],
+    ["rm", "-r", "--", "{ref}" + chr(13) + chr(10) + "x"],
 ]
+# Not here: a glob DESTINATION (`cp a <tk>/refer*/...`) is allowed by the bash rules themselves for every agent;
+# the MSYS reading hands it to them correctly, and that bash-rule gap is a guard change of its own.
 # Not here: ["tar", "-xf", a, "-C", "<ref>"] is allowed by the BASH rules too (the Bash tool's own gap, every
 # agent), so it is a protect-bash change of its own: ledger row "tar -C extraction into a protected folder".
 
@@ -165,7 +170,8 @@ def test_an_argument_list_is_judged_as_the_program_it_runs(sandbox, shape):
     vals = {"ref": (tk / "reference").as_posix(), "src": (tmp / "a.txt").as_posix(), "src2": (tmp / "b.txt").as_posix()}
     argv = [w.format(**vals) for w in shape]
     decision, reason = run(env, _call(tmp, argv), shell="powershell")
-    assert decision in ("deny", "ask", "inert"), (argv, decision, reason)
+    # A real policy deny, never an inert refusal: "inert" would also pass if the added reading crashed (review).
+    assert decision == "deny" and "INERT" not in (reason or ""), (argv, decision, reason)
 
 
 @pytest.mark.skipif(not SHELLS, reason="no PowerShell installed")
@@ -173,7 +179,8 @@ def test_harmless_argument_lists_stay_allowed(sandbox):
     """Control: the added direct-run reading must not refuse ordinary lists."""
     tmp, tk, env = sandbox
     (tmp / "a.txt").write_text("x\n", encoding="utf-8")
-    for argv in (["git", "status"], ["echo", "hi"], ["rm", "-r", "--", (tmp / "a.txt").as_posix()],
+    for argv in (["git", "status"], ["echo", "hi"], ["git", "log", "--grep=a*"], ["echo", "a" + chr(10) + "b"],
+                 ["ls", (tmp / "a*").as_posix()], ["rm", "-r", "--", (tmp / "a.txt").as_posix()],
                  ["cp", "--", (tmp / "a.txt").as_posix(), (tmp / "c.txt").as_posix()]):
         decision, reason = run(env, _call(tmp, argv), shell="powershell")
         assert decision in ("allow", "advise"), (argv, decision, reason)

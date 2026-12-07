@@ -197,12 +197,16 @@ if [ -z "$_x4_prof_root" ]; then
     [ -n "$_pr" ] && [ -d "$_pr" ] && { _x4_prof_root="$_pr"; break; }
   done
 fi
+# Every OTHER locked reference (2026-12-07): x4_locked_references (_x4-env.sh) lists them; the main pass sends
+# them to hook_facts, which judges the command once more per folder and reports `locked_reference_hit`.
 # emit_roots [REFERENCE] -- an argument REPLACES the reference root, for the config pass below.
-# Every other root stays, so a root VARIABLE resolves there too (FX-G2 item 1).
+# Every other root stays, so a root VARIABLE resolves there too (FX-G2 item 1). Only the main pass (no argument)
+# sends the other locked references.
 emit_roots() {
   printf 'game\t%s\n'       "$X4_GAME"
   printf 'profile\t%s\n'    "$_x4_prof_root"
   printf 'reference\t%s\n'  "${1:-$X4_REFERENCE}"
+  [ -n "${1:-}" ] || x4_locked_references
   printf 'config\t%s\n'     "${X4_CONFIG:-}"
   printf 'toolkit\t%s\n'    "$X4_TOOLKIT"
   printf 'mods\t%s\n'       "$X4_MODS"
@@ -544,39 +548,12 @@ EOF
 fi
 
 # === HARD BLOCK — every LOCKED reference, not only the configured one (2026-12-07) ===
-# MEASURED on this install: a session pointed X4_REFERENCE at a new `reference-<build>` for a game hotfix, and the
-# old full reference -- still carrying its `.unpacked-and-locked` marker -- became deletable, because every rule
-# reads the ONE configured root. ADDITIVE, like the Skyrim guard's default folders: a locked folder beside the
-# configured reference, or the toolkit's own `reference/`, is judged by the same parse pass with it in the
-# reference slot (as the config pass above). COST: a pass only for a command whose TEXT names that folder's leaf
-# name. ACCEPTED RESIDUAL (as above): a name built so its text never appears, or a write from inside an
-# interpreter, is not seen; the configured root keeps its full checks.
-_x4_norm() { local p="${1//\\//}"; p="${p%/}"; printf '%s' "${p,,}"; }
-_x4_lr_cfg=$(_x4_norm "${X4_REFERENCE:-}")
-_x4_lr_seen=" "
-_x4_lr_cmd="${COMMAND,,}"
-for _x4_lr_parent in "${X4_REFERENCE%[/\\]}" "${X4_TOOLKIT:-}"; do
-  [ -n "$_x4_lr_parent" ] || continue
-  case "$_x4_lr_parent" in "${X4_REFERENCE%[/\\]}") _x4_lr_parent="${_x4_lr_parent%[/\\]*}" ;; esac
-  [ -d "$_x4_lr_parent" ] || continue
-  for _x4_lr_mark in "$_x4_lr_parent"/*/.unpacked-and-locked; do
-    [ -f "$_x4_lr_mark" ] || continue
-    _x4_lr_dir="${_x4_lr_mark%/.unpacked-and-locked}"
-    _x4_lr_key=$(_x4_norm "$_x4_lr_dir")
-    [ -n "$_x4_lr_key" ] && [ "$_x4_lr_key" != "$_x4_lr_cfg" ] || continue
-    case "$_x4_lr_seen" in *" $_x4_lr_key "*) continue ;; esac
-    _x4_lr_seen="$_x4_lr_seen$_x4_lr_key "
-    _x4_lr_leaf="${_x4_lr_key##*/}"
-    case "$_x4_lr_cmd" in *"$_x4_lr_leaf"*) ;; *) continue ;; esac
-    _lfacts=$( { emit_roots "$_x4_lr_dir"; printf '%s' "$INPUT"; } \
-               | "$PY" "${X4_PYI[@]}" "$HOOK_DIR/hook_facts.py" 2>/dev/null)
-    _lfacts="${_lfacts%%$SENT*}"
-    case $'\n'"${_lfacts//$'\r'/}"$'\n' in
-      *$'\nwrites_reference\t1\n'*|*$'\nrm_targets_reference\t1\n'*|*$'\nrm_contains_reference\t1\n'*)
-        deny "BLOCKED: $_x4_lr_dir is a locked copy of the read-only unpacked base game data (it holds .unpacked-and-locked), even though the toolkit config now names another reference folder. Never write into it or delete it; to retire it, the user removes its .unpacked-and-locked marker by hand first. Command: $COMMAND" ;;
-    esac
-  done
-done
+# The roots packet lists each OTHER locked folder (x4_locked_refs, above emit_roots); hook_facts judges the command
+# once more per folder in the same process and reports a write or delete of it as `locked_reference_hit`.
+if on locked_reference_hit; then
+  _x4_lr_dir="${FACTS_NL#*$'\n'locked_reference_dir$'\t'}"; _x4_lr_dir="${_x4_lr_dir%%$'\n'*}"
+  deny "BLOCKED: $_x4_lr_dir is a locked copy of the read-only unpacked base game data (it holds .unpacked-and-locked), even though the toolkit config names another reference folder. Never write into it or delete it; to retire it, the user removes its .unpacked-and-locked marker by hand first. Command: $COMMAND"
+fi
 
 # === DENY — a SHELL write to a Claude Code settings file (user decision 2026-10-05) ===
 # A settings `env` block reaches every hook (MEASURED, Claude Code 2.1.290), so `"X4_GUARD":

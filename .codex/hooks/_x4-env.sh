@@ -1151,6 +1151,35 @@ x4_require_input() {
 
 # Protection-root packet shared with the synchronous save dispatcher. Values
 # travel on stdin: MSYS rewrites path-looking environment values for native Python.
+# x4_locked_references -- one `locked_reference<TAB>DIR` line per OTHER folder holding `.unpacked-and-locked`
+# (2026-12-07). MEASURED on a real install: X4_REFERENCE was pointed at a new `reference-<build>` for a game
+# hotfix, and the old full reference -- still holding the marker -- became deletable, because every rule read the
+# ONE configured root. ADDITIVE, like the Skyrim guard's default folders: each locked folder beside the configured
+# reference or in the toolkit root (dot-named ones too) is sent, and hook_facts judges the command once more per
+# folder. Locked copies deeper down (an _archive/ subfolder) are not searched: one listing per place, no walk.
+# Spelling is kept (Linux is case-sensitive); duplicates are compared lowercased with every trailing slash gone.
+x4_strip_slashes() {
+  local p="${1//\\//}"
+  while [ "${p%/}" != "$p" ] && [ "${#p}" -gt 3 ]; do p="${p%/}"; done
+  printf '%s' "$p"
+}
+x4_locked_references() {
+  local cfg parent mark dir nl=$'\n' seen
+  cfg=$(x4_strip_slashes "${X4_REFERENCE:-}")
+  [ -n "$cfg" ] || return 0
+  seen="$nl${cfg,,}$nl"
+  for parent in "${cfg%/*}" "$(x4_strip_slashes "${X4_TOOLKIT:-}")"; do
+    [ -n "$parent" ] && [ -d "$parent" ] || continue
+    for mark in "$parent"/*/.unpacked-and-locked "$parent"/.[!.]*/.unpacked-and-locked; do
+      [ -f "$mark" ] || continue
+      dir="${mark%/.unpacked-and-locked}"
+      case "$seen" in *"$nl${dir,,}$nl"*) continue ;; esac
+      seen="$seen${dir,,}$nl"
+      printf 'locked_reference\t%s\n' "$dir"
+    done
+  done
+}
+
 x4_emit_guard_roots() {
   local profile="${X4_PROFILE:-}" candidate
   if [ -z "$profile" ]; then
@@ -1158,9 +1187,11 @@ x4_emit_guard_roots() {
       [ -n "$candidate" ] && [ -d "$candidate" ] && { profile="$candidate"; break; }
     done
   fi
-  printf 'game\t%s\nprofile\t%s\nreference\t%s\nconfig\t%s\ntoolkit\t%s\nmods\t%s\ndocuments\t%s\nsaves\t%s\nextensions\t%s\n--X4-ROOTS-END--' \
+  printf 'game\t%s\nprofile\t%s\nreference\t%s\nconfig\t%s\ntoolkit\t%s\nmods\t%s\ndocuments\t%s\nsaves\t%s\nextensions\t%s\n' \
     "$X4_GAME" "$profile" "$X4_REFERENCE" "${X4_CONFIG:-}" "$X4_TOOLKIT" "$X4_MODS" "${X4_DOCUMENTS:-}" "${X4_SAVES:-}" \
     "${X4_EXTENSIONS:-${X4_GAME_EXTENSIONS:-}}"
+  x4_locked_references
+  printf -- '--X4-ROOTS-END--'
 }
 
 x4_save_dispatch() {

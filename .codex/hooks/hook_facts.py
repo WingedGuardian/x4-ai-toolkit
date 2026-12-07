@@ -9619,6 +9619,8 @@ def facts(payload: dict, roots: dict, *, evidence: list | None = None, execution
           protected_save_folders=(), deadline: float | None = None) -> dict:
     """The facts of one command (_facts), within the analysis deadline. A judgement nested inside one
     (the ssh advisory) shares its caller's deadline and lets a timeout reach it."""
+    if LOCKED_KEY in roots:       # a list of other locked references: ipc() judges each one; never a root path here
+        roots = {k: v for k, v in roots.items() if k != LOCKED_KEY}
     if _SSH_NESTED[0]:
         return _facts(payload, roots, evidence=evidence, execution_context=execution_context,
                       protected_save_folders=protected_save_folders)
@@ -10997,13 +10999,24 @@ ROOT_SEP = "--X4-ROOTS-END--"
 PS_PARSE_ERROR = "does not parse as PowerShell"
 
 
+#: The root packet's repeatable key for every OTHER folder holding `.unpacked-and-locked` (protect-bash.sh finds them);
+#: ipc() judges the command once more per folder, with it in the reference slot.
+LOCKED_KEY = "locked_reference"
+LOCKED_HIT_FACTS = ("writes_reference", "rm_targets_reference", "rm_contains_reference")
+
+
 def ipc_roots(head: str) -> dict:
-    """The root packet's `name<TAB>path` lines, as main() reads them."""
+    """The root packet's `name<TAB>path` lines, as main() reads them. `locked_reference` may repeat: a list."""
     roots = {}
     for line in head.splitlines():
         if "\t" in line:
             k, v = line.split("\t", 1)
-            roots[k.strip()] = long_name(v.strip())   # a short-name ROOT too (FX-G2)
+            k, v = k.strip(), long_name(v.strip())   # a short-name ROOT too (FX-G2)
+            if k == LOCKED_KEY:
+                if v:
+                    roots.setdefault(LOCKED_KEY, []).append(v)
+            else:
+                roots[k] = v
     return roots
 
 
@@ -11028,7 +11041,29 @@ def ipc(payload: dict, roots: dict, *, evidence: list | None = None, protected_s
     if launch:
         return 7, launch.encode("utf-8", "replace"), {"command": tool_input.get("command") or "",
                                                       "x4_game_launch": launch}
+    locked = tuple(roots.get(LOCKED_KEY) or ())
+    roots = {k: v for k, v in roots.items() if k != LOCKED_KEY}
+    # ONE deadline for every reading below, so the extra readings cannot stretch the hook past its budget.
+    deadline = deadline if deadline is not None else _clock() + _ANALYSIS_BUDGET_S
     f = facts(payload, roots, evidence=evidence, protected_save_folders=protected_save_folders, deadline=deadline)
+    # Every OTHER locked reference (2026-12-07, MEASURED: a config moved to a hotfix `reference-<build>` left the
+    # old locked copy deletable). The same command is judged again in THIS process with that folder in the
+    # reference slot -- cwd, globs, links and short names resolve exactly as for the configured root, and the
+    # PowerShell translation is cached -- and its write/delete facts become `locked_reference_hit`. A reading
+    # that runs out of time refuses like the main one; nothing it could not finish reads as clean.
+    for lr in locked if not (f.get("analysis_timeout") or f.get("powershell_error")) else ():
+        lf = facts(payload, dict(roots, reference=lr), protected_save_folders=protected_save_folders,
+                   deadline=deadline)
+        if lf.get("analysis_timeout"):
+            f["analysis_timeout"] = lf["analysis_timeout"]
+            break
+        if lf.get("powershell_error"):
+            f["powershell_error"] = lf["powershell_error"]
+            break
+        if any(lf.get(k) for k in LOCKED_HIT_FACTS):
+            f["locked_reference_hit"] = True
+            f["locked_reference_dir"] = lr
+            break
     if f.get("analysis_timeout"):
         # rc 6: the analysis deadline passed (round 7, 1). Nothing was fully analysed: the caller DENIES.
         return 6, str(f["analysis_timeout"]).encode("utf-8", "replace"), f

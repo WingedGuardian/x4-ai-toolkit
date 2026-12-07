@@ -5599,6 +5599,64 @@ class TestTranslatedResetsTheBudget(unittest.TestCase):
         self.assertEqual(got, "ls t2")
 
 
+class TestLockedReferenceReadings(unittest.TestCase):
+    """ipc() judges a command once more per OTHER locked reference (2026-12-07). Each extra reading shares the
+    one analysis deadline and refuses like the main one when it cannot finish: nothing unfinished reads clean."""
+
+    PAYLOAD = {"tool_name": "Bash", "tool_input": {"command": "true"}}
+    ROOTS = {"reference": "/r/new", H.LOCKED_KEY: ["/r/old"]}
+
+    def _ipc_with(self, readings):
+        calls = []
+        real = H.facts
+
+        def fake(payload, roots, **kw):
+            calls.append((roots.get("reference"), kw.get("deadline")))
+            return dict(readings[len(calls) - 1], command="true")
+        H.facts = fake
+        try:
+            return H.ipc(self.PAYLOAD, dict(self.ROOTS)), calls
+        finally:
+            H.facts = real
+
+    def test_an_extra_reading_that_runs_out_of_time_refuses(self):
+        (rc, _out, _f), calls = self._ipc_with([{}, {"analysis_timeout": "deadline passed"}])
+        self.assertEqual(rc, 6)
+        self.assertEqual([c[0] for c in calls], ["/r/new", "/r/old"])
+
+    def test_an_extra_reading_that_cannot_translate_refuses(self):
+        (rc, _out, _f), _calls = self._ipc_with([{}, {"powershell_error": "no PowerShell"}])
+        self.assertEqual(rc, 4)
+
+    def test_every_reading_shares_one_deadline(self):
+        _r, calls = self._ipc_with([{}, {}])
+        self.assertIsNotNone(calls[0][1])
+        self.assertEqual(calls[0][1], calls[1][1])
+
+    def test_a_write_to_the_locked_folder_is_reported_with_its_folder(self):
+        (rc, out, _f), _calls = self._ipc_with([{}, {"rm_targets_reference": True}])
+        self.assertEqual(rc, 0)
+        text = out.decode("utf-8")
+        self.assertIn("\nlocked_reference_hit\t1\n", "\n" + text)
+        self.assertIn("\nlocked_reference_dir\t/r/old\n", "\n" + text)
+
+    def test_TWIN_a_clean_extra_reading_reports_nothing(self):
+        (rc, out, _f), _calls = self._ipc_with([{}, {"rm_targets_reference": False}])
+        self.assertEqual(rc, 0)
+        self.assertNotIn("locked_reference_hit", out.decode("utf-8"))
+
+    def test_the_packet_keeps_every_repeated_locked_line(self):
+        head = "reference\t/r/new\nlocked_reference\t/r/old\nlocked_reference\t/r/older\n"
+        self.assertEqual(H.ipc_roots(head)[H.LOCKED_KEY], ["/r/old", "/r/older"])
+        import save_policy
+        roots, _p = save_policy.packet(head + "--X4-ROOTS-END--{}")
+        self.assertEqual(roots[H.LOCKED_KEY], ["/r/old", "/r/older"])
+
+    def test_facts_never_reads_the_list_as_a_root(self):
+        f = H.facts({"tool_name": "Bash", "tool_input": {"command": "ls"}}, dict(self.ROOTS))
+        self.assertNotIn("analysis_timeout", f)
+
+
 class TestMonitorTranslatorFailureIsRefused(unittest.TestCase):
     """Review of #49 (2026-12-06): Monitor's PowerShell reading was skipped on ANY translator failure, so a
     timeout or a crashed translator let the command through on its bash reading alone. Only text that does

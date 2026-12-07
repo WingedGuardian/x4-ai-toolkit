@@ -2164,6 +2164,69 @@ class TestEveryLockedReferenceStaysProtected(_RR):
             ("allow", "ls " + q + self.old.as_posix() + q),
         ], tool="Bash")
 
+    def verdict_in(self, command, tool, cwd, env=None):
+        payload = {"tool_name": tool, "tool_input": {"command": command}, "cwd": str(cwd)}
+        p = subprocess.run([BASH, str(HOOKS / "protect-bash.sh")], input=json.dumps(payload), capture_output=True,
+                           text=True, env=env or self.env, cwd=str(cwd), timeout=120)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        if not p.stdout.strip():
+            return "allow", ""
+        h = json.loads(p.stdout)["hookSpecificOutput"]
+        skip_if_translator_out_of_time(h.get("permissionDecisionReason", ""))
+        return h.get("permissionDecision", "advise"), h.get("permissionDecisionReason", "")
+
+    def test_review_shapes_that_never_name_the_folder(self):
+        """Re-review of 99675c21 (MEASURED allowed there): a name-gated pass missed a working folder inside the
+        old copy, globs, and a junction. Judged in the same pass as the configured root now."""
+        q, rm, M = "'", "r" + "m", self.M.as_posix()
+        bad = []
+        for cmd, tool, cwd in (
+                (rm + " -rf libraries", "Bash", self.old),
+                (rm + " -rf ./*", "Bash", self.old),
+                ("echo x > libraries/wares.xml", "Bash", self.old),
+                ("Remove-Item -Recurse -Force libraries", "PowerShell", self.old),
+                (rm + " -rf referenc[e]", "Bash", self.M),
+                (rm + " -rf " + q + M + q + "/refer*nce", "Bash", self.tmp),
+                (rm + " -rf " + q + M + q + "/ref?rence", "Bash", self.tmp)):
+            got, why = self.verdict_in(cmd, tool, cwd)
+            if got != "deny":
+                bad.append((got, why[:90], cmd, str(cwd)))
+        self.assertEqual(bad, [])
+
+    def test_a_junction_into_the_old_copy_is_judged_as_the_copy(self):
+        if os.name != "nt":
+            self.skipTest("directory junctions are a Windows construct")
+        work = self.tmp / "work"
+        work.mkdir(exist_ok=True)
+        link = work / "jold"
+        if not link.exists():
+            r = subprocess.run(["cmd", "/c", "mklink", "/J", str(link), str(self.old)], capture_output=True, text=True)
+            if r.returncode != 0:
+                self.skipTest("mklink /J failed: " + (r.stdout + r.stderr)[:120])
+        self.assertEqual(self.verdict_in("r" + "m -rf jold/libraries", "Bash", work)[0], "deny")
+        self.assertEqual(self.verdict_in("echo x > jold/libraries/wares.xml", "Bash", work)[0], "deny")
+
+    def test_the_rule_backend_alone_sends_the_locked_folders_too(self):
+        """The rule backend analyses a command ITSELF when the save bridge hands it no facts (no --facts-stdin);
+        its own root emitter must list the other locked references as well."""
+        payload = json.dumps({"tool_name": "Bash", "tool_input": {"command": "r" + "m -rf '" + self.old.as_posix() + "'"}})
+        p = subprocess.run([BASH, str(HOOKS / "protect-bash.sh"), "--harness-policy-backend"], input=payload,
+                           capture_output=True, text=True, env=self.env, timeout=120)
+        self.assertIn('"deny"', p.stdout.replace(" ", ""), p.stdout[:300] + p.stderr[:300])
+        self.assertIn("locked copy", p.stdout)
+
+    def test_a_reference_setting_with_a_doubled_trailing_slash_still_finds_the_old_copy(self):
+        env = dict(self.env, X4_REFERENCE=self.ref.as_posix() + "//")
+        got, why = self.verdict_in("r" + "m -rf '" + self.old.as_posix() + "'", "Bash", self.tmp, env)
+        self.assertEqual(got, "deny", why)
+
+    def test_a_dot_named_locked_sibling_is_protected(self):
+        dot = self.M / ".reference-old"
+        (dot / "libraries").mkdir(parents=True, exist_ok=True)
+        (dot / ".unpacked-and-locked").write_text("buildid 0" + chr(10), encoding="utf-8")
+        got, why = self.verdict_in("r" + "m -rf '" + dot.as_posix() + "'", "Bash", self.tmp)
+        self.assertEqual(got, "deny", why)
+
     def file_tool(self, tool, path):
         tin = {"file_path": str(path), "content": "x"} if tool == "Write" else \
               {"file_path": str(path), "old_string": "<wares/>", "new_string": "<wares></wares>"}

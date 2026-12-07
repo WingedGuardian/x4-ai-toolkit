@@ -113,6 +113,41 @@ _PS_KEYWORDS = frozenset("""begin break catch class configuration continue data 
 _PS_QUOTES = re.compile("['‘’‚‛]")
 
 
+_MSYS_SPECIAL = re.compile(r"[\r\n*?\[\]{}]")
+
+
+def _argv_msys_text(argv):
+    """The list as an MSYS program (Git's rm, cp, mv) re-reads its own Windows command line, or None when no element
+    has a character that re-reading changes. Re-review of e6ef451b (MEASURED with ls.exe started directly): such a
+    program splits an argument at CR/LF and expands `* ? [ ]` and `{a,b}` itself, so `<ref>` + LF + `x` reaches
+    rm as `<ref>` and `x`. Here each element is split at CR/LF, and glob and brace characters (with the commas of
+    an element that has braces) stay unquoted; everything else is single-quoted. An extra reading only: the
+    quoted one stays, and the strictest verdict wins."""
+    import shlex
+    if not any(_MSYS_SPECIAL.search(a) for a in argv):
+        return None
+    words = []
+    for a in argv:
+        pieces = [p for p in re.split(r"[\r\n]+", a)] if re.search(r"[\r\n]", a) else [a]
+        for piece in pieces:
+            if piece == "" and len(pieces) > 1:
+                continue
+            bare = "*?[]{}" + ("," if "{" in piece and "}" in piece else "")
+            out, buf = [], ""
+            for ch in piece:
+                if ch in bare:
+                    if buf:
+                        out.append(shlex.quote(buf))
+                        buf = ""
+                    out.append(ch)
+                else:
+                    buf += ch
+            if buf or not out:
+                out.append(shlex.quote(buf))
+            words.append("".join(out))
+    return " ".join(words)
+
+
 def _command_list(payload: dict):
     """The command when it was given as a list of strings (already validated by classify), else None."""
     ti = payload.get("tool_input") if isinstance(payload.get("tool_input"), dict) else {}
@@ -254,6 +289,10 @@ def translate(payload: dict, event: str, *, shell: str) -> list[tuple]:
             # is also judged as bash would run it directly, and the strictest verdict wins.
             calls.append(("shell", "bash", _argv_text(argv, "bash"), None, "argument list, run directly",
                           {"execution_host": "codex"}))
+            msys = _argv_msys_text(argv)
+            if msys is not None:
+                calls.append(("shell", "bash", msys, None, "argument list, as an MSYS program re-reads it",
+                              {"execution_host": "codex"}))
         found = patch_paths.shell_patch(text)
         if found is not None:
             body, cd = found
