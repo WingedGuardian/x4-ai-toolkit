@@ -160,6 +160,37 @@ the slots through a direct `claim` instead of a queue turn (a direct claim
 checks neither the queue nor running games), holds fewer than both, or a game
 is running.
 
+### Temporary X4 settings and fixtures
+
+Queue-owning Windows Python runners can use `_x4testcontext.TestContext` for
+temporary changes to the selected test profile's configuration and declared
+loose extension files. Establish the expected ordinary settings, the exact
+fixture inputs and a free recovery journal before staging. Provide the
+runner's cold-process and original queue-turn check, and its existing
+per-operation authorization. Capture after acquiring the turn.
+
+Call `prepare()`, then pass the context to `_x4runcli.main(..., test_context=context)`
+in the same runner. Immediately before forwarding the Steam request, x4run
+checks the prepared marker, the queue turn and the watched inputs. A stale
+context refuses the launch and clears x4run's starting record. A live context
+marker also blocks an ordinary launch, including from another state folder
+that shares the machine default. The outer runner calls `restore()` after
+confirmed closure or a definite pre-launch failure and releases its slots
+after verified cleanup.
+
+The journal names the exact planned and published files. Restoration compares
+identity, bytes and metadata through the same exclusive Windows file handle
+used to update an owned file or move a test-created fixture to the journal.
+It records independent changes and retains them in place. An overlapping
+change or an interrupted write stays live with the journal and active marker
+for reconciliation. Recovery should inspect the original bytes, publication
+receipts and per-path outcomes before resolving the marker. A verified restore
+is never replayed on retry. The checks observe net drift in the declared
+scope, with individual file writes protected by their handles.
+
+Save backup receipts, explicit historical restores and BaseX rebuild or
+disposal procedures retain their own contracts.
+
 ## Starting the game for the user to play (`x4run play`)
 
 User decisions 2026-12-04: even a launch the user asks for ("start X4 for me") goes through the

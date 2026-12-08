@@ -370,7 +370,7 @@ def _cmd_status(store: StateStore, run, sleep, io: _Io) -> int:
     return rc
 
 
-def _cmd_run(args, command, *, run, sleep, clock, game_root, store, ready_probe, io: _Io) -> int:
+def _cmd_run(args, command, *, run, sleep, clock, game_root, store, ready_probe, test_context, io: _Io) -> int:
     io.say(BANNER)
     approval = Approval(approved_by=args.approved_by, mode=args.mode, target=args.target,
                         desktop=args.desktop,
@@ -413,6 +413,13 @@ def _cmd_run(args, command, *, run, sleep, clock, game_root, store, ready_probe,
     if getattr(args, "seta", False) and not automatic_load:
         io.err("x4run: refused: --seta needs --mode load-save (a loaded world); nothing was started")
         return 2
+    if test_context is not None:
+        if test_context.owner != os.getenv(_x4runqueue.OWNER_ENV):
+            io.err("x4run: refused: prepared context must match the outer launch queue owner")
+            return 2
+        if _paths.profile() != test_context.profile:
+            io.err("x4run: refused: prepared context must match the selected X4 profile")
+            return 2
     world_loader = None
     if automatic_load:
         try:
@@ -430,7 +437,7 @@ def _cmd_run(args, command, *, run, sleep, clock, game_root, store, ready_probe,
                                run=run, sleep=sleep, clock=clock,
                                ready_timeout_s=args.ready_timeout,
                                command_timeout_s=args.command_timeout, hold_s=args.hold,
-                               protect_saves=True, world_loader=world_loader)
+                               protect_saves=True, world_loader=world_loader, test_context=test_context)
     except (Exception, KeyboardInterrupt) as exc:  # every outcome becomes a message and a code
         return _failure(exc, io)
     text = _format_cycle(report, ready_checked=not args.no_ready_check)
@@ -570,8 +577,9 @@ def _cmd_forget(*, run, sleep, store, io: _Io) -> int:
 @_paths.refuses_unconfigured
 @_closedpipe.quiet_exit(finish=True)
 def main(argv: list[str] | None = None, *, run=subprocess.run, sleep=time.sleep,
-         clock=time.monotonic, game_root=None, store=None, ready_probe=None, out=None, capture=None) -> int:
-    """The `x4run` entry point. The keyword seams are for tests; the defaults are the real ones."""
+         clock=time.monotonic, game_root=None, store=None, ready_probe=None, out=None, capture=None,
+         test_context=None) -> int:
+    """The CLI entry point. Queue-owning Python runners can pass their prepared test context."""
     raw = list(sys.argv[1:] if argv is None else argv)
     # The command is everything after the first `--`, split off BEFORE argparse sees it: an
     # `nargs="*"` positional would be matched empty ahead of the options that follow it.
@@ -590,7 +598,7 @@ def main(argv: list[str] | None = None, *, run=subprocess.run, sleep=time.sleep,
         return _cmd_status(store, run, sleep, io)
     if args.cmd == "run":
         return _cmd_run(args, command, run=run, sleep=sleep, clock=clock, game_root=game_root,
-                        store=store, ready_probe=ready_probe, io=io)
+                        store=store, ready_probe=ready_probe, test_context=test_context, io=io)
     if args.cmd == "play":
         return _cmd_play(args, run=run, sleep=sleep, clock=clock, game_root=game_root, store=store, io=io)
     if args.cmd == "stop":
