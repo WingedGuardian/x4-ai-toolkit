@@ -558,6 +558,18 @@ def _fresh_effective_index():
     _merge.EffectiveIndex.clear()
 
 
+@pytest.fixture(autouse=True)
+def _no_machine_launch_queue(tmp_path_factory, request):
+    """x4run reads the machine's shared launch queue setting from its DEFAULT state folder too, so a moved
+    $X4RUN_STATE_DIR cannot hide it. Tests must never see this machine's real setting (they would join the
+    real queue), so the default folder is an empty private one unless a test patches it itself."""
+    from x4validate import _x4runqueue
+    empty = tmp_path_factory.mktemp("no-machine-queue")
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        monkeypatch.setattr(_x4runqueue, "_default_dir", lambda: empty)
+        yield
+
+
 # ---------------------------------------------------------------- the cold backup vault's read probe (4.3.1)
 @pytest.fixture(autouse=True)
 def _backup_sources_record_reads(request):

@@ -131,6 +131,20 @@ x4_file_policy() {
 # === HARD BLOCK — read-only reference data (unpacked base game, never edit) ===
 # X4_REFERENCE defaults to $X4_TOOLKIT/reference, so this covers the default layout too.
 x4_under "$FILE_PATH" "$X4_REFERENCE" && { deny "BLOCKED: reference/ is read-only unpacked base game data — never edit. Make a diff patch in your mod instead."; return 0; }
+# Every LOCKED reference, not only the configured one (2026-12-07, MEASURED: a config moved to a hotfix
+# `reference-<build>` left the old locked reference editable). A folder above the file that holds
+# `.unpacked-and-locked` is a reference: walk up the ABSOLUTE path, one file test per level, no subprocess.
+_x4_lk="${FILE_PATH//\\//}"
+case "$_x4_lk" in /*|[A-Za-z]:/*)
+  while [ "$_x4_lk" != "${_x4_lk%/*}" ]; do
+    _x4_lk="${_x4_lk%/*}"
+    [ -n "$_x4_lk" ] || break
+    if [ -f "$_x4_lk/.unpacked-and-locked" ]; then
+      deny "BLOCKED: $_x4_lk is a locked copy of the read-only unpacked base game data (it holds .unpacked-and-locked), even if the toolkit config names another reference folder — never edit. Make a diff patch in your mod instead."
+      return 0
+    fi
+  done ;;
+esac
 
 # === HARD BLOCK — the toolkit's PATH CONFIG (v4.0 release review R1-F1 / R1-P1, ruling 3) ===
 # Every guard reads its roots from x4-paths.env. An agent that could write it could point
@@ -190,7 +204,7 @@ fi
 # toggle. Its canonical root path now receives a separate advisory below; other
 # profile files still confirm. Advisories accumulate and never mask later blocks.
 if true; then
-  x4_file_name_match '(^|[/\\])content\.xml$' && advise "MOD MANIFEST: $FILE_PATH controls what this mod loads, its id, version and dependencies. A wrong id makes every dependent mod report MISSING, and `save=\"1\"` bakes the mod into save files. Allowed without confirmation (user decision 2026-08-29) -- so check the change yourself rather than expecting a prompt."
+  x4_file_name_match '(^|[/\\])content\.xml$' && advise "MOD MANIFEST: $FILE_PATH controls what this mod loads, its id, version and dependencies. A wrong id makes every dependent mod report MISSING, and save=\"1\" bakes the mod into save files. Allowed without confirmation (user decision 2026-08-29) -- so check the change yourself rather than expecting a prompt."
 fi
 
 # === ADVISORY — editing the DEPLOYED .claude/ instead of its source (2026-09-13) ===

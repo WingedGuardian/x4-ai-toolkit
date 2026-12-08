@@ -183,7 +183,7 @@ def _bare_value_root(value: str, writer: Path, ordered: list[Path],
     A writer that ships only a `<diff>` there owns nothing at step 1. When the file chosen does
     not define the name -- the writer's diff ADDS it into the game's file -- `build_index`
     serves the MERGED document instead (`_with_merged`, round-5 review)."""
-    rel = value.replace("\\", "/").lstrip("/") + ".xml"
+    rel = _merge.index_value_rel(value)
 
     def complete(root: Path) -> bool:
         try:
@@ -237,7 +237,7 @@ def _with_merged(name: str, root: Path, value: str, ordered: list[Path],
     however many names it serves (a map mod adding hundreds of macros by diff would otherwise
     rebuild its file once per name). Never silent: an unreadable file, an unbuildable merged
     document, and a name that NEITHER document defines are each a degraded skip naming the name."""
-    rel = value.replace("\\", "/").lstrip("/") + ".xml"
+    rel = _merge.index_value_rel(value)
     entry = _Entry((root, value))
     want = name.lower()
 
@@ -375,8 +375,20 @@ def build_index(config: _merge.Config, extra_overlays, index_rel: str,
     return index
 
 
+def wildcard_names(config: _merge.Config, extra_overlays, index_rel: str) -> list[str]:
+    """The wildcard `name=` patterns (`shiptest_gen_sector*`) of the same effective index
+    `build_index` reads. `build_index` skips them, so a name registered ONLY by a wildcard is
+    absent from its dict; a caller must not report such a name as unregistered (issue #44:
+    3 of 19 hits over the installed modlist were exactly this)."""
+    ordered, _known = ordered_roots(config, extra_overlays)
+    effective = _merge.EffectiveIndex.of(index_rel, config, ordered)
+    if effective.tree is None:
+        return []
+    return [e.get("name") for e in effective.tree.xpath("//entry[@name]") if "*" in e.get("name")]
+
+
 def resolve_path(root: Path, value: str) -> Path:
-    return root / (value.replace("\\", "/").lstrip("/") + ".xml")
+    return root / _merge.index_value_rel(value)
 
 
 @dataclass
@@ -388,7 +400,7 @@ class Located:
 
 
 def _rel_of(value: str) -> str:
-    return value.replace("\\", "/").lstrip("/") + ".xml"
+    return _merge.index_value_rel(value)
 
 
 def read_indexed(index: dict[str, tuple[Path, str]], name: str) -> Located | None:

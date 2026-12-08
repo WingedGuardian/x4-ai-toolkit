@@ -29,7 +29,7 @@ from pathlib import Path
 
 from lxml import etree
 
-from x4validate import _paths, _cat, _compat, _loadorder, _merge, _registry, _input, _effective
+from x4validate import _closedpipe, _paths, _cat, _compat, _loadorder, _merge, _registry, _input, _effective
 from x4validate import __version__
 
 
@@ -563,6 +563,7 @@ def render_wares(comparisons: list[WareComparison], unattributed: int = 0,
 
 
 @_paths.refuses_unconfigured
+@_closedpipe.quiet_exit(finish=True)
 def main(argv: list[str] | None = None) -> int:
     import argparse
 

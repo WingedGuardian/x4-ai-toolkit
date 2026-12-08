@@ -31,6 +31,7 @@
 
 - {id: ps-unparseable, source: protect-bash.sh, anchor: "This PowerShell command does not parse", verdict: deny, bucket: hook_only, reason: "depends on parsing the whole command"}
 - {id: bash-unparseable, source: protect-bash.sh, anchor: "This command does not PARSE", bucket: hook_only, reason: "depends on parsing the whole command (verdict changed ask->deny on 2026-10-02)"}
+- {id: x4-launch-outside-queue, source: protect-bash.sh, anchor: "this command would start X4 itself", verdict: deny, bucket: hook_only, reason: "depends on parsing the whole command (Steam app id, X4.exe in command position through wrappers, groups, variables and interpreters); no argv prefix can name every launch shape (user ruling 2026-12-03)"}
 - {id: substituted-command-name, source: protect-bash.sh, anchor: "A command name here arrives through substitution", verdict: deny, bucket: hook_only, reason: "depends on parsing substitutions"}
 - {id: part-not-analysed, source: protect-bash.sh, anchor: "Part of this command could not be analysed", verdict: ask, bucket: hook_only, reason: "depends on parsing nested PowerShell"}
 - {id: over-nested, source: protect-bash.sh, anchor: "This command nests so many substitutions", bucket: hook_only, reason: "depends on expansion depth (verdict changed ask->deny on 2026-10-02)"}
@@ -45,6 +46,8 @@
 - {id: rm-contains-reference, source: protect-bash.sh, anchor: "on rm_contains_reference", fact: rm_contains_reference, verdict: deny, bucket: hook_only, reason: "path-scoped: a folder above the configured reference root (F375, 4.1.2)"}
 - {id: write-reference, source: protect-bash.sh, anchor: "on writes_reference", fact: writes_reference, verdict: deny, bucket: hook_only, reason: "path-scoped: the configured reference root"}
 - {id: write-game-archive, source: protect-bash.sh, anchor: "on writes_game_archive", fact: writes_game_archive, verdict: deny, bucket: hook_only, reason: "path-scoped: the configured game root, any folder named X4 Foundations (a second install, or no configured root), and their official DLC folders"}
+- {id: locked-reference-copy, source: protect-bash.sh, anchor: "base game data (it holds .unpacked-and-locked), even though", fact: locked_reference_hit, verdict: deny, bucket: hook_only, reason: "path-scoped: a folder holding .unpacked-and-locked beside the configured reference or in the toolkit root (2026-12-07)"}
+- {id: lift-locked-reference-copy, source: protect-bash.sh, anchor: "LIFTS the OS delete/write protection on $_x4_lr_dir", fact: locked_reference_lift, verdict: ask, bucket: hook_only, reason: "path-scoped: lifting the OS protection of such a locked copy (2026-12-07)"}
 - {id: write-host-transcript, source: protect-bash.sh, anchor: "on writes_host_transcript", fact: writes_host_transcript, verdict: deny, bucket: hook_only, reason: "path-scoped: a host session transcript, where typed save approvals are read"}
 - {id: write-agent-settings, source: protect-bash.sh, anchor: "on writes_agent_settings", fact: writes_agent_settings, verdict: deny, bucket: hook_only, reason: "path- and content-scoped settings protection; no unconditional argv prefix"}
 - id: lift-reference-deny

@@ -3157,11 +3157,18 @@ def test_the_opencode_token_is_rendered_for_OPENCODES_shell(installer, oc_shell,
         monkeypatch.setenv("X4_OPENCODE_SHELL", oc_shell)
     else:
         monkeypatch.delenv("X4_OPENCODE_SHELL", raising=False)
+    # An installed toolkit has already rendered its own skills. Start both
+    # shell variants with an unrendered template from the installer fixture.
+    src = _agent_source(tmp_path)
+    demo_skill = pathlib.Path("skills/x4-demo/SKILL.md")
+    opencode_skill = src / ".opencode" / demo_skill
+    opencode_skill.parent.mkdir(parents=True)
+    opencode_skill.write_text(_SKILL, encoding="utf-8")
     dest = _fresh(tmp_path)
-    r = _install(installer, tmp_path, dest, "--agent", "all")
+    r = _install(installer, tmp_path, dest, "--agent", "all", source=src)
     assert r.returncode == 0, (r.stdout + r.stderr)[-1500:]
-    oc = (dest / ".opencode" / "skills" / "x4-balance" / "SKILL.md").read_text(encoding="utf-8")
-    ag = (dest / ".agents" / "skills" / "x4-balance" / "SKILL.md").read_text(encoding="utf-8")
+    oc = (dest / ".opencode" / demo_skill).read_text(encoding="utf-8")
+    ag = (dest / ".agents" / demo_skill).read_text(encoding="utf-8")
     assert want in oc and not_want not in oc, oc[:400]
     assert "$env:X4_TOOLKIT" in ag and "{{TOOLKIT}}" not in ag, ag[:400]
 

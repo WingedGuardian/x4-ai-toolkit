@@ -3,22 +3,24 @@
 # `x4run`
 
 ```text
-usage: x4run [-h] [--version] {status,run,stop,forget} ...
+usage: x4run [-h] [--version] {status,run,stop,play,screenshot,forget} ...
 
 Start X4 through Steam, run a command, close X4 again, and verify nothing is left. A launch needs the user's approval of that specific run.
 
 positional arguments:
-  {status,run,stop,forget}
+  {status,run,stop,play,screenshot,forget}
     status              the recorded run (if any) and the live X4.exe list; read-only
     run                 start X4, wait for it, run COMMAND, close X4 (needs the approval flags)
     stop                close the recorded game (the recovery path after a driver crash)
+    play                start X4 through the launch queue for the USER to play; never closes it
+    screenshot          a screenshot of the recorded game's window; no focus change, no input
     forget              remove the run record, only after a read shows no X4.exe running
 
 options:
   -h, --help            show this help message and exit
   --version             show program's version number and exit
 
-x4run: an earlier driver build was run against the real game once (menu only, no save loaded): treat every result as unverified (build step 2 of 3 done). See https://github.com/WingedGuardian/x4-ai-toolkit/blob/master/docs/x4run.md.
+x4run: only --mode load-save has run against the real game end to end (two passing runs, 2026-12-05): other modes and the terminate fallback never have; treat their results as unverified. See https://github.com/WingedGuardian/x4-ai-toolkit/blob/master/docs/x4run.md.
 ```
 
 ## `x4run status`
@@ -38,11 +40,11 @@ options:
 
 ```text
 usage: x4run run [-h] --approved-by WHO --exclusive-launch --mode {menu-only,load-save,new-game}
-                 --target WHAT --desktop WHERE [--no-ready-check] [--ready-timeout SECONDS]
-                 [--command-timeout SECONDS] [--hold SECONDS]
+                 --target WHAT --desktop WHERE [--seta] [--no-ready-check]
+                 [--ready-timeout SECONDS] [--command-timeout SECONDS] [--hold SECONDS]
                  [COMMAND ...]
 
-Start X4 through Steam, wait until it is ready, run COMMAND, then ALWAYS close the game and verify it is gone. Every approval flag is required: the driver records the user's approval but cannot grant it. x4run: an earlier driver build was run against the real game once (menu only, no save loaded): treat every result as unverified (build step 2 of 3 done).
+Start X4 through Steam, wait until it is ready, run COMMAND, then ALWAYS close the game and verify it is gone. Every approval flag is required: the driver records the user's approval but cannot grant it. x4run: only --mode load-save has run against the real game end to end (two passing runs, 2026-12-05): other modes and the terminate fallback never have; treat their results as unverified.
 
 positional arguments:
   COMMAND               the command to run once the game is ready, after `--`: an argv list, never
@@ -56,9 +58,14 @@ options:
                         driver records the process or the launch attempt ends
   --mode {menu-only,load-save,new-game}
                         the approved launch mode
-  --target WHAT         the approved save or new game to reach (e.g. 'main menu' for menu-only)
+  --target WHAT         the approved manual slot for load-save (e.g. save_010), or the approved
+                        launch target
   --desktop WHERE       the desktop the user approved; only 'main' is accepted: the driver cannot
                         choose a desktop: the game appears on the current desktop and takes focus
+  --seta                load-save only: start the game's own SETA once the world runs, report
+                        whether it measurably sped game time up, and stop it before the close.
+                        Refused before launch unless the save holds the SETA item (x4run never
+                        grants it)
   --no-ready-check      treat the game as ready the moment its process appears: the real readiness
                         probe is not wired yet (step 3), so without this flag `run` refuses and
                         starts nothing
@@ -89,6 +96,41 @@ options:
   --hold SECONDS  extra seconds to wait before the terminate request (default 0: the terminate
                   comes 60 s after the window-close request, which cuts short a crash dump in
                   progress; use >= 600 when a dump writer such as procdump is attached)
+```
+
+## `x4run play`
+
+```text
+usage: x4run play [-h] --approved-by WHO --exclusive-launch --desktop WHERE
+
+Start X4 through Steam, through the shared launch queue like `run`, record it and return. The driver never closes the game and does not wait for it, so it works from any coding agent. While the game runs, other launches refuse and the queue holds other launchers back; after the user closes it, the next x4run launch clears the leftover run record, and the queue turn frees under the queue's own quiet rule. Saves are not backed up or compared (play changes them on purpose).
+
+options:
+  -h, --help          show this help message and exit
+  --approved-by WHO   who asked for this launch, and where (e.g. 'user, chat 2026-12-04');
+                      recorded verbatim, never verified
+  --exclusive-launch  record the agreement that nobody else will launch X4 until the driver
+                      records the process or the launch attempt ends
+  --desktop WHERE     only 'main' is accepted: the driver cannot choose a desktop: the game
+                      appears on the current desktop and takes focus
+
+exit: 0 the game started and was recorded; 2 refused before any launch call, nothing started; 1 a launch call was made and no game was recorded (check by hand: `x4run status`).
+```
+
+## `x4run screenshot`
+
+```text
+usage: x4run screenshot [-h]
+
+Capture the client area of the recorded game's window (the run record's pid AND start time must
+match the running process) with PrintWindow and write a PNG under the x4run state folder,
+screenshots/<run_id>/manual-<n>.png. It never focuses, restores or sends input to the window. A
+minimized window, a blank frame (a renderer PrintWindow cannot see) or no unique window is
+reported and nothing is kept. The screenshots of the last 10 runs are kept; older ones go to the
+Recycle Bin. Exit 0 with a picture, 2 without one.
+
+options:
+  -h, --help  show this help message and exit
 ```
 
 ## `x4run forget`

@@ -36,6 +36,15 @@ def _machine_state_in_tmp(tmp_path, monkeypatch):
     monkeypatch.setattr(X, "_utc_now", lambda: datetime.fromisoformat("2026-11-24T10:00:00Z"))
     monkeypatch.setattr(X, "_launch_preflight", lambda *args: None)
     monkeypatch.setattr(X, "_verify_steam_client", lambda *args: None)
+    profile = tmp_path / "profile"
+    (profile / "save").mkdir(parents=True)
+    workspace = tmp_path / "workspace"
+    config = workspace / ".modding-agent-harness"
+    config.mkdir(parents=True)
+    (config / "config.json").write_text('{"save_reserve_bytes": 0}', encoding="utf-8")
+    monkeypatch.setattr(cli._paths, "profile", lambda: profile)
+    monkeypatch.setattr(cli._paths, "savegames", lambda: profile / "save")
+    monkeypatch.setattr(cli._x4runsaves, "_workspace", lambda: workspace)
 
 
 def _world(tmp_path, *, steam=True, **command_kw):
@@ -140,7 +149,7 @@ def test_unclosed_exits_1(tmp_path, capsys):
 def test_help_names_every_flag(capsys):
     parser = cli.build_parser()
     subs = next(a for a in parser._actions if isinstance(a, argparse._SubParsersAction))
-    assert set(subs.choices) == {"status", "run", "stop", "forget"}
+    assert set(subs.choices) == {"status", "run", "play", "stop", "forget", "screenshot"}
     seen = 0
     for name, sp in subs.choices.items():
         with pytest.raises(SystemExit) as ei:
@@ -158,9 +167,10 @@ def test_help_names_every_flag(capsys):
     with pytest.raises(SystemExit):
         cli.main(["--help"])
     top = capsys.readouterr().out
-    assert "run against the real game once (menu only, no save loaded)" in top    # the epilog banner
-    assert "treat every result as unverified" in top
+    assert "only --mode load-save has run against the real game end to end" in top    # the epilog banner
+    assert "treat their results as unverified" in top
     assert "until step 2" not in top                        # the first real run IS step 2
+    assert "menu only, no save loaded" not in top           # the 2026-11-25 wording is out of date
     for name in subs.choices:
         assert name in top
 
@@ -193,7 +203,7 @@ def test_run_says_plainly_how_little_it_has_been_run(tmp_path, capsys):
     fake, store = _world(tmp_path)
     _main(fake, store, _run_argv("--no-ready-check"))
     out = capsys.readouterr().out
-    assert "once (menu only, no save loaded): treat every result as unverified" in out
+    assert "other modes and the terminate fallback never have; treat their results as unverified" in out
 
 
 def test_an_injected_probe_is_used_instead_of_the_stub(tmp_path):
@@ -453,11 +463,11 @@ def test_an_interrupt_with_a_confirmed_close_says_the_game_was_closed_and_exits_
 def test_a_start_that_keeps_a_starting_record_says_forget_not_stop(tmp_path, capsys):
     fake, store = _world(tmp_path)
     fake.on_launch = lambda argv: (0, "")             # Steam accepts the call; no game ever appears
-    # every read after the two preflight reads fails: whether a game exists is unknown, so the
-    # run record is KEPT in phase starting
+    # Every read after the three pre-launch reads fails, including the idle recheck
+    # after save backup. The launch has already been issued so the starting record stays.
 
     def on_read(f, n):
-        if n >= 2:
+        if n >= 3:
             f.fail_reads(1)
     fake.on_read = on_read
     rc = _main(fake, store, _run_argv("--no-ready-check"))
@@ -990,3 +1000,494 @@ def test_a_failed_closing_write_still_closes_the_game_from_the_cli(tmp_path, cap
     out = capsys.readouterr().out
     assert "closed: yes" in out and "could not be set to phase closing (disk says no)" in out
     assert fake.table == [STEAM] and not store.path.exists()
+
+
+
+def test_save_backup_and_receipt_exist_before_steam_and_restore_the_original(tmp_path, capsys):
+    import json
+
+    fake, state = _world(tmp_path)
+    folder = tmp_path / "profile" / "save"
+    manual = folder / "save_001.xml.gz"
+    quick = folder / "quicksave.xml"
+    manual.write_bytes(b"manual original")
+    quick.write_bytes(b"quick original")
+    launch = fake.on_launch
+    receipts = state.folder / "save-receipts"
+    harness = cli._x4runsaves._harness
+    vault = harness.module("workspace").save_store(
+        tmp_path / "workspace", harness.module("profiles").GameProfile("x4", (folder,), (".xml.gz", ".xml")))
+
+    def check_before_launch(argv):
+        receipt, = receipts.glob("*.json")
+        captured = json.loads(receipt.read_text(encoding="utf-8"))
+        manifest = vault.load(captured["transaction"])
+        assert {Path(m["path"]).name for g in manifest["groups"] for m in g["members"]} == {manual.name, quick.name}
+        return launch(argv)
+
+    fake.on_launch = check_before_launch
+
+    def mutate(_fake):
+        manual.write_bytes(b"changed")
+        quick.unlink()
+        (folder / "autosave.xml.gz").write_bytes(b"new")
+
+    fake.script_command(CMD, action=mutate)
+    assert _main(fake, state, _run_argv(), probe=lambda: True) == 1
+    output = capsys.readouterr().out
+    assert "save changed: 'save_001.xml.gz'" in output
+    assert "save removed: 'quicksave.xml'" in output
+    assert "save added: 'autosave.xml.gz'" in output
+    assert not state.path.exists()
+    receipt, = receipts.glob("*.json")
+    tx = json.loads(receipt.read_text(encoding="utf-8"))["transaction"]
+    recovered = vault.restore(tx, tmp_path / "recovered")
+    assert {Path(p).name: Path(p).read_bytes() for p in recovered["published"]} == {
+        manual.name: b"manual original", quick.name: b"quick original",
+    }
+    assert manual.read_bytes() == b"changed" and not quick.exists()
+
+
+def test_save_backup_refuses_unconfigured_folder_before_any_launch(tmp_path, monkeypatch, capsys):
+    fake, state = _world(tmp_path)
+    monkeypatch.setattr(cli._paths, "savegames", lambda: None)
+    assert _main(fake, state, _run_argv(), probe=lambda: True) == 2
+    assert "save backup could not be verified" in capsys.readouterr().err
+    assert all("-applaunch" not in call.argv for call in fake.calls)
+    assert not state.path.exists()
+
+
+def test_save_changed_while_preserving_refuses_launch(tmp_path, monkeypatch, capsys):
+    fake, state = _world(tmp_path)
+    folder = tmp_path / "profile" / "save"
+    save = folder / "save_001.xml"
+    save.write_bytes(b"orig")
+    watched = cli._x4runsaves._harness.module("preservation").SaveStore
+    real = watched.backup
+
+    def backup_then_change(self, *args, **kw):
+        result = real(self, *args, **kw)
+        save.write_bytes(b"new contents")
+        return result
+
+    monkeypatch.setattr(watched, "backup", backup_then_change)
+    assert _main(fake, state, _run_argv(), probe=lambda: True) == 2
+    assert "changed during backup" in capsys.readouterr().err
+    assert all("-applaunch" not in call.argv for call in fake.calls)
+
+
+def test_stop_can_retry_save_comparison_after_game_has_closed(tmp_path, monkeypatch, capsys):
+    fake, state = _world(tmp_path)
+    compare = cli._x4runsaves._inventory
+    watched = {"reads": 0}
+
+    def fail_first_comparison(folder):
+        watched["reads"] += 1
+        if watched["reads"] == 3:
+            raise OSError("save folder temporarily unreadable")
+        return compare(folder)
+
+    monkeypatch.setattr(cli._x4runsaves, "_inventory", fail_first_comparison)
+    assert _main(fake, state, _run_argv(), probe=lambda: True) == 1
+    assert "save comparison: unknown" in capsys.readouterr().out
+    assert state.read().save_receipt
+    assert _main(fake, state, ["stop"]) == 0
+    assert "save comparison: unchanged" in capsys.readouterr().out
+    assert not state.path.exists()
+
+
+
+def test_corrupt_existing_backup_refuses_the_next_launch(tmp_path, capsys):
+    fake, state = _world(tmp_path)
+    save = tmp_path / "profile" / "save" / "save_001.xml.gz"
+    save.write_bytes(b"original save")
+    assert _main(fake, state, _run_argv(), probe=lambda: True) == 0
+    capsys.readouterr()
+    blob, = (tmp_path / "workspace" / ".modding-agent-harness" / "backups" / "saves" / "blobs").iterdir()
+    blob.write_bytes(b"x" * blob.stat().st_size)
+    fake, state = _world(tmp_path)
+    assert _main(fake, state, _run_argv(), probe=lambda: True) == 2
+    assert "save backup could not be verified" in capsys.readouterr().err
+    assert all("-applaunch" not in call.argv for call in fake.calls)
+
+
+def test_protection_rejects_state_in_the_profile_before_creating_it(tmp_path, capsys):
+    fake, _ = _world(tmp_path)
+    unsafe = tmp_path / "profile" / "driver-state"
+    state = X.StateStore(unsafe)
+    assert _main(fake, state, _run_argv(), probe=lambda: True) == 2
+    assert not unsafe.exists()
+    assert not fake.calls
+    assert "outside the game and profile" in capsys.readouterr().err
+
+
+def test_protection_rejects_a_linked_member(tmp_path, capsys):
+    fake, state = _world(tmp_path)
+    outside = tmp_path / "other.xml"
+    outside.write_bytes(b"outside")
+    os.link(outside, tmp_path / "profile" / "save" / "linked.xml")
+    assert _main(fake, state, _run_argv(), probe=lambda: True) == 2
+    assert "hardlinked" in capsys.readouterr().err
+    assert all("-applaunch" not in call.argv for call in fake.calls)
+
+
+def _load_args():
+    args = _run_argv()
+    args[args.index("--mode") + 1] = "load-save"
+    args[args.index("--target") + 1] = "save_010"
+    return args
+
+
+@pytest.mark.parametrize("world_reached", [True, False])
+def test_load_save_owns_backup_launch_readiness_command_and_close(
+        tmp_path, monkeypatch, capsys, world_reached):
+    fake, store = _world(tmp_path)
+    (tmp_path / "profile" / "save" / "save_010.xml.gz").write_bytes(b"test save")
+    events = []
+
+    class Loader:
+        profile_id = "9000000"
+
+        def __init__(self, root, state_dir, approval, **timing):
+            assert approval.target == "save_010"
+
+        def __enter__(self):
+            events.append("startup pipe")
+
+        def __exit__(self, *exc):
+            events.append("pipe closed")
+
+        def load(self, state):
+            assert store.read() == state and state.save_receipt
+            launches = [call for call in fake.calls if "-applaunch" in call.argv]
+            assert len(launches) == 1
+            assert launches[0].argv[-2:] == ("-personalfolderid", "9000000")
+            events.append("load")
+            if not world_reached:
+                raise cli._x4runload.SaveLoadUnavailable("unobservable world")
+            return "world observed"
+
+        def before_close(self, state):
+            # --seta's stop hook: after the command, while the game is still running (no close yet).
+            assert not fake.close_calls
+            events.append("before close")
+            return "SETA stopped"
+
+    monkeypatch.setattr(cli._x4runload, "SaveLoader", Loader)
+    fake.script_command(CMD, action=lambda _fake: events.append("command"))
+    assert _main(fake, store, _load_args()) == (0 if world_reached else 1)
+    assert bool(fake.close_calls)
+    assert events == (["startup pipe", "load", "command", "before close", "pipe closed"] if world_reached
+                      else ["startup pipe", "load", "before close", "pipe closed"])
+    assert not store.path.exists()
+    output = capsys.readouterr().out
+    assert "save comparison: unchanged" in output
+    assert ("world observed" in output) == world_reached
+    assert "SETA stopped" in output
+
+
+def test_load_save_refuses_an_ambiguous_backed_up_slot(tmp_path):
+    from x4validate._x4runload import _selected_input, SaveLoadUnavailable
+
+    selected = tmp_path / "save_010.xml.gz"
+    selected.write_bytes(b"one")
+    inventory = {selected.name: {"size": 3, "sha256": "a" * 64}}
+    (tmp_path / "save_010.xml").write_bytes(b"two")
+    with pytest.raises(SaveLoadUnavailable, match="membership changed"):
+        _selected_input(tmp_path, "save_010", inventory)
+
+
+@pytest.mark.parametrize("outcome", ["closed", "interrupted", "unfinished"])
+def test_configured_shared_queue_orders_and_releases_the_run(tmp_path, monkeypatch, outcome):
+    from types import SimpleNamespace
+    from x4validate import _x4runqueue as queue
+
+    fake, store = _world(tmp_path)
+    ledger = tmp_path / "launch-ledger.json"
+    ledger.write_text("{}", encoding="utf-8")
+    events = []
+    owners = set()
+    slots = set(queue.SLOTS)
+
+    def record(event, owner, path):
+        assert path == ledger
+        owners.add(owner)
+        events.append(event)
+
+    def enqueue(owner, reason, pid, desktop, approved_at, path):
+        assert reason == "X4 menu-only main menu" and pid > 0 and desktop == "main"
+        assert datetime.fromisoformat(approved_at).utcoffset().total_seconds() == 0
+        record("queued", owner, path)
+        return {"ticket": "fixture", "position": 2}
+
+    def take_turn(owner, path):
+        record("turn", owner, path)
+        if outcome == "interrupted":
+            raise KeyboardInterrupt
+        if events.count("turn") == 1:
+            assert not any("-applaunch" in c.argv for c in fake.calls)
+            return {"turn": False, "waiting_for": "occupied"}
+        return {"turn": True}
+
+    def release(slot, owner, path):
+        assert slot in slots
+        slots.remove(slot)
+        record("released", owner, path)
+
+    provider = SimpleNamespace(
+        ledger_path=lambda: ledger,
+        enqueue=enqueue,
+        take_turn=take_turn,
+        check=lambda slot, owner, path: record("checked", owner, path),
+        touch=lambda owner, path: record("touched", owner, path),
+        status=lambda path: [],
+        release=release,
+        dequeue=lambda owner, path: record("withdrawn", owner, path),
+    )
+    monkeypatch.setenv(queue.PROVIDER_ENV, "synthetic")
+    monkeypatch.setattr(queue, "_provider", lambda _: provider)
+
+    def command(_fake):
+        assert "-applaunch" in " ".join(" ".join(call.argv) for call in fake.calls)
+        assert events[-1] == "touched"
+        events.append("command")
+
+    fake.script_command(CMD, action=command)
+    if outcome == "unfinished":
+        original = queue.shared_turn
+        monkeypatch.setattr(queue, "shared_turn",
+                            lambda approval, path, **kwargs: original(approval, ledger, **kwargs))
+    assert _main(fake, store, _run_argv(), probe=lambda: True) == (1 if outcome == "interrupted" else 0)
+    assert len(owners) == 1
+    if outcome == "interrupted":
+        assert events == ["queued", "turn", "withdrawn"]
+    else:
+        assert events[:7] == ["queued", "turn", "turn", "checked", "checked", "touched", "command"]
+        assert (events[7:], slots) == ((["released", "released"], set()) if outcome == "closed"
+                                     else ([], set(queue.SLOTS)))
+
+
+def _outer_provider(ledger, events, holder_of, *, how="queued", games=()):
+    """HOW the holder got each slot: "queued" (a launch-queue turn) or "direct" (a plain claim)."""
+    from types import SimpleNamespace
+    from x4validate import _x4runqueue as queue
+
+    def detail(slot):
+        owner = holder_of(slot)
+        if owner is None:
+            return None
+        kind, reason = {"queued": ("process", "queued launch: x4 helper qualification"),
+                        "direct": ("session", "x4 helper qualification"),
+                        "process-unqueued": ("process", "x4 helper qualification"),
+                        "session-queued": ("session", "queued launch: x4 helper qualification")}[how]
+        return {"owner": owner, "kind": kind, "reason": reason}
+
+    class Book:
+        def __init__(self, path):
+            assert path == ledger
+
+        def details(self, slot):
+            return detail(slot)
+
+    def forbidden(name):
+        def call(*args, **kwargs):
+            events.append(name)
+            raise AssertionError(f"{name} must not be called under an outer owner")
+        return call
+
+    return SimpleNamespace(
+        ledger_path=lambda: ledger,
+        enqueue=forbidden("queued"),
+        take_turn=forbidden("turn"),
+        release=forbidden("released"),
+        dequeue=forbidden("withdrawn"),
+        check=lambda slot, owner, path: events.append(("checked", slot, owner)),
+        touch=lambda owner, path: events.append(("touched", owner)),
+        status=lambda path: [{"slot": slot, "owner": holder_of(slot)} for slot in queue.SLOTS],
+        Ledger=Book,
+        running_games=lambda: list(games),
+    )
+
+
+def test_an_outer_owner_keeps_both_slots_through_and_after_the_run(tmp_path, monkeypatch):
+    """A helper-swap test claims both slots first; x4run must run under that claim and leave it held,
+    so the helper can be restored before anyone else launches."""
+    from x4validate import _x4runqueue as queue
+
+    fake, store = _world(tmp_path)
+    ledger = tmp_path / "launch-ledger.json"
+    ledger.write_text("{}", encoding="utf-8")
+    events = []
+    provider = _outer_provider(ledger, events, lambda slot: "helper-test")
+    monkeypatch.setenv(queue.PROVIDER_ENV, "synthetic")
+    monkeypatch.setenv(queue.OWNER_ENV, "helper-test")
+    monkeypatch.setattr(queue, "_provider", lambda _: provider)
+    fake.script_command(CMD, action=lambda _fake: events.append("command"))
+
+    assert _main(fake, store, _run_argv(), probe=lambda: True) == 0
+    assert events == [("checked", queue.SLOTS[0], "helper-test"), ("checked", queue.SLOTS[1], "helper-test"),
+                      ("touched", "helper-test"), "command", ("touched", "helper-test")]
+
+
+@pytest.mark.parametrize("holders", [("helper-test", None), (None, None), ("helper-test", "someone-else")])
+def test_an_outer_owner_without_both_slots_refuses_before_any_launch(tmp_path, monkeypatch, capsys, holders):
+    from x4validate import _x4runqueue as queue
+
+    fake, store = _world(tmp_path)
+    ledger = tmp_path / "launch-ledger.json"
+    ledger.write_text("{}", encoding="utf-8")
+    events = []
+    held = dict(zip(queue.SLOTS, holders))
+    provider = _outer_provider(ledger, events, held.get)
+    monkeypatch.setenv(queue.PROVIDER_ENV, "synthetic")
+    monkeypatch.setenv(queue.OWNER_ENV, "helper-test")
+    monkeypatch.setattr(queue, "_provider", lambda _: provider)
+
+    assert _main(fake, store, _run_argv(), probe=lambda: True) == 2
+    assert "must already hold both ownership slots" in capsys.readouterr().err
+    assert events == []
+    assert not any("-applaunch" in " ".join(call.argv) for call in fake.calls)
+
+
+@pytest.mark.parametrize("how", ["direct", "process-unqueued", "session-queued"])
+def test_an_outer_owner_that_claimed_directly_is_a_queue_bypass_and_refused(tmp_path, monkeypatch, capsys, how):
+    """Both slots held, but not as a queue turn (each clause of the turn test alone): refused before launch."""
+    from x4validate import _x4runqueue as queue
+
+    fake, store = _world(tmp_path)
+    ledger = tmp_path / "launch-ledger.json"
+    ledger.write_text("{}", encoding="utf-8")
+    events = []
+    provider = _outer_provider(ledger, events, lambda slot: "helper-test", how=how)
+    monkeypatch.setenv(queue.PROVIDER_ENV, "synthetic")
+    monkeypatch.setenv(queue.OWNER_ENV, "helper-test")
+    monkeypatch.setattr(queue, "_provider", lambda _: provider)
+
+    assert _main(fake, store, _run_argv(), probe=lambda: True) == 2
+    assert "through a launch queue turn" in capsys.readouterr().err
+    assert events == []
+    assert not any("-applaunch" in " ".join(call.argv) for call in fake.calls)
+
+
+def test_an_outer_owner_refuses_while_a_game_runs(tmp_path, monkeypatch, capsys):
+    """A queue turn that has gone stale (a game started since) must not launch beside it."""
+    from x4validate import _x4runqueue as queue
+
+    fake, store = _world(tmp_path)
+    ledger = tmp_path / "launch-ledger.json"
+    ledger.write_text("{}", encoding="utf-8")
+    events = []
+    provider = _outer_provider(ledger, events, lambda slot: "helper-test", games=("x4.exe",))
+    monkeypatch.setenv(queue.PROVIDER_ENV, "synthetic")
+    monkeypatch.setenv(queue.OWNER_ENV, "helper-test")
+    monkeypatch.setattr(queue, "_provider", lambda _: provider)
+
+    assert _main(fake, store, _run_argv(), probe=lambda: True) == 2
+    assert "a game or VR process is running (x4.exe)" in capsys.readouterr().err
+    assert events == []
+    assert not any("-applaunch" in " ".join(call.argv) for call in fake.calls)
+
+
+_PROVIDER_TEXT = '''
+SLOTS = ("active_shared_config_owner", "active_live_test_owner")
+GAME_IMAGES = {images!r}
+def ledger_path(explicit=None): pass
+def enqueue(*a, **k): pass
+def take_turn(*a, **k): pass
+def touch(*a, **k): pass
+def check(*a, **k): pass
+def release(*a, **k): pass
+def dequeue(*a, **k): pass
+def status(*a, **k): pass
+def running_games(*a, **k): pass
+class Ledger: pass
+'''
+
+
+@pytest.mark.parametrize("images, accepted", [(("skyrimvr.exe", "vrserver.exe"), False),
+                                              (("x4.exe", "skyrimvr.exe"), True)])
+def test_a_provider_without_x4_detection_is_refused(tmp_path, images, accepted):
+    """The installed provider predates X4 detection: pointing x4run at it must refuse, not queue
+    a launch that other sessions cannot see running."""
+    from x4validate import _x4runqueue as queue
+
+    path = tmp_path / "shared_claims.py"
+    path.write_text(_PROVIDER_TEXT.format(images=images), encoding="utf-8")
+    if accepted:
+        assert queue._provider(str(path)).GAME_IMAGES == images
+    else:
+        with pytest.raises(ValueError, match="X4 process detection"):
+            queue._provider(str(path))
+
+
+# ----------------------------------------------------------------------------- R4: x4run screenshot
+
+
+@pytest.mark.parametrize("status, rc", [("captured", 0), ("blank", 2), ("minimized", 2), ("unavailable", 2)])
+def test_screenshot_captures_the_recorded_process_and_exits_2_without_a_picture(tmp_path, capsys, status, rc):
+    fake, store = _world(tmp_path)
+    _record(store)
+    asked = []
+
+    def capture(process, state_dir, run_id, label):
+        asked.append((process, state_dir, run_id, label))
+        return {"status": status, "path": "P.png" if status == "captured" else None,
+                "reason": None if status == "captured" else f"why-{status}"}
+    assert cli.main(["screenshot"], run=fake.run, sleep=fake.sleep, clock=fake.clock, store=store,
+                    capture=capture) == rc
+    assert asked == [(GAME, store.folder, "r1", "manual")]
+    out = capsys.readouterr().out
+    assert ("screenshot: P.png" in out) if status == "captured" else (f"screenshot not taken: why-{status}" in out)
+    assert fake.calls == []                                  # no process command, no launch, nothing else
+
+
+@pytest.mark.parametrize("process", [None, "no-record"])
+def test_screenshot_with_no_recorded_process_refuses_and_captures_nothing(tmp_path, capsys, process):
+    fake, store = _world(tmp_path)
+    if process is None:
+        _record(store, process=None)
+
+    def capture(*a):
+        raise AssertionError("nothing recorded: nothing may be captured")
+    assert cli.main(["screenshot"], run=fake.run, sleep=fake.sleep, clock=fake.clock, store=store,
+                    capture=capture) == 2
+    assert "no recorded game process" in capsys.readouterr().err
+
+
+def test_seta_outside_load_save_is_refused_before_anything_starts(tmp_path, capsys):
+    """--seta needs a loaded world; a menu-only run refuses with exit 2 and starts no process."""
+    fake, store = _world(tmp_path)
+    rc = _main(fake, store, _run_argv("--seta", "--no-ready-check"))
+    assert rc == 2
+    assert "--seta needs --mode load-save" in capsys.readouterr().err
+    assert not any("X4" in " ".join(map(str, c)) for c in getattr(fake, "launches", []))
+    assert not store.path.exists()
+
+
+# --- #48: slots above save_010 -----------------------------------------------------
+
+@pytest.mark.parametrize("target", ["save_011", "save_042.xml.gz", "SAVE_100"])
+def test_a_slot_above_010_is_refused_with_the_reason_and_the_copy_route(tmp_path, target):
+    from x4validate import _x4runload
+    approval = X.Approval("user", "load-save", target, "secondary", "2026-11-24T10:00:00Z")
+    with pytest.raises(_x4runload.SaveLoadUnavailable) as info:
+        _x4runload.SaveLoader(tmp_path, tmp_path, approval, timeout=1, clock=lambda: 0.0, sleep=lambda s: None)
+    msg = str(info.value)
+    assert "save_001" in msg and "save_010" in msg and "copy" in msg and "test profile" in msg
+
+
+@pytest.mark.parametrize("target", ["autosave_01", "quicksave", "save_1", "save_000"])
+def test_other_non_manual_targets_keep_the_plain_refusal(tmp_path, target):
+    from x4validate import _x4runload
+    approval = X.Approval("user", "load-save", target, "secondary", "2026-11-24T10:00:00Z")
+    with pytest.raises(_x4runload.SaveLoadUnavailable, match="requires an approved manual slot") as info:
+        _x4runload.SaveLoader(tmp_path, tmp_path, approval, timeout=1, clock=lambda: 0.0, sleep=lambda s: None)
+    assert "copy" not in str(info.value)
+
+
+def test_a_high_slot_under_another_mode_keeps_the_plain_refusal(tmp_path):
+    from x4validate import _x4runload
+    approval = X.Approval("user", "menu-only", "save_011", "secondary", "2026-11-24T10:00:00Z")
+    with pytest.raises(_x4runload.SaveLoadUnavailable, match="requires an approved manual slot") as info:
+        _x4runload.SaveLoader(tmp_path, tmp_path, approval, timeout=1, clock=lambda: 0.0, sleep=lambda s: None)
+    assert "copy" not in str(info.value)

@@ -60,7 +60,7 @@ local PROTO = 1
 --:
 --: Kept honest by `test_the_BUILD_constant_matches_the_file`, so editing the lua and
 --: forgetting to re-stamp this fails the suite rather than silently lying in game.
-local BUILD = "5095314e"
+local BUILD = "59e5b06f"
 local TAG_CMD, TAG_REPLY = "MQ", "MR"
 
 -- Cap on echo, the ramp instrument. Generous: the point of the ramp is to FIND the
@@ -553,6 +553,18 @@ if ffi_ok then
         DebugError("X4TOOLKIT_LIVE ffi.cdef IsGamePaused failed: " .. tostring(perr)
                    .. " -- pause, unpause and pausestate will refuse; the read verbs "
                    .. "are unaffected")
+    end
+end
+
+--: `gametime` reads the engine's GAME clock. Declared verbatim as vanilla does
+--: (ego_detailmonitor/menu_crafting.lua:22), guarded on its own: a failure costs `gametime` only.
+local gametime_cdef_ok = false
+if ffi_ok then
+    local gok, gerr = pcall(ffi.cdef, [[ double GetCurrentGameTime(void); ]])
+    gametime_cdef_ok = gok and true or false
+    if not gok then
+        DebugError("X4TOOLKIT_LIVE ffi.cdef GetCurrentGameTime failed: " .. tostring(gerr)
+                   .. " -- gametime will refuse; the other verbs are unaffected")
     end
 end
 
@@ -3556,6 +3568,30 @@ verbs.pausestate = function(seq)
                             or "running"))
 end
 
+--: A READ (R1 liveness, spec 2026-12-05): the engine's GAME time and the helper's REAL time, read in the
+--: same frame. Real time keeps running while the game is paused (see `ping`), so only game time tells a
+--: running world from a paused or held one; the host compares two readings. ERR, never a guess, when
+--: game time cannot be read.
+verbs.gametime = function(seq)
+    if not gametime_cdef_ok then
+        reply(seq, "ERR", "the GetCurrentGameTime ffi declaration did not load")
+        return
+    end
+    local ok, game = pcall(function() return ffi.C.GetCurrentGameTime() end)
+    if not ok then
+        reply(seq, "ERR", "C.GetCurrentGameTime raised: " .. tostring(game))
+        return
+    end
+    if type(game) ~= "number" then
+        reply(seq, "ERR", "C.GetCurrentGameTime answered a " .. type(game) .. ", not a number")
+        return
+    end
+    local real = read_clock(GetCurRealTime) or read_clock(getElapsedTime)
+    reply(seq, "OK", table.concat({ string.format("game=%.3f", game),
+                                    real and string.format("real=%.3f", real) or "real=unknown",
+                                    "build=" .. BUILD }, " "))
+end
+
 -- Dedicated structured transport. It never enters the legacy pause advisory path.
 -- Legacy reads remain usable but cannot qualify a session-bound campaign result.
 local automation,automation_failure=nil,nil
@@ -4123,7 +4159,7 @@ if type(ui_bundle)=="table" and type(ui_bundle.start_ui)=="function" then
         assert(ffi and C,"native UI FFI unavailable")
         -- Native helper.lua declares this exact signature; declare our own dependency
         -- before the first lookup instead of relying on another addon having run.
-        ffi.cdef([[ bool IsStartmenu(void); ]])
+        ffi.cdef([[ bool IsStartmenu(void); bool IsSaveValid(const char* filename); ]])
         if C.IsStartmenu()~=true then return "NOT_START_MENU" end
         local direct=require("extensions.sn_mod_support_apis.ui.named_pipes.Pipes")
         pipe_guard=guard_pipes(direct)

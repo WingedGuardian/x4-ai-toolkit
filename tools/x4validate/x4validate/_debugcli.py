@@ -45,7 +45,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 
-from . import _debuglog, _freshness, _paths
+from . import _closedpipe, _debuglog, _freshness, _paths
 from . import __version__
 
 #: A new game generates the galaxy; a save load does not. God/job/station errors
@@ -446,6 +446,7 @@ def _default_archive_dir() -> Path:
 
 
 @_paths.refuses_unconfigured
+@_closedpipe.quiet_exit(finish=True)
 def main(argv: list[str] | None = None) -> int:
     import argparse
 

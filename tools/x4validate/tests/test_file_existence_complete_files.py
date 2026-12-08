@@ -1,0 +1,183 @@
+"""Issue #44: sub-macros a mod's own COMPLETE macro files reference were never followed.
+
+`check_file_existence` walked only `<component ref>` added through `<diff>` files, so a new ship's
+storage/shield/engine macros (`<connection><macro ref=.../></connection>`) were never resolved: a
+registered-but-missing or unregistered sub-macro read as a clean run. Severities from the measured
+classification of 19 hits over 240 installed mods: a missing FILE is an error; "not registered" is
+INFO checked alone (15 of 19 were names a companion mod registers) and WARN under --tier b; a name
+registered only by a wildcard entry (3 of 19) is disclosed, never judged."""
+from __future__ import annotations
+
+import hashlib
+from pathlib import Path
+
+from x4validate import _check, _merge
+
+
+def _w(p: Path, text: str) -> None:
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(text, encoding="utf-8")
+
+
+def _ref(tmp_path: Path) -> Path:
+    ref = tmp_path / "reference"
+    _w(ref / "index/macros.xml",
+       '<index><entry name="vanilla_shield_macro" value="assets/v/vanilla_shield_macro"/></index>')
+    _w(ref / "index/components.xml",
+       '<index><entry name="vanilla_shield" value="assets/v/vanilla_shield"/></index>')
+    _w(ref / "assets/v/vanilla_shield_macro.xml",
+       '<macros><macro name="vanilla_shield_macro"><component ref="vanilla_shield"/></macro></macros>')
+    _w(ref / "assets/v/vanilla_shield.xml", "<components/>")
+    return ref
+
+
+def _ship(sub: str) -> str:
+    return ('<macros><macro name="my_ship_macro" class="ship_l"><component ref="vanilla_shield"/>'
+            f'<connections><connection ref="con_storage_01"><macro ref="{sub}" connection="ShipConnection"/>'
+            '</connection></connections></macro></macros>')
+
+
+def _mod(tmp_path: Path, sub: str, *, register: dict[str, str] | None = None,
+         files: dict[str, str] | None = None) -> Path:
+    mod = tmp_path / "mod"
+    entries = {"my_ship_macro": r"extensions\mod\assets\s\my_ship_macro", **(register or {})}
+    _w(mod / "index/macros.xml",
+       "<diff><add sel=\"/index\">"
+       + "".join(f'<entry name="{n}" value="{v}"/>' for n, v in entries.items())
+       + "</add></diff>")
+    _w(mod / "assets/s/my_ship_macro.xml", _ship(sub))
+    for rel, text in (files or {}).items():
+        _w(mod / rel, text)
+    return mod
+
+
+def _file_findings(mod: Path, ref: Path, report: _check.Report | None = None, overlays=()) -> list:
+    rep = _check.Report() if report is None else report
+    _check.check_file_existence(mod, _merge.Config(reference=ref, overlays=tuple(overlays)), rep)
+    return [f for f in rep.findings if f.category == "file"]
+
+
+def test_a_registered_sub_macro_whose_file_is_missing_is_reported(tmp_path):
+    ref = _ref(tmp_path)
+    mod = _mod(tmp_path, "my_storage_macro",
+               register={"my_storage_macro": r"extensions\mod\assets\s\my_storage_macro"})
+    found = _file_findings(mod, ref)
+    assert len(found) == 1, [f.message for f in found]
+    assert "my_storage_macro" in found[0].message and "file missing" in found[0].message
+    assert found[0].severity == "error"
+    assert found[0].vpath.endswith("my_ship_macro.xml")
+
+
+def test_an_unregistered_sub_macro_is_reported(tmp_path):
+    ref = _ref(tmp_path)
+    found = _file_findings(_mod(tmp_path, "nobody_registered_macro"), ref)
+    assert len(found) == 1 and "nobody_registered_macro" in found[0].message
+    assert "not registered" in found[0].message
+    assert found[0].severity == "info" and "--tier b" in found[0].message   # checked alone
+
+
+def test_an_unregistered_sub_macro_is_a_warning_when_the_other_mods_are_loaded(tmp_path):
+    ref = _ref(tmp_path)
+    other = tmp_path / "other_mod"
+    _w(other / "content.xml", '<content id="other_mod" name="o" version="1"/>')
+    mod = _mod(tmp_path, "nobody_registered_macro")
+    found = _file_findings(mod, ref, overlays=(other, mod))
+    assert len(found) == 1 and found[0].severity == "warn" and "--tier b" not in found[0].message
+
+
+def test_the_mod_itself_among_the_overlays_does_not_count_as_other_mods_loaded(tmp_path):
+    """Tier B's overlay list includes the mod under test; only ANOTHER mod makes "not registered" a warning."""
+    ref = _ref(tmp_path)
+    mod = _mod(tmp_path, "nobody_registered_macro")
+    assert [f.severity for f in _file_findings(mod, ref, overlays=(mod,))] == ["info"]
+
+
+def test_a_dependency_registering_the_name_clears_it_under_tier_b(tmp_path):
+    ref = _ref(tmp_path)
+    dep = tmp_path / "dep_mod"
+    _w(dep / "index/macros.xml",
+       r'<diff><add sel="/index"><entry name="dep_storage_macro" value="extensions\dep_mod\assets\d\dep_storage_macro"/></add></diff>')
+    _w(dep / "assets/d/dep_storage_macro.xml",
+       '<macros><macro name="dep_storage_macro"><component ref="vanilla_shield"/></macro></macros>')
+    mod = _mod(tmp_path, "dep_storage_macro")
+    assert [f.severity for f in _file_findings(mod, ref)] == ["info"]          # alone: a lead
+    assert _file_findings(mod, ref, overlays=(dep, mod)) == []                 # with its dependency: clean
+
+
+def test_a_name_registered_only_by_a_wildcard_is_disclosed_not_judged(tmp_path):
+    ref = _ref(tmp_path)
+    mod = _mod(tmp_path, "shiptest_gen_sector00_macro",
+               register={"shiptest_gen_sector*": r"extensions\mod\maps\shiptest_gen_sector"})
+    rep = _check.Report()
+    assert _file_findings(mod, ref, rep) == []
+    notes = [s for s in rep.skipped if s.what == "sub-macro file links"]
+    assert len(notes) == 1 and "shiptest_gen_sector00_macro" in notes[0].why and not notes[0].degraded
+
+
+def test_a_present_sub_macro_and_a_vanilla_one_are_clean(tmp_path):
+    ref = _ref(tmp_path)
+    mod = _mod(tmp_path, "my_storage_macro",
+               register={"my_storage_macro": r"extensions\mod\assets\s\my_storage_macro"},
+               files={"assets/s/my_storage_macro.xml":
+                      '<macros><macro name="my_storage_macro"><component ref="vanilla_shield"/></macro></macros>'})
+    assert _file_findings(mod, ref) == []
+    assert _file_findings(_mod(tmp_path / "b", "vanilla_shield_macro"), ref) == []
+
+
+def test_a_sub_macro_whose_component_is_unregistered_is_reported(tmp_path):
+    ref = _ref(tmp_path)
+    mod = _mod(tmp_path, "my_storage_macro",
+               register={"my_storage_macro": r"extensions\mod\assets\s\my_storage_macro"},
+               files={"assets/s/my_storage_macro.xml":
+                      '<macros><macro name="my_storage_macro"><component ref="ghost_comp"/></macro></macros>'})
+    found = _file_findings(mod, ref)
+    assert len(found) == 1 and "ghost_comp" in found[0].message
+
+
+def test_the_ship_macro_itself_and_its_component_are_followed(tmp_path):
+    """The complete file's own top-level macro is walked too, not only its children."""
+    ref = _ref(tmp_path)
+    mod = _mod(tmp_path, "vanilla_shield_macro")
+    _w(mod / "assets/s/my_ship_macro.xml", _ship("vanilla_shield_macro").replace(
+        '<component ref="vanilla_shield"/>', '<component ref="ghost_hull"/>'))
+    found = _file_findings(mod, ref)
+    assert len(found) == 1 and "ghost_hull" in found[0].message
+
+
+def test_a_packed_complete_macro_file_is_walked(tmp_path):
+    ref = _ref(tmp_path)
+    mod = tmp_path / "mod"
+    members = [
+        ("index/macros.xml", ('<diff><add sel="/index"><entry name="my_ship_macro" '
+                              r'value="extensions\mod\assets\s\my_ship_macro"/></add></diff>').encode()),
+        ("assets/s/my_ship_macro.xml", _ship("ghost_sub_macro").encode()),
+    ]
+    mod.mkdir(parents=True)
+    lines, blob = [], bytearray()
+    for vpath, data in members:
+        lines.append(f"{vpath} {len(data)} 1700000000 {hashlib.md5(data).hexdigest()}")
+        blob += data
+    (mod / "ext_01.cat").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    (mod / "ext_01.dat").write_bytes(bytes(blob))
+    found = _file_findings(mod, ref)
+    assert len(found) == 1 and "ghost_sub_macro" in found[0].message
+
+
+def test_a_macro_reached_from_a_diff_and_a_complete_file_is_reported_once(tmp_path):
+    ref = _ref(tmp_path)
+    mod = _mod(tmp_path, "my_storage_macro",
+               register={"my_storage_macro": r"extensions\mod\assets\s\my_storage_macro"},
+               files={"libraries/wares.xml":
+                      '<diff><add sel="//wares"><ware id="w"><component ref="my_storage_macro"/></ware></add></diff>'})
+    _w(ref / "libraries/wares.xml", "<wares/>")
+    found = [f for f in _file_findings(mod, ref) if "my_storage_macro" in f.message]
+    assert len(found) == 1 and found[0].severity == "error"   # the diff-route verdict stands
+
+
+def test_a_non_macro_complete_file_is_not_walked(tmp_path):
+    ref = _ref(tmp_path)
+    mod = _mod(tmp_path, "vanilla_shield_macro",
+               files={"assets/c/thing.xml":
+                      '<components><component name="thing"><connections><connection name="c">'
+                      '<macro ref="ghost_macro"/></connection></connections></component></components>'})
+    assert _file_findings(mod, ref) == []

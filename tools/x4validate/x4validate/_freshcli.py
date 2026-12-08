@@ -93,7 +93,7 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from x4validate import __version__, _effective, _freshness, _inputs, _merge, _mutation, _paths, _registry, _xref
+from x4validate import _closedpipe, __version__, _effective, _freshness, _inputs, _merge, _mutation, _paths, _registry, _xref
 
 PKG_ROOT = Path(__file__).resolve().parent.parent          # tools/x4validate
 TOOLKIT_ROOT = PKG_ROOT.parent.parent                       # repo root
@@ -1972,6 +1972,7 @@ ONLY_HELP = f"limit to these artifacts (default: all of {', '.join(ORDER)})"
 
 
 @_paths.refuses_unconfigured
+@_closedpipe.quiet_exit(finish=True)
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(prog="x4fresh", description=__doc__.split("\n\n")[0],
                                 formatter_class=argparse.RawDescriptionHelpFormatter)

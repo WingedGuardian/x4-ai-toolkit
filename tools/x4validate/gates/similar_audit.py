@@ -203,8 +203,13 @@ proc = subprocess.run(["uv", "run", "x4similar", "--threshold", str(THRESHOLD)],
 lines = (proc.stdout or "").splitlines()
 # THE TOOL'S EXIT CODE IS EVIDENCE. Before 2026-09-24 a crashed or refusing
 # x4similar printed nothing, 0 pairs parsed, and the audit exited 0
-# (AUDIT-2026-09-24 GT-3). 0 = pairs reported, anything else is not a report.
-if proc.returncode != 0:
+# (AUDIT-2026-09-24 GT-3). 0 = pairs reported; 3 (4.4) = pairs reported but some macro files were NOT
+# COMPARED, audited with that disclosed; anything else is not a report.
+if proc.returncode == 3:
+    print("NOTE: x4similar left some macro files NOT COMPARED (exit 3); this audit covers only the ones it read:",
+          file=sys.stderr)
+    print((proc.stderr or "").strip()[-600:], file=sys.stderr)
+elif proc.returncode != 0:
     print(f"REFUSING: x4similar exited {proc.returncode}, so there is no report to "
           "audit:", file=sys.stderr)
     print((proc.stderr or proc.stdout or "").strip()[-600:], file=sys.stderr)

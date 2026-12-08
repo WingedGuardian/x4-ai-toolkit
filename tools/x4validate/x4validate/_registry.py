@@ -358,7 +358,8 @@ def model_note(mod_list) -> str | None:
 
 
 def mods(scope: str, dirs: list[Path] | None = None,
-         dropped: list[str] | None = None, *, dlc_config=None) -> ModList:
+         dropped: list[str] | None = None, *, dlc_config=None,
+         without: tuple[str, ...] | None = None) -> ModList:
     """The mod set, for an EXPLICITLY NAMED *scope* — see :data:`MOD_SCOPES`.
 
     *scope* is positional and required on purpose. A default would just recreate
@@ -395,6 +396,9 @@ def mods(scope: str, dirs: list[Path] | None = None,
         raise ValueError(
             f"mod scope must be one of {MOD_SCOPES}, got {scope!r}. "
             f"'active' = what the engine will load; 'installed' = what is on disk.")
+    if without and scope != "active":
+        # Never a silent no-op: "without X" has a meaning only for what the engine LOADS.
+        raise ValueError(f"without= applies to the 'active' scope only, not {scope!r}")
     # EVERY EXCLUSION TRAVELS WITH THE RESULT (BLIND-SPOTS F139, closed 2026-09-26).
     # A mod whose content.xml will not parse, and -- scope "active" -- a mod the ENGINE
     # will not load (a REQUIRED dependency missing, disabled or cyclic; see
@@ -416,6 +420,10 @@ def mods(scope: str, dirs: list[Path] | None = None,
         if dropped is not None:
             dropped.extend(sink)
         return ModList(installed, sink, _root_notes(installed))
+    # `without` (x4save check --without): these ids are treated as switched OFF in the profile, so the SAME load
+    # rules decide what else the engine would then leave out (a mod that requires one of them). Exact ids; the
+    # caller resolves names. Applied after the profile read so it also holds when the profile is unreadable.
+    off = {str(i) for i in (without or ())}
     try:
         prof = dict(ingest_content_xml())
     except (OSError, etree.XMLSyntaxError):
@@ -424,6 +432,7 @@ def mods(scope: str, dirs: list[Path] | None = None,
         # the registry's documented "absent = enabled" convention and keeps this
         # from quietly EMPTYING the world model on a machine with no profile.
         prof = {}
+    prof.update({i: False for i in off})
     seen = {d["id"].lower() for d in dlc}
     for sub in _reference_dlc_dirs(dlc_config):
         entry = _dlc_entry(sub)

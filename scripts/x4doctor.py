@@ -1070,7 +1070,7 @@ def check_codex(ctx: Ctx) -> list[Check]:
 
 #: PreToolUse matchers the shipped settings.json registers (READ 2026-10-02). Each must be
 #: present, and each wired script must exist.
-CLAUDE_MATCHERS = ("Bash", "PowerShell", "Edit|Write|NotebookEdit",
+CLAUDE_MATCHERS = ("Bash", "PowerShell|Monitor", "Edit|Write|NotebookEdit",   # Monitor: #49
                    "Write|Edit|MultiEdit|NotebookEdit|Bash|PowerShell|Monitor")   # the last: no-detached-launch.sh
 #: A matcher's guard, named in the FAIL detail so a reader need not work out which hook a matcher string belongs to.
 _MATCHER_GUARD = {"Write|Edit|MultiEdit|NotebookEdit|Bash|PowerShell|Monitor": "the no-detached-launch guard group"}

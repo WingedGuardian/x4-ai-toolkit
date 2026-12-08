@@ -26,7 +26,7 @@ from pathlib import Path
 
 from lxml import etree
 
-from x4validate import _paths, _cat, _loadorder, _merge, _scan, _stats, _input
+from x4validate import _closedpipe, _paths, _cat, _loadorder, _merge, _scan, _stats, _input
 from x4validate import __version__
 
 # Numeric keys compared, with weights (a rough "how much does this stat define the
@@ -438,6 +438,7 @@ def _threshold(raw: str) -> float:
 
 
 @_paths.refuses_unconfigured
+@_closedpipe.quiet_exit(finish=True)
 def main(argv: list[str] | None = None) -> int:
     import argparse
     import sys
@@ -455,7 +456,10 @@ def main(argv: list[str] | None = None) -> int:
         description="Advisory fuzzy same-ship detection across the ships base, DLC and "
                     "installed mods define, scored at their EFFECTIVE values (base + DLC + "
                     "the enabled mods in load order, so a <diff>-patched ship carries its "
-                    "patched numbers).")
+                    "patched numbers).",
+        epilog="exit: 0 every ship macro was read; 2 refused (no install, or --candidate names nothing scanned); "
+               "3 answered, but some macro files were NOT COMPARED (listed on stderr), or with --geometry half or fewer "
+               "of the comparisons could be answered, or the geometry audit did not pass.")
     p.add_argument("--version", action="version",
                    version=f"%(prog)s {__version__}")
     p.add_argument("--reference", help="unpacked base+DLC tree ($X4_REFERENCE)")
@@ -527,4 +531,6 @@ def main(argv: list[str] | None = None) -> int:
               file=sys.stderr)
         for u in unreadable:
             print(f"   - {u}", file=sys.stderr)
-    return 0
+    # 3 = answered, but part of the input was not examined (as x4fresh and --geometry use it): a partial report
+    # must not read as a complete one to a script or gate that checks the exit code (4.4, B1).
+    return 3 if unreadable else 0

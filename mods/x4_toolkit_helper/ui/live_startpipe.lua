@@ -40,6 +40,7 @@ local function new(d)
     local function dispatch(r)
         local a=r.arguments
         if r.action=="observe" then fields(a,{});return d.adapter.observe() end
+        if r.action=="dialogs" then fields(a,{});return d.adapter.dialogs() end
         assert(r.action=="prepare" or r.action=="execute" or r.action=="status","unknown UI operation")
         if r.action=="prepare" then
             fields(a,{request_id=true,action=true,option=false})
@@ -83,7 +84,7 @@ local function new(d)
         -- not independently computed native SHA or authenticated authorization.
         count=count+1;local record={raw=raw};cache[r.id]=record
         local ok,value=pcall(function()
-            if handshake or r.action=="authorize" then
+            if handshake or r.action=="authorize" or r.action=="load_candidate" or r.action=="load_save" then
                 assert(d.bootstrap,"UI authority unavailable")
                 local value=d.bootstrap.handle(r.action,r.arguments,r.id)
                 if r.action=="ui_bind" then

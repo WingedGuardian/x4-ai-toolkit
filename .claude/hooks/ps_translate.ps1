@@ -794,6 +794,36 @@ function WriteDest($binding, [string[]]$names, [string]$what) {
 
 function Words([string[]]$ws) { return (($ws | ForEach-Object { Q $_ }) -join ' ') }
 
+# STOP-PARSING `--%` (2026-12-06; pwsh 7 and 5.1 MEASURED identical). An UNQUOTED `--%` token -- an element whose
+# source text is exactly `--%` -- makes the rest of the line up to `|` or its end ONE verbatim element, handed to
+# the program as typed with `%NAME%` expanded from the environment; `;` does not end it. Read as one opaque
+# word, `cmd /c --% rd /s /q <reference>` and `robocopy --% <empty> <reference> /MIR` reached no rule (both
+# ALLOWED in 4.3.2). A quoted `'--%'`/`"--%"` or a backtick `` `--% `` is an ordinary argument and stays one.
+function IsStopParsing($e) {
+    return ($e -is [StringConstantExpressionAst]) -and ($e.Extent.Text -eq '--%')
+}
+# The verbatim text as the program's own command line reads it: whitespace separates words, double quotes group
+# and are removed. A `%NAME%` part is environment text at run time, so it is an UNRESOLVED part, never literal.
+function Split-Verbatim([string]$text) {
+    $words = New-Object Collections.Generic.List[string]
+    $cur = New-Object Text.StringBuilder
+    $inq = $false; $have = $false
+    foreach ($ch in $text.ToCharArray()) {
+        if ($ch -eq '"') { $inq = -not $inq; $have = $true; continue }
+        if (-not $inq -and [char]::IsWhiteSpace($ch)) {
+            if ($have) { $words.Add($cur.ToString()); [void]$cur.Clear(); $have = $false }
+            continue
+        }
+        [void]$cur.Append($ch); $have = $true
+    }
+    if ($have) { $words.Add($cur.ToString()) }
+    $out = @()
+    foreach ($w in $words) {
+        $out += [regex]::Replace($w, '%([A-Za-z_][A-Za-z0-9_]*)%', { param($m) UVar ('env:' + $m.Groups[1].Value) })
+    }
+    return $out
+}
+
 function Redirs([CommandBaseAst]$c) {
     $r = ''
     foreach ($x in $c.Redirections) {
@@ -1134,6 +1164,13 @@ function Translate-Command([CommandAst]$c) {
     $w.Add((Q $raw))
     for ($i = 1; $i -lt $c.CommandElements.Count; $i++) {
         $e = $c.CommandElements[$i]
+        if (IsStopParsing $e) {
+            # Everything after it is the program's own command line: its words, as the program reads them.
+            if ($i + 1 -lt $c.CommandElements.Count) {
+                foreach ($v in (Split-Verbatim ([string]$c.CommandElements[$i + 1].Extent.Text))) { $w.Add((Q $v)) }
+            }
+            break
+        }
         if ($e -is [CommandParameterAst]) {
             # A parameter name is an identifier, so it goes out BARE: a quoted '-A' is an
             # operand to the rules, not a flag, and `git add -A` must still read as one.

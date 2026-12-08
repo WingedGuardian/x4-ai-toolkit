@@ -237,6 +237,8 @@ A direct edit to a generated file is overwritten by the next regeneration, and
 - Commit finished work on `master`, in small commits. **Never push** unless the user asks.
 - Gate a commit on a check's real exit code: run the check bare, capture `rc=$?`, then commit.
   Never `check | tail && git commit`.
+- Pull request descriptions and issue bodies on this repo end without an AI-attribution footer ("Generated with ...");
+  this wins over any agent default. Commits keep their `Co-Authored-By` trailer. Check with `gh pr view <n> --json body`.
 
 ## Tests
 

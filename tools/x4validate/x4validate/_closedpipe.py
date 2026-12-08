@@ -25,19 +25,28 @@ class OutputClosed(BrokenPipeError):
 class _Watched:
     """stdout, with a failed write told apart from every other OSError. Everything else passes through."""
 
-    def __init__(self, stream):
+    def __init__(self, stream, finish):
         self._stream = stream
+        self._finish = finish
+        self._closed = False
 
     def _attempt(self, call, *args):
+        if self._closed:
+            return
         try:
             return call(*args)
         except OSError as exc:
             if exc.errno in (errno.EPIPE, errno.EINVAL) and exc.filename is None:
+                if self._finish:
+                    self._closed = True
+                    _silence(self._stream)
+                    return
                 raise OutputClosed(errno.EPIPE, "output closed") from exc
             raise                     # a full disk behind a redirect is a real failure
 
     def write(self, text):
-        return self._attempt(self._stream.write, text)
+        count = self._attempt(self._stream.write, text)
+        return len(text) if self._closed else count
 
     def flush(self):
         return self._attempt(self._stream.flush)
@@ -49,19 +58,26 @@ class _Watched:
 def _silence(stream) -> None:
     """Python's own recipe: point fd 1 at the null device, so the interpreter's exit flush has nothing to fail on."""
     try:
-        os.dup2(os.open(os.devnull, os.O_WRONLY), stream.fileno())
+        fd = stream.fileno()
+        sink = os.open(os.devnull, os.O_WRONLY)
+        try:
+            os.dup2(sink, fd)
+        finally:
+            os.close(sink)
     except (OSError, ValueError, AttributeError):
         pass  # silent-ok: no real fd 1 to redirect (a captured or replaced stdout); nothing will flush to a closed pipe
 
 
-def quiet_exit(fn):
-    """Wrap a CLI `main`. Goes inside `_paths.refuses_unconfigured`, so the whole command, argparse included, is covered."""
+def quiet_exit(fn=None, *, finish=False):
+    """Watch stdout for the entire CLI. With finish=True, discard output and finish the command."""
+    if fn is None:
+        return functools.partial(quiet_exit, finish=finish)
     @functools.wraps(fn)
     def wrapper(*args, **kwargs):
         real = sys.stdout
         if real is None:
             return fn(*args, **kwargs)
-        sys.stdout = watched = _Watched(real)
+        sys.stdout = watched = _Watched(real, finish)
         rc = 0
         ended = None
         try:

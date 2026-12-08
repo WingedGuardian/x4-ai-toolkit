@@ -32,6 +32,7 @@ written path and only ever advises. Stdlib only; Python >= 3.10.
 """
 from __future__ import annotations
 
+import importlib.util
 import json
 import os
 import sys
@@ -51,7 +52,7 @@ except ImportError:                # source tree: agent/guards/adapters/codex.py
     import codex as core           # noqa: E402
 import patch_paths                 # noqa: E402
 
-EVENTS = ("pre", "post", "session")
+EVENTS = ("pre", "post", "session", "notice")
 SHELLS = ("bash", "powershell")
 SHELL_TOOL = "bash"
 FILE_TOOLS = ("edit", "write")
@@ -258,6 +259,25 @@ def post(p: dict) -> dict:
     return _out("advise", context=core.bounded(notes[0], [("", n) for n in notes[1:]]))
 
 
+def notice() -> dict:
+    """The toolkit's update notice, the text session-canary.sh prints at a Claude/Codex session start: a failed or
+    unfinished update, and "a newer release is out" (once per version). The shared OpenCode plugin asks this once
+    per session and keeps the answer in the system prompt. Nothing to say, or no helper: allow, adding nothing."""
+    root = Path(os.environ.get("X4_TOOLKIT") or str(HERE.parents[1]))
+    helper = root / "scripts" / "x4update_session.py"
+    if not helper.is_file():
+        return _out("allow")
+    try:
+        spec = importlib.util.spec_from_file_location("x4update_session", helper)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        text = mod.note(root).strip()
+    except Exception as exc:  # noqa: BLE001 -- the notice must never cost the session; say so instead
+        return _out("advise", context="TOOLKIT UPDATE STATE UNKNOWN: the update notice could not be read "
+                                      f"({type(exc).__name__}). Tell the user before updating.")
+    return _out("advise", context=text) if text else _out("allow")
+
+
 def handle(event: str, raw: bytes) -> dict:
     if event not in EVENTS:
         return _inert(f"unknown adapter event argument {event!r}")
@@ -265,6 +285,8 @@ def handle(event: str, raw: bytes) -> dict:
         p = _payload(raw)
     except Unreadable as e:
         return _inert(str(e)) if event == "pre" else _out("advise", context=f"X4 VALIDATION DID NOT RUN: {e}.")
+    if event == "notice":
+        return notice()
     if event == "session":
         try:
             text = core.save_policy.core(Path(p["directory"]), "preferences").render(p["directory"])

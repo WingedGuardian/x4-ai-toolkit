@@ -102,6 +102,7 @@ through a new feature, a new default or a new instruction in the description —
 | Version-specific API | `x4validate <mod> --update` if the game version changed since the last release (the XSD pass and migration notes; exprlint runs on every x4validate run) |
 | Claims | version, changelog and the Nexus/Workshop description match the files; every number re-derived |
 | Permissions and credits | every asset or script from another author: permission status and credit line |
+| Secrets and personal paths | a secret scanner that also reads strings inside binaries (we use CodeHair's `scan`, CageTV/codehair 0.6.0) on **every archive the author will upload AND the unpacked package folder** (a `.cat`/`.dat` may hide text from a zip-level scan). A key, token or path into someone's home folder in a published download cannot be taken back. Every finding goes to the author in Phase 4 with the check you ran on it; your "false positive" never clears one on its own; a real key is rotated, not just removed. No scanner available: record NOT CHECKED, never a pass |
 
 Label each finding's evidence **MEASURED / READ / INFERRED / ASSUMED**. Any live in-game check
 (`x4live`) happens only if the author offers a running game.
@@ -164,6 +165,7 @@ the final go. Then:
      **treat it as published**: record it as the current version and the next baseline without
      waiting for the author to confirm the upload. The next Phase 0 checks it
    - `REVIEW-RECORD.md`: the baseline used, the author-tested set, every finding with its answer
+     (the secret scan's included, or its NOT CHECKED line)
    - a copy of the unpacked release (this is the next release's baseline)
 3. **Build the description from the live page. Never write it fresh.** In order:
    - **Fetch it through the Nexus API, never by scraping the page.** No toolkit command returns the
