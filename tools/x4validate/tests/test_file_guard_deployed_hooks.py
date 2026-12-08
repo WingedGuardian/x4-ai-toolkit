@@ -91,6 +91,25 @@ def _denied(v):
     return v["decision"] == "deny" and "agent/" in v["reason"]
 
 
+def test_native_context_approval_receipts_are_host_owned(guard, tmp_path):
+    g, _roots = guard
+    path = tmp_path / "proj/.claude/test-context-approvals/test.queued.jsonl"
+    path.parent.mkdir(parents=True)
+    path.write_text("fixture receipt", encoding="utf-8")
+    (write,) = _verdicts(g, [str(path)])
+    assert write["decision"] == "deny" and "test context approval receipt" in write["reason"], write
+    tests = [
+        ("bash", f"echo forged > '{path.as_posix()}'"),
+        ("bash", f"rm -- '{path.as_posix()}'"),
+        ("powershell", f"Set-Content -LiteralPath '{path}' -Value forged"),
+        ("powershell", f"Remove-Item -LiteralPath '{path}'"),
+        ("powershell", f"Move-Item -LiteralPath '{path}' -Destination '{tmp_path / 'other.jsonl'}'"),
+    ]
+    for host_shell, command in tests:
+        shell = g.verdict_for("shell", host_shell, command, None, save_qualified=False)
+        assert shell["decision"] == "deny" and "approval receipt" in shell["reason"], (host_shell, command, shell)
+
+
 @pytest.mark.parametrize("rel", DENIED)
 def test_a_deployed_guard_file_write_is_denied(guard, tmp_path, rel):
     g, _r = guard

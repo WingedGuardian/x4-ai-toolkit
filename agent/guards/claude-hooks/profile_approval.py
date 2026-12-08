@@ -77,12 +77,14 @@ def token(scope):
     return hashlib.sha256(json.dumps(scope, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 
-def human_granted(transcript, session, digest, root, deadline):
+def human_granted(transcript, session, digest, root, deadline, *, key=KEY, receipt_path=None,
+                  answer="Approve this exact edit once"):
     """Reuse the qualified native-host reader; summaries/tool output grant nothing."""
     if not transcript or Path(transcript).stat().st_size > MAX_TRANSCRIPT:
         return False
     reader = save_policy.core(root, "approval")
-    wanted = f"{KEY} {digest}"
+    wanted = f"{key} {digest}"
+    receipt_path = receipt_for if receipt_path is None else receipt_path
     evidence = {}
     with open(transcript, "rb") as stream:
         def bounded_lines():
@@ -110,7 +112,7 @@ def human_granted(transcript, session, digest, root, deadline):
                     continue
             except (KeyError, TypeError, ValueError):
                 continue
-            receipt = receipt_for(root, digest, identity)
+            receipt = receipt_path(root, digest, identity)
             if receipt.exists():
                 continue
             if text.strip() == wanted:
@@ -121,7 +123,7 @@ def human_granted(transcript, session, digest, root, deadline):
                 replies = json.loads(match[1])
                 if isinstance(replies, list):
                     for reply in replies:
-                        if (isinstance(reply, dict) and reply.get("answer") == "Approve this exact edit once"
+                        if (isinstance(reply, dict) and reply.get("answer") == answer
                                 and wanted in str(reply.get("question", "")).splitlines()):
                             return identity, receipt
     return False
