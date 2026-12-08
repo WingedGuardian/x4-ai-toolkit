@@ -14364,7 +14364,8 @@ when it parses as PowerShell, also as that translation; the stricter verdict dec
 the PowerShell reading that cannot be resolved are not refused (ordinary bash parses as PowerShell with such
 leftovers; refusing them denied 14 of 99 replayed bash lines), so `$t = $t + 'x'` is judged by what can be read. A
 translator failure other than "does not parse" (time budget, crash, no answer) is refused on Windows (review,
-2026-12-06; tests `TestMonitorTranslatorFailureIsRefused`, RED on the old code, clause mutant killed).
+2026-12-06; tests `TestMonitorTranslatorFailureIsRefused`, RED on the old code, clause mutant killed). Re-derived by
+`TestMonitorIsAShellTool` in `.claude/hooks/test_audit0924_hooks.py` and `.claude/hooks/test_hook_facts.py`.
 
 ## F396 - the Codex adapter judged tools by name only · **DEFECT (read)** · PRE-ARC · confidence 95% · FIXED (4.4, #51)
 
@@ -14381,4 +14382,5 @@ both read and faithful (a curly-quote misparse; `cmd /c --% rd`, where cmd runs 
 After an unquoted `--%` the rest of the line, up to the next pipe, goes to the program verbatim; the guard read it word
 by word as PowerShell, so 5 delete shapes x (PowerShell tool, Monitor) were allowed. `ps_translate.ps1` now splits that
 text the way the program's command line is split and stops reading PowerShell there. KNOWN LIMIT: a delete aimed only at
-an unknown `%VAR%` is judged like the same `$env:` form.
+an unknown `%VAR%` is judged like the same `$env:` form. Re-derived by `TestStopParsingIsReadVerbatim` in
+`.claude/hooks/test_audit0924_hooks.py`.

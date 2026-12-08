@@ -2116,7 +2116,7 @@ class TestEveryLockedReferenceStaysProtected(_RR):
 
     @classmethod
     def setUpClass(cls):
-        cls.tmp = pathlib.Path(tempfile.mkdtemp(prefix="x4lockref_"))
+        cls.tmp = pathlib.Path(tempfile.mkdtemp(prefix="x4qa_lockref_"))
         t = cls.tmp
         cls.M = t / "Modding" / "X4"
         cls.ref = cls.M / "reference-27093066"          # configured (the hotfix copy)

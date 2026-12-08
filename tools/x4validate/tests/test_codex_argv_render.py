@@ -8,6 +8,7 @@ word; and a quoted program path became a string expression, not a command, witho
 The oracle is PowerShell's own parser (fixtures/codex/argv_parse.ps1), on every PowerShell installed."""
 import importlib.util
 import json
+import os
 import shutil
 import subprocess
 
@@ -160,7 +161,7 @@ DIRECT_RUN_DESTRUCTIVE = [
 # agent), so it is a protect-bash change of its own: ledger row "tar -C extraction into a protected folder".
 
 
-@pytest.mark.skipif(not SHELLS, reason="no PowerShell installed")
+@pytest.mark.skipif(not SHELLS or os.name != "nt", reason="Codex on Windows with a PowerShell host only: on Linux the PowerShell reading of a list refuses as untranslated (CI 2026-12-08, ledger row)")
 @pytest.mark.parametrize("shape", DIRECT_RUN_DESTRUCTIVE, ids=lambda s: " ".join(s[:3]))
 def test_an_argument_list_is_judged_as_the_program_it_runs(sandbox, shape):
     tmp, tk, env = sandbox
@@ -174,7 +175,7 @@ def test_an_argument_list_is_judged_as_the_program_it_runs(sandbox, shape):
     assert decision == "deny" and "INERT" not in (reason or ""), (argv, decision, reason)
 
 
-@pytest.mark.skipif(not SHELLS, reason="no PowerShell installed")
+@pytest.mark.skipif(not SHELLS or os.name != "nt", reason="Codex on Windows with a PowerShell host only: on Linux the PowerShell reading of a list refuses as untranslated (CI 2026-12-08, ledger row)")
 def test_harmless_argument_lists_stay_allowed(sandbox):
     """Control: the added direct-run reading must not refuse ordinary lists."""
     tmp, tk, env = sandbox

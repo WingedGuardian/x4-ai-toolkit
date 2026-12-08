@@ -1115,9 +1115,11 @@ def index_value_rel(value: str) -> str:
     The engine tolerates a value that already ends in `.xml`: vanilla `index/macros.xml` has 3
     (the tutorial/workshop map wildcards), and a measured mod registering 102 such names loaded
     every one. Appending blindly read `<name>.xml.xml` and reported a present file missing.
-    Every reader turning an index value into a file path goes through here."""
+    Every reader turning an index value into a file path goes through here. An existing suffix is
+    written as lowercase `.xml`: on a case-sensitive file system `ship.XML` would never find
+    `ship.xml` (CI ubuntu, 2026-12-08); on Windows nothing changes."""
     v = value.replace("\\", "/").lstrip("/")
-    return v if v.lower().endswith(".xml") else v + ".xml"
+    return v[:-4] + ".xml" if v.lower().endswith(".xml") else v + ".xml"
 
 
 def game_supplies(vpath: str, config: "Config") -> bool:

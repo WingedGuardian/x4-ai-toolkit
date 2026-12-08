@@ -214,7 +214,8 @@ def test_a_suffixed_value_whose_file_is_absent_is_still_missing(tmp_path):
 @pytest.mark.parametrize("value,want", [
     (r"assets\units\ship", "assets/units/ship.xml"),
     ("assets/units/ship.xml", "assets/units/ship.xml"),
-    (r"\assets\units\ship.XML", "assets/units/ship.XML"),
+    # The suffix is written lowercase so a case-sensitive file system finds ship.xml (CI ubuntu 2026-12-08).
+    (r"\assets\units\ship.XML", "assets/units/ship.xml"),
 ])
 def test_index_value_rel_adds_xml_exactly_once(value, want):
     assert _merge.index_value_rel(value) == want
