@@ -18,7 +18,8 @@ protection as a toolkit's own launcher by listing the files it will change:
 4. GAME files (`game_files=`, user ruling 2026-12-09): files the test's game itself rewrites
    during the run (SkyrimNet's settings while the test plays, for example). Every change to
    them belongs to the run, so restore puts the original back whatever changed it; the live
-   version is first kept in the journal (`NNNN.after-run`) and named under "reset", so an
+   version is first kept in the journal (`NNNN.after-run`, path under "after_run") and the file
+   is named under "reset", so an
    edit someone made there during the run can still be recovered by hand. Saves are not
    meant to be listed here.
 
@@ -172,7 +173,7 @@ class DeclaredFiles:
         sealed = self._load("sealed")
         published = {row["path"]: row["published"] for row in (sealed or {}).get("files", [])}
         report = {"owner": manifest["owner"], "run": manifest["run"], "sealed": sealed is not None,
-                  "unchanged": [], "restored": [], "merged": [], "removed": [], "reset": [], "kept": {},
+                  "unchanged": [], "restored": [], "merged": [], "removed": [], "reset": [], "after_run": {}, "kept": {},
                   "left_directories": []}
         for index, row in enumerate(manifest["files"]):
             path, original_sha = Path(row["path"]), row["original"]
@@ -231,6 +232,7 @@ class DeclaredFiles:
             return
         if current is not None:
             _keep(self._entry(index, "after-run"), current)
+            report["after_run"][str(path)] = str(self._entry(index, "after-run"))
         if original_sha is None:
             if _sha(_read(path) or b"") != current_sha:
                 raise DeclaredConflict("changed while being reset; the live file is kept")
