@@ -1,0 +1,317 @@
+"""Reopenable journal for test-owned file publications.
+
+Callers supply the selected paths, launcher ownership and mutation authorization.
+The backend must compare and mutate under one platform-qualified operation.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+import stat
+import uuid
+from pathlib import Path
+
+from . import durable
+
+_is_reserved = getattr(os.path, "isreserved", lambda part: Path(part).is_reserved())
+
+
+class ContextConflict(ValueError):
+    """An operation is unproven, stale, or requires reconciliation."""
+
+
+def sha256(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def absolute(path, *, missing=False):
+    path = Path(path)
+    if (not path.is_absolute() or ".." in path.parts
+            or str(path).replace(chr(92), "/").startswith(("//?/", "//./"))):
+        raise ContextConflict(f"expected a plain absolute path: {path}")
+    if os.name == "nt" and any(
+        re.search(r'[<>:"|?*\x00-\x1f]', part) or part.endswith((" ", "."))
+        or _is_reserved(part) for part in path.parts[1:]
+    ):
+        raise ContextConflict(f"expected an ordinary Windows file name: {path}")
+    for p in (*reversed(path.parents), path):
+        try:
+            info = p.lstat()
+        except FileNotFoundError:
+            if missing:
+                continue
+            raise
+        if stat.S_ISLNK(info.st_mode) or getattr(info, "st_file_attributes", 0) & 0x400:
+            raise ContextConflict(f"linked path refused: {p}")
+    if path.resolve(strict=not missing) != path:
+        raise ContextConflict(f"noncanonical path refused: {path}")
+    return path
+
+
+def read_json(path):
+    with absolute(path).open("rb") as stream:
+        data = stream.read(16 * 1024**2 + 1)
+    if len(data) > 16 * 1024**2:
+        raise ContextConflict(f"test context record is too large: {path}")
+    row = json.loads(data)
+    if not isinstance(row, dict):
+        raise ContextConflict(f"expected a test context object: {path}")
+    return row
+
+
+def difference(before, after):
+    return sorted(path for path in before.keys() | after.keys() if before.get(path) != after.get(path))
+
+
+class Journal:
+    """Immutable plan plus per-path intents, publication and restoration receipts."""
+
+    def __init__(self, path, owner, run, changes):
+        self.path = absolute(path, missing=True)
+        self.owner, self.run = owner, run
+        if not isinstance(owner, str) or not owner or not isinstance(run, str) or not run:
+            raise ContextConflict("a context requires an owner and run")
+        self.rows = {}
+        for target, (before, after) in changes.items():
+            target = absolute(target, missing=True)
+            if (target in self.rows or self.path.is_relative_to(target)
+                    or target.is_relative_to(self.path)):
+                raise ContextConflict(f"invalid or overlapping transaction path: {target}")
+            if before is None and after is None:
+                raise ContextConflict(f"transaction path has no ordinary or temporary file: {target}")
+            for digest in (before, after):
+                if digest is not None and (not isinstance(digest, str) or re.fullmatch(r"[0-9a-f]{64}", digest) is None):
+                    raise ContextConflict(f"invalid transaction digest for {target}")
+            self.rows[target] = (before, after)
+        self.proof = {"version": 1, "owner": owner, "run": run, "paths": [
+            {"target": str(target), "ordinary": hashes[0], "temporary": hashes[1]}
+            for target, hashes in self.rows.items()
+        ]}
+        self._numbers = {target: index for index, target in enumerate(self.rows)}
+
+    def begin(self, backend, baseline):
+        """Preserve the planned originals before the caller sets its active marker."""
+        backend.require()
+        if not self.rows and not baseline:
+            raise ContextConflict("a test without publications needs watched inputs")
+        self.path.mkdir()
+        for target, (ordinary, _) in self.rows.items():
+            recorded = baseline.get(str(target))
+            current, original = backend.capture(target)
+            if current != recorded or (current and current.get("sha256")) != ordinary:
+                raise ContextConflict(f"ordinary file changed before capture: {target}")
+            if ordinary is not None:
+                with self.entry(target, "original").open("xb", buffering=0) as out:
+                    durable.write_all(out.fileno(), original)
+                    os.fsync(out.fileno())
+                if durable.digest(self.entry(target, "original")) != ordinary:
+                    raise ContextConflict(f"original failed verification: {target}")
+        self.record("manifest", {**self.proof, "baseline": baseline})
+
+    def load(self):
+        """Reopen using the authority and paths supplied by the toolkit's approved plan."""
+        record = self.read("manifest")
+        if {key: record.get(key) for key in self.proof} != self.proof:
+            raise ContextConflict("journal does not match the approved run and paths")
+        if not isinstance(record.get("baseline"), dict):
+            raise ContextConflict("journal's ordinary snapshot is missing")
+        return record["baseline"]
+
+    def entry(self, target, kind):
+        return self.path / f"{self._numbers[Path(target)]:04d}.{kind}"
+
+    def archive(self, target):
+        return self.entry(target, "removed")
+
+    def parking(self, target):
+        return self.entry(target, "parked")
+
+    def record(self, kind, row):
+        durable.atomic_json(self.path / f"{kind}.json", row)
+
+    def read(self, kind):
+        return read_json(self.path / f"{kind}.json")
+
+    def publish(self, target, payload, backend, baseline):
+        """Journal intent and record the readback while the exclusive handle is held."""
+        ordinary, temporary = self.rows[target]
+        if temporary is None:
+            raise ContextConflict("an absent temporary file must be parked through its handle")
+        if sha256(payload) != temporary:
+            raise ContextConflict(f"temporary input failed its approved digest: {target}")
+        expected = baseline.get(str(target))
+        if (expected and expected.get("sha256")) != ordinary:
+            raise ContextConflict(f"ordinary digest changed: {target}")
+        intent = self.entry(target, "intent")
+        durable.atomic_json(intent, self._intent(target))
+        opened = False
+        try:
+            with backend.open(target, write=True, create=ordinary is None) as file:
+                opened = True
+                if ordinary is not None and backend.read(file)[0] != expected:
+                    durable.atomic_json(self.entry(target, "skipped"), {"why": "drift before write"})
+                    raise ContextConflict(f"ordinary file changed before publication: {target}")
+                publication = backend.write(file, payload)
+                if publication.get("sha256") != temporary:
+                    raise ContextConflict(f"publication failed verification: {target}")
+                durable.atomic_json(self.entry(target, "publication"), publication)
+        except FileExistsError:
+            # An exclusive no-clobber create refused before opening a handle.
+            if ordinary is None and not opened:
+                durable.atomic_json(self.entry(target, "skipped"), {"why": "creation refused"})
+            raise
+        return publication
+
+    def park(self, target, backend, baseline):
+        """Temporarily remove an ordinary file by moving its verified handle to the journal."""
+        ordinary, temporary = self.rows[target]
+        expected = baseline.get(str(target))
+        if temporary is not None or expected is None or expected.get("sha256") != ordinary:
+            raise ContextConflict(f"parking does not match the approved ordinary file: {target}")
+        durable.atomic_json(self.entry(target, "intent"), self._intent(target))
+        with backend.open(target, move=True) as file:
+            if backend.read(file)[0] != expected:
+                durable.atomic_json(self.entry(target, "skipped"), {"why": "drift before write"})
+                raise ContextConflict(f"ordinary file changed before parking: {target}")
+            backend.move(file, self.parking(target))
+            durable.atomic_json(self.entry(target, "publication"), backend.read(file)[0])
+
+    def prepare(self, expected, observe):
+        self.check(expected, observe())
+        self.record("prepared", {"owner": self.owner, "run": self.run, "snapshot": expected})
+
+    def verify(self, observe):
+        self.load()
+        if (self.path / "restored.json").exists():
+            raise ContextConflict("this test context has already been restored")
+        row = self.read("prepared")
+        if row.get("owner") != self.owner or row.get("run") != self.run:
+            raise ContextConflict("prepared snapshot is for another run")
+        self.check(row["snapshot"], observe())
+
+    @staticmethod
+    def check(expected, current):
+        if changed := difference(expected, current):
+            raise ContextConflict(f"prepared test input changed: {changed[0]}")
+
+    def _intent(self, target):
+        ordinary, temporary = self.rows[target]
+        return {"target": str(target), "ordinary": ordinary, "temporary": temporary}
+
+    def _needs_restore(self, target):
+        intent = self.entry(target, "intent")
+        skipped = self.entry(target, "skipped")
+        published = self.entry(target, "publication")
+        if not intent.exists():
+            if any(path.exists() for path in (skipped, published, self.entry(target, "reverted"))):
+                raise ContextConflict("publication evidence has no matching intent")
+            return False
+        if read_json(intent) != self._intent(target):
+            raise ContextConflict("publication intent does not match the approved path and bytes")
+        if not skipped.exists():
+            return True
+        reason = "creation refused" if self.rows[target][0] is None else "drift before write"
+        if (read_json(skipped) != {"why": reason}
+                or published.exists() or self.entry(target, "reverted").exists()):
+            raise ContextConflict("a skipped write has inconsistent publication evidence")
+        return False
+
+    def _reverted(self, target, backend):
+        receipt = read_json(self.entry(target, "reverted"))
+        expected = receipt.get("expected")
+        ordinary, temporary = self.rows[target]
+        if (set(receipt) != {"target", "expected"} or receipt["target"] != str(target)
+                or (ordinary is None and expected is not None)
+                or (ordinary is not None and (not isinstance(expected, dict) or expected.get("sha256") != ordinary))):
+            raise ContextConflict("restoration receipt does not match the approved original")
+        published = self.entry(target, "publication")
+        check = self.parking(target) if temporary is None else target
+        if ordinary != temporary and published.exists() and backend.capture(check)[0] == read_json(published):
+            raise ContextConflict("the exact test publication is still live after recorded restoration")
+        return expected
+
+    def restore(self, backend, observe, authority, authorize):
+        """Recover proven changes independently and retain receipts on any conflict."""
+        baseline = self.load()
+        if (self.path / "restored.json").exists():
+            authority()
+            result = self.read("restored")
+            if (result.get("run"), result.get("owner")) != (self.run, self.owner) or result.get("conflicts") != {}:
+                raise ContextConflict("restoration proof is for another run")
+            for target in self.rows:
+                if self._needs_restore(target):
+                    self._reverted(target, backend)
+            return result
+        conflicts, completed = {}, {}
+        for target in reversed(tuple(self.rows)):
+            authority()
+            reverted = self.entry(target, "reverted")
+            try:
+                if not self._needs_restore(target):
+                    continue
+                if reverted.exists():
+                    completed[str(target)] = self._reverted(target, backend)
+                else:
+                    current = self.restore_one(target, backend, baseline, authority, authorize)
+                    durable.atomic_json(reverted, {"target": str(target), "expected": current})
+                    completed[str(target)] = current
+            except (OSError, ValueError, KeyError, RuntimeError) as exc:
+                conflicts[str(target)] = str(exc)
+        current = observe()
+        preserved = [p for p in difference(baseline, current) if p not in conflicts
+                     and (p not in completed or completed[p] != current.get(p))]
+        report = {"owner": self.owner, "run": self.run, "preserved": preserved, "conflicts": conflicts,
+                  "observed_changes": {p: {"before": baseline.get(p), "after": current.get(p)}
+                                       for p in sorted(set(preserved) | conflicts.keys())}}
+        if conflicts:
+            self.record(f"conflicts-{uuid.uuid4().hex}", report)
+        else:
+            self.record("restored", report)
+        return report
+
+    def restore_one(self, target, backend, baseline, authority, authorize):
+        ordinary, temporary = self.rows[target]
+        current, _ = backend.capture(target)
+        if (current and current.get("sha256")) == ordinary:
+            if temporary is None and self.parking(target).exists():
+                raise ContextConflict("the parked original is retained because its live path is occupied")
+            return baseline.get(str(target))
+        publication = read_json(self.entry(target, "publication"))
+        if temporary is None:
+            if current is not None or publication.get("sha256") != ordinary:
+                raise ContextConflict("the parked path is occupied or its receipt does not match the original")
+            parked = self.parking(target)
+            authorize(target, "unpark", parked)
+            authority()
+            with backend.open(parked, move=True) as file:
+                if backend.read(file)[0] != publication:
+                    raise ContextConflict("the parked original no longer matches its publication")
+                backend.move(file, target)
+            restored, _ = backend.capture(target)
+            if (restored or {}).get("sha256") != ordinary:
+                raise ContextConflict("unparked file failed verification")
+            return restored
+        if publication.get("sha256") != temporary:
+            raise ContextConflict("publication does not match the approved temporary bytes")
+        destination = self.archive(target) if ordinary is None else None
+        authorize(target, "move" if destination else "write", destination)
+        authority()
+        if destination is None:
+            original_path = absolute(self.entry(target, "original"))
+            original = original_path.read_bytes()
+            if sha256(original) != ordinary:
+                raise ContextConflict("the retained original failed verification")
+        with backend.open(target, write=destination is None, move=destination is not None) as file:
+            if backend.read(file)[0] != publication:
+                raise ContextConflict("file identity, bytes or metadata no longer match this publication")
+            if destination is None:
+                restored = backend.write(file, original)
+                if restored.get("sha256") != ordinary:
+                    raise ContextConflict("restored original failed verification")
+                return restored
+            backend.move(file, destination)
+        if (backend.capture(destination)[0] or {}).get("sha256") != temporary:
+            raise ContextConflict("archived publication failed verification")
+        return None

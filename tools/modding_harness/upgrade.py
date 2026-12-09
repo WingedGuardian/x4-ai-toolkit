@@ -268,7 +268,8 @@ def merge_settings(existing, candidate, owned_commands=(), *, owned_pre_groups=(
 
 def stage_review_bundle(root, source, destination, candidate, previous=None, *, keep_local=(),
                         owned_commands=(), local_files=(), reserve=DEFAULT_RESERVE, deadline=None,
-                        review_builder=None, candidate_transform=None, generated_paths=(), owned_pre_groups=None):
+                        review_builder=None, candidate_transform=None, generated_paths=(), owned_pre_groups=None,
+                        candidate_filter=None, release_provenance=None):
     """Prepare independent candidate/rollback bytes without changing an install.
 
     This is a review artifact, not an installer or an authorization. Conflicting
@@ -290,6 +291,19 @@ def stage_review_bundle(root, source, destination, candidate, previous=None, *, 
         raise FileExistsError("review bundle destination already exists")
     files = inventory(candidate)
     generated_paths = tuple(generated_paths)
+    excluded = []
+    if candidate_filter is not None:
+        excluded = sorted(name for name in files if not candidate_filter(name))
+        if set(excluded) & set(generated_paths):
+            raise ValueError("an excluded path cannot also be generated")
+        for name in excluded:
+            del files[name]
+        candidate = {"v": 1, "files": files}
+        if previous is not None:
+            old = inventory(previous)
+            for name in excluded:
+                old.pop(name, None)
+            previous = {"v": 1, "files": old}
     if set(generated_paths) - GENERATED_CONFIGS or generated_paths and candidate_transform is None:
         raise ValueError("unsupported generated configuration or missing profile renderer")
     plan = preview(root, candidate, previous, keep_local=keep_local, deadline=deadline)
@@ -443,6 +457,10 @@ def stage_review_bundle(root, source, destination, candidate, previous=None, *, 
               "contains_private_installed_bytes": bool(rollback), "application_authorized": False,
               "limits": ["collisions and instruction merges require explicit review", "no host trust was changed",
                          "rollback bytes are evidence; no automatic deployment or rollback is performed"]}
+    if excluded:
+        result["excluded_candidate_files"] = excluded
+    if release_provenance is not None:
+        result["release_provenance"] = release_provenance
     if candidate_transform is not None:
         result["source_files"] = files
         result["rendered_files"] = rendered

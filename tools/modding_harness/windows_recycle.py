@@ -580,14 +580,19 @@ def _strips_to_another_name(path):
     return any(part and part not in (".", "..") and part[-1] in ". " for part in parts)
 
 
-def recycle(paths, timeout=DEFAULT_ITEM_TIMEOUT, *, _command=None):
+def recycle(paths, timeout=DEFAULT_ITEM_TIMEOUT, *, deadline=None, _command=None):
     """Return a per-path error or None after Windows confirms its payload in the Bin.
 
-    ``timeout`` bounds each item's recycle, in seconds. ``_command`` replaces the worker (tests only).
+    ``timeout`` bounds each item's recycle, in seconds. An optional absolute ``time.monotonic()``
+    deadline also bounds the batch. An item that times out is still adjudicated before returning.
+    ``_command`` replaces the worker (tests only).
     """
     paths = list(dict.fromkeys(str(path) for path in paths))
     if not paths:
         return {}
+    not_attempted = "left in place: not attempted because the recycle deadline passed"
+    if deadline is not None and time.monotonic() >= deadline:
+        return dict.fromkeys(paths, not_attempted)
     if os.name != "nt" and _command is None:
         return dict.fromkeys(paths, "Recycle Bin is supported only on Windows")
     try:
@@ -598,6 +603,9 @@ def recycle(paths, timeout=DEFAULT_ITEM_TIMEOUT, *, _command=None):
     commands = [list(_command)] if _command else _worker_commands()
     results, streak = {}, 0
     for path in paths:
+        if deadline is not None and time.monotonic() >= deadline:
+            results[path] = not_attempted
+            continue
         if streak >= MAX_CONSECUTIVE_TIMEOUTS:
             results[path] = f"left in place: not attempted after {streak} consecutive recycle timeouts"
             continue
@@ -611,8 +619,15 @@ def recycle(paths, timeout=DEFAULT_ITEM_TIMEOUT, *, _command=None):
             results[path] = _describe(exc)
             continue
         expected = _record_spelling(path)  # now, while the item exists: afterwards no short name can be expanded
+        item_timeout = timeout
+        if deadline is not None:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                results[path] = not_attempted
+                continue
+            item_timeout = min(item_timeout, remaining)
         try:
-            results[path], timed_out = _run_item(path, prior, timeout, commands, expected)
+            results[path], timed_out = _run_item(path, prior, item_timeout, commands, expected)
         except (OSError, ValueError, subprocess.SubprocessError) as exc:
             results[path] = _adjudicate(path, prior, f"recycle worker could not run ({_describe(exc)})", expected)
             timed_out = False
