@@ -195,31 +195,15 @@ Use `x4run context status` to inspect an interrupted deployment.
 recorded publications after confirmed closure. An overlapping edit stays live
 and keeps the recovery marker so it can be reconciled.
 
-Queue-owning Windows Python runners can use `_x4testcontext.TestContext` for
-temporary changes to the selected test profile's configuration and declared
-loose extension files. Establish the expected ordinary settings, the exact
-fixture inputs and a free recovery journal before staging. Provide the
-runner's cold-process and original queue-turn check, and its existing
-per-operation authorization. Capture after acquiring the turn.
-
-Call `prepare()`, then pass the context to `_x4runcli.main(..., test_context=context)`
-in the same runner. Immediately before forwarding the Steam request, x4run
-checks the prepared marker, the queue turn and the watched inputs. A stale
-context refuses the launch and clears x4run's starting record. A live context
-marker also blocks an ordinary launch, including from another state folder
-that shares the machine default. The outer runner calls `restore()` after
-confirmed closure or a definite pre-launch failure and releases its slots
-after verified cleanup.
-
-The journal names the exact planned and published files. Restoration compares
-identity, bytes and metadata through the same exclusive Windows file handle
-used to update an owned file or move a test-created fixture to the journal.
-It records independent changes and retains them in place. An overlapping
-change or an interrupted write stays live with the journal and active marker
-for reconciliation. Recovery should inspect the original bytes, publication
-receipts and per-path outcomes before resolving the marker. A verified restore
-is never replayed on retry. The checks observe net drift in the declared
-scope, with individual file writes protected by their handles.
+Restoration runs on the shared core's test journal. A file the test changed
+goes back to its ordinary version, and edits another session made to the same
+file while the test ran are kept: their lines are merged back in. Only a
+change to the same lines the test changed (or an insertion at the edge of
+them) is refused, as is any other change to a binary file such as a
+catalog; that file stays as it is, with the journal and recovery
+marker, for reconciliation. A live context marker also blocks an ordinary
+launch, including from another state folder that shares the machine default.
+A verified restore is never replayed on retry.
 
 Save backup receipts, explicit historical restores and BaseX rebuild or
 disposal procedures retain their own contracts.
