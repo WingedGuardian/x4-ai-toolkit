@@ -349,6 +349,6 @@ class Journal:
             raise ContextConflict(f"{changed} and is not line-mergeable text; the live file is kept")
         payload = text_merge.undo_test_edits(original, published, live)
         if payload is None:
-            raise ContextConflict(f"{changed}: another edit changed the same or neighbouring lines as the test;"
+            raise ContextConflict(f"{changed}: another edit changed the same line as the test or inserted at its edge;"
                                   " the live file is kept")
         return payload

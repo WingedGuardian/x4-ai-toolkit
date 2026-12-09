@@ -1,7 +1,7 @@
 {
   "v": 1,
   "project": "modding-agent-harness",
-  "revision": "93b06ab10fa8c092d97075cf9bce21d50faf5716",
+  "revision": "35c46210cbeb05a1de9e681eb57ae8d673c427a8",
   "api_version": 1,
   "files": {
     "tools/modding_harness/LICENSE": "07a5c5e4aac6c4eda67565a716c8f4967dc318abe03098e5dee6a8fa7672d619",
@@ -31,8 +31,8 @@
     "tools/modding_harness/save_lock.py": "ee5ebd592f6a6aa43e39d3f4b258ad49bf40312a949e2a20109e8cb670461fc9",
     "tools/modding_harness/sentinel.py": "40e00c9487e984ec4f0ca1f7fa72bf74a6490bda79bd0f1d0c7af83fb66fb9a1",
     "tools/modding_harness/telemetry.py": "fdfd78ad65dd681fe311bf35b459d6969f032edf6b7bde177ec3b76d2e396f40",
-    "tools/modding_harness/test_context.py": "f801c9c57d22fa39cc345c107c3d48e13d9fa0cec085047a6819726db23629e4",
-    "tools/modding_harness/text_merge.py": "6dd21a425dc514054839340c20a868285e10e4b8c7d7297f3f416df7720ca3b0",
+    "tools/modding_harness/test_context.py": "c2b6bce245e687aca3fac48d50cdb37786c740e0803865cefb5992c15bb3ba97",
+    "tools/modding_harness/text_merge.py": "e5f0cd3193d1af0cf8cf07a38050fd1e17d91e54b7bd6c137e19000bd7b55d80",
     "tools/modding_harness/transport.py": "fa01781cea531e16c26f66ec89ffeea0de023f2ccb5486e59e7a849be0393db5",
     "tools/modding_harness/update_review.py": "5bb7f7eeb7558ec642f13753d665237eac756e73dddeac43d5cfbf7f102ed758",
     "tools/modding_harness/upgrade.py": "f68992c741901459c469276fc571563bf2367cb1d04e192f7dd817234a162912",
