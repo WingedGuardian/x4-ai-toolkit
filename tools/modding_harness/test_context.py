@@ -65,19 +65,24 @@ def difference(before, after):
     return sorted(path for path in before.keys() | after.keys() if before.get(path) != after.get(path))
 
 
-def _own_writes_only(first, second, live):
-    """True when LIVE can only be what this run's own in-place writes of FIRST and SECOND over each other left when
-    cut off: every byte equals FIRST's or SECOND's byte at the same position, and the length is one an in-place write
-    leaves (either file's, or between the two before the final truncate). One cut-off write is a prefix of one and the
-    rest of the other; a cut-off restore OF a cut-off write is three such runs (4.5.0 re-review N4). Bytes from
-    anywhere else (an updater, an editor) do not line up."""
-    if not (len(live) in (len(first), len(second))
-            or min(len(first), len(second)) < len(live) < max(len(first), len(second))):
+def _torn_write(original, payload, live):
+    """True when LIVE is exactly what an in-place write of PAYLOAD over ORIGINAL leaves when cut off: the payload's
+    first k bytes followed by the original's bytes from k on (before the final truncate), or the whole payload."""
+    if live == payload:
+        return True
+    prefix = 0
+    for a, b in zip(live, payload):
+        if a != b:
+            break
+        prefix += 1
+    if len(live) > len(original):
+        return prefix >= len(live)
+    if len(live) < len(original):
         return False
-    for index, byte in enumerate(live):
-        if not ((index < len(first) and first[index] == byte) or (index < len(second) and second[index] == byte)):
-            return False
-    return True
+    start = len(live)                       # the earliest k from which live[k:] equals original[k:]
+    while start > 0 and live[start - 1] == original[start - 1]:
+        start -= 1
+    return start <= prefix
 
 
 class Journal:
@@ -352,13 +357,15 @@ class Journal:
         with backend.open(target, write=destination is None, move=destination is not None) as file:
             observed, live = backend.read(file)
             payload, merge = original if destination is None else None, None
-            if observed != publication and target in self.reset and observed is not None:
+            resumed = self._resumed_restore(target, live) if destination is None and observed is not None else None
+            if resumed is not None:
+                # This journal's own restore of the file was cut off mid-write: it recorded the bytes it replaced and
+                # the bytes it wrote, and LIVE is exactly a cut-off write of one over the other. Finish that write
+                # (4.5.0 re-review N4). Without that record a change is never taken for ours (round 3: a person's
+                # `volume=59` between `volume=50` and the test's `volume=99` is not a cut-off restore).
+                payload = resumed
+            elif observed != publication and target in self.reset and observed is not None:
                 self._keep_copy(target, "after-run", live)
-            elif (observed != publication and destination is None and observed is not None
-                  and self._cut_off_restore(target, original, live)):
-                # An earlier restore of this file was cut off mid-write (original[:k] + payload[k:]): finish it
-                # (4.5.0 re-review N4). The cut-off bytes are kept in the journal first.
-                self._keep_copy(target, "interrupted-restore", live)
             elif observed != publication:
                 if destination is not None or observed is None or observed.get("sha256") == temporary:
                     # A deletion, replacement or metadata-only change is kept and reported, never merged.
@@ -366,7 +373,7 @@ class Journal:
                 payload = self._undo_test_lines(target, original, live)
                 merge = {"live": observed.get("sha256"), "restored": sha256(payload)}
             if destination is None:
-                restored = backend.write(file, payload)
+                restored = self._restore_write(target, backend, file, live, payload)
                 if restored.get("sha256") != sha256(payload):
                     raise ContextConflict("restored file failed verification")
                 return restored, merge
@@ -394,13 +401,14 @@ class Journal:
         authority()
         with backend.open(target, write=True) as file:
             _, live = backend.read(file)
-            if not _own_writes_only(original, published, live):
-                # Something else wrote here after the cut-off write (an updater, a person): never put older bytes
-                # over it.
-                raise ContextConflict("the test's write was interrupted and the live file is no longer that partial "
-                                      "write; it is kept for a manual check")
-            self._keep_copy(target, "interrupted", live)
-            restored = backend.write(file, original)
+            if self._resumed_restore(target, live) is None:
+                if not _torn_write(original, published, live):
+                    # Something else wrote here after the cut-off write (an updater, a person): never put older
+                    # bytes over it.
+                    raise ContextConflict("the test's write was interrupted and the live file is no longer that "
+                                          "partial write; it is kept for a manual check")
+                self._keep_copy(target, "interrupted", live)
+            restored = self._restore_write(target, backend, file, live, original)
         if restored.get("sha256") != ordinary:
             raise ContextConflict("restored file failed verification")
         return restored
@@ -417,14 +425,29 @@ class Journal:
             raise ContextConflict(f"the journal could not keep a copy of {target}")
         return path
 
-    def _cut_off_restore(self, target, original, live):
-        """LIVE is a restore of ORIGINAL over the test's bytes that was cut off part-way. The test's own bytes
-        unchanged (a metadata-only change) are not: that stays a conflict, as the contract says."""
-        try:
-            published = self._published_bytes(target)
-        except (OSError, ContextConflict):
-            return False
-        return live != published and _own_writes_only(published, original, live)
+    def _restore_write(self, target, backend, file, live, payload):
+        """Write PAYLOAD over LIVE in place, after recording both in the journal (NNNN.restore-from / .restore-to), so
+        a restore cut off mid-write is recognised exactly by the next one (and only then)."""
+        for kind, data in (("restore-from", live), ("restore-to", payload)):
+            path = absolute(self.entry(target, kind), missing=True)
+            staging = path.with_name(path.name + ".tmp")
+            staging.write_bytes(data)
+            os.replace(staging, path)
+            if sha256(path.read_bytes()) != sha256(data):
+                raise ContextConflict(f"the journal could not record the restore of {target}")
+        return backend.write(file, payload)
+
+    def _resumed_restore(self, target, live):
+        """The bytes a recorded, cut-off restore of TARGET was writing, when LIVE is exactly that cut-off write;
+        else None."""
+        source = absolute(self.entry(target, "restore-from"), missing=True)
+        written = absolute(self.entry(target, "restore-to"), missing=True)
+        if not (source.exists() and written.exists()):
+            return None
+        before, payload = source.read_bytes(), written.read_bytes()
+        if live == payload or not _torn_write(before, payload, live):
+            return None
+        return payload
 
     def _published_bytes(self, target):
         published = absolute(self.entry(target, "published")).read_bytes()
