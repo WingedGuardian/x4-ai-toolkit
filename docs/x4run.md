@@ -125,11 +125,9 @@ agreement protects against recording a game launched by someone else from the sa
 
 ## Shared launch queue
 
-For agent-run tests, set `X4RUN_SHARED_CLAIMS` to the absolute path of the
-trusted shared `shared_claims.py` provider with X4 process detection. Use the
-same ledger and lock as the other launcher. The provider resolves its installed
-configuration by default, or accepts its existing `SHARED_CLAIMS_LEDGER` and
-`SHARED_CLAIMS_LOCK` environment settings.
+Managed tests require the machine-pinned shared `shared_claims.py` provider
+with X4 process detection. Use the same ledger and lock as the other launcher.
+If you set `X4RUN_SHARED_CLAIMS`, it must name the pinned provider.
 
 The queue records the approved mode, target, time and desktop. x4run waits for
 its turn, both ownership slots and a clear game-process check before handing off
@@ -145,8 +143,10 @@ joins that queue even without `X4RUN_SHARED_CLAIMS`. It refuses before any launc
 when the file is unreadable, when `X4RUN_SHARED_CLAIMS` names a different
 provider, when the provider resolves to a different ledger (for example through
 `SHARED_CLAIMS_LEDGER`: a private queue is not the queue), or when a copy in the
-default state folder disagrees with one in a moved `$X4RUN_STATE_DIR`. Without
-the file, x4run behaves as before.
+default state folder disagrees with one in a moved `$X4RUN_STATE_DIR`.
+Managed `x4run run` requires a separate toolkit installation, the machine
+pin, and the default state folder. Its journal lives outside the game and
+profile directories.
 
 A test that changes something before the launch and must undo it afterwards
 (for example a temporary live helper) takes its own turn in the same queue first

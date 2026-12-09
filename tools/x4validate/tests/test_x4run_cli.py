@@ -349,6 +349,17 @@ def test_an_unfinished_run_exits_2_and_names_the_recovery(tmp_path, capsys):
     assert {fake._classify(c.argv) for c in fake.calls} <= {"read"}   # nothing launched, nothing closed
 
 
+def test_a_managed_test_settles_a_finished_play_session_before_staging(tmp_path, capsys):
+    fake, store = _world(tmp_path)
+    store.begin(X.RunState(
+        run_id="past-player", approval=X.Approval("user", "play", "play", "main",
+                                                  "2026-11-24T10:00:00Z", True),
+        phase="running", process=make_proc(777), started_at="2026-11-24T10:00:01+00:00"))
+    assert _main(fake, store, _run_argv("--no-ready-check")) == 0
+    assert "record of the finished play session" in capsys.readouterr().out
+    assert not store.path.exists()
+
+
 @pytest.mark.parametrize("exc, text", [
     (X.UnapprovedLaunch("no approval recorded"), "no approval recorded"),
     (X.UnfinishedRun("a run record already exists"), "a run record already exists"),

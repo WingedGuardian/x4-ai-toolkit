@@ -52,6 +52,7 @@ from ._x4run import (
     RUN_MODES,
     COMMAND_TAIL_BYTES,
     FORGET_MIN_AGE_S,
+    _settle_play_record,
     forget,
     play,
     read_processes,
@@ -457,8 +458,11 @@ def _cmd_run(args, command, *, run, sleep, clock, game_root, store, ready_probe,
             if test_context is not None:
                 raise ValueError("a manifest and a supplied outer test context cannot be combined")
             if store.path.exists():
-                hint = _STARTING_HINT if _starting_record(store) else "use x4run stop or x4run forget"
-                raise UnfinishedRun(f"a run record already exists at {store.path}; {hint}")
+                previous = store.read()
+                if (previous is not None and (previous.approval.mode != "play"
+                        or previous.phase != "running" or previous.process is None)):
+                    hint = _STARTING_HINT if _starting_record(store) else "use x4run stop or x4run forget"
+                    raise UnfinishedRun(f"a run record already exists at {store.path}; {hint}")
             deployment = (Deployment.from_file(plan, root, store.folder) if plan is not None
                           else Deployment.observation(root, store.folder))
             try:
@@ -467,6 +471,12 @@ def _cmd_run(args, command, *, run, sleep, clock, game_root, store, ready_probe,
                 raise ValueError(f"save backup could not be verified: {exc}") from exc
             with _x4runqueue.shared_turn(approval, store.path, say=io.say, sleep=sleep,
                                          deployment=deployment) as (owner, verify_turn):
+                if store.path.exists():
+                    with store._locked():
+                        verify_turn()
+                        _settle_play_record(store, run, sleep, io.say)
+                    if store.path.exists():
+                        raise UnfinishedRun(f"the earlier run at {store.path} still needs x4run stop or forget")
                 deployment.use_turn(owner, verify_turn)
                 try:
                     deployment.stage()
