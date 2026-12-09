@@ -13,7 +13,7 @@ import stat
 import uuid
 from pathlib import Path
 
-from . import durable
+from . import durable, text_merge
 
 _is_reserved = getattr(os.path, "isreserved", lambda part: Path(part).is_reserved())
 
@@ -146,6 +146,11 @@ class Journal:
             raise ContextConflict(f"ordinary digest changed: {target}")
         intent = self.entry(target, "intent")
         durable.atomic_json(intent, self._intent(target))
+        if ordinary is not None:
+            # Kept so cleanup can undo only the test's lines if someone else edits this file too.
+            with self.entry(target, "published").open("xb", buffering=0) as out:
+                durable.write_all(out.fileno(), payload)
+                os.fsync(out.fileno())
         opened = False
         try:
             with backend.open(target, write=True, create=ordinary is None) as file:
@@ -222,9 +227,14 @@ class Journal:
         receipt = read_json(self.entry(target, "reverted"))
         expected = receipt.get("expected")
         ordinary, temporary = self.rows[target]
-        if (set(receipt) != {"target", "expected"} or receipt["target"] != str(target)
+        merge = receipt.get("merged")
+        if (set(receipt) - {"merged"} != {"target", "expected"} or receipt["target"] != str(target)
                 or (ordinary is None and expected is not None)
-                or (ordinary is not None and (not isinstance(expected, dict) or expected.get("sha256") != ordinary))):
+                or (merge is not None and (ordinary is None or temporary is None or not isinstance(merge, dict)
+                                           or not isinstance(expected, dict)
+                                           or merge.get("restored") != expected.get("sha256")))
+                or (ordinary is not None and merge is None
+                    and (not isinstance(expected, dict) or expected.get("sha256") != ordinary))):
             raise ContextConflict("restoration receipt does not match the approved original")
         published = self.entry(target, "publication")
         check = self.parking(target) if temporary is None else target
@@ -244,7 +254,7 @@ class Journal:
                 if self._needs_restore(target):
                     self._reverted(target, backend)
             return result
-        conflicts, completed = {}, {}
+        conflicts, completed, merged = {}, {}, []
         for target in reversed(tuple(self.rows)):
             authority()
             reverted = self.entry(target, "reverted")
@@ -254,15 +264,21 @@ class Journal:
                 if reverted.exists():
                     completed[str(target)] = self._reverted(target, backend)
                 else:
-                    current = self.restore_one(target, backend, baseline, authority, authorize)
-                    durable.atomic_json(reverted, {"target": str(target), "expected": current})
+                    current, merge = self.restore_one(target, backend, baseline, authority, authorize)
+                    receipt = {"target": str(target), "expected": current}
+                    if merge:
+                        receipt["merged"] = merge
+                    durable.atomic_json(reverted, receipt)
                     completed[str(target)] = current
+                if read_json(reverted).get("merged"):
+                    merged.append(str(target))
             except (OSError, ValueError, KeyError, RuntimeError) as exc:
                 conflicts[str(target)] = str(exc)
         current = observe()
         preserved = [p for p in difference(baseline, current) if p not in conflicts
                      and (p not in completed or completed[p] != current.get(p))]
         report = {"owner": self.owner, "run": self.run, "preserved": preserved, "conflicts": conflicts,
+                  "merged": sorted(merged),
                   "observed_changes": {p: {"before": baseline.get(p), "after": current.get(p)}
                                        for p in sorted(set(preserved) | conflicts.keys())}}
         if conflicts:
@@ -277,7 +293,7 @@ class Journal:
         if (current and current.get("sha256")) == ordinary:
             if temporary is None and self.parking(target).exists():
                 raise ContextConflict("the parked original is retained because its live path is occupied")
-            return baseline.get(str(target))
+            return baseline.get(str(target)), None
         publication = read_json(self.entry(target, "publication"))
         if temporary is None:
             if current is not None or publication.get("sha256") != ordinary:
@@ -292,7 +308,7 @@ class Journal:
             restored, _ = backend.capture(target)
             if (restored or {}).get("sha256") != ordinary:
                 raise ContextConflict("unparked file failed verification")
-            return restored
+            return restored, None
         if publication.get("sha256") != temporary:
             raise ContextConflict("publication does not match the approved temporary bytes")
         destination = self.archive(target) if ordinary is None else None
@@ -304,14 +320,31 @@ class Journal:
             if sha256(original) != ordinary:
                 raise ContextConflict("the retained original failed verification")
         with backend.open(target, write=destination is None, move=destination is not None) as file:
-            if backend.read(file)[0] != publication:
-                raise ContextConflict("file identity, bytes or metadata no longer match this publication")
+            observed, live = backend.read(file)
+            payload, merge = original if destination is None else None, None
+            if observed != publication:
+                if destination is not None or observed is None or observed.get("sha256") == temporary:
+                    # A deletion, replacement or metadata-only change is kept and reported, never merged.
+                    raise ContextConflict("file identity, bytes or metadata no longer match this publication")
+                payload = self._undo_test_lines(target, original, live)
+                merge = {"live": observed.get("sha256"), "restored": sha256(payload)}
             if destination is None:
-                restored = backend.write(file, original)
-                if restored.get("sha256") != ordinary:
-                    raise ContextConflict("restored original failed verification")
-                return restored
+                restored = backend.write(file, payload)
+                if restored.get("sha256") != sha256(payload):
+                    raise ContextConflict("restored file failed verification")
+                return restored, merge
             backend.move(file, destination)
         if (backend.capture(destination)[0] or {}).get("sha256") != temporary:
             raise ContextConflict("archived publication failed verification")
-        return None
+        return None, None
+
+    def _undo_test_lines(self, target, original, live):
+        """Someone else edited this file during the run: revert only the lines the test changed."""
+        published_path = absolute(self.entry(target, "published"))
+        published = published_path.read_bytes()
+        if sha256(published) != self.rows[target][1]:
+            raise ContextConflict("the retained test publication failed verification")
+        payload = text_merge.undo_test_edits(original, published, live)
+        if payload is None:
+            raise ContextConflict("another edit changed the same or neighbouring lines as the test; the live file is kept")
+        return payload
