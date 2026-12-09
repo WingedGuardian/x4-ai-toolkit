@@ -104,6 +104,20 @@ def _machine_setting(state_dir):
     return first
 
 
+def _declared(provider, approval):
+    """What the queue needs to know about this launch's files (user ruling 2026-12-08: a test lists the files it
+    changes so the queue backs them up). x4run's own journal covers everything it stages, so a test lists none;
+    a play session is marked as one. An older provider without the parameters gets neither."""
+    import inspect
+    try:
+        accepted = inspect.signature(provider.enqueue).parameters
+    except (TypeError, ValueError):
+        return {}
+    if "files" not in accepted or "kind" not in accepted:
+        return {}
+    return {"kind": "play"} if approval.mode == "play" else {"kind": "test", "files": []}
+
+
 def configured_provider(state_dir):
     """(provider path, required ledger or None), or (None, None) when this machine has no shared queue.
 
@@ -255,8 +269,8 @@ def shared_turn(approval, state_file, *, say, sleep, deployment=None, recovery=F
     claimed = False
     try:
         reason = "X4 temporary context recovery" if recovery else f"X4 {approval.mode} {approval.target}"
-        ticket = provider.enqueue(owner, reason,
-                                  os.getpid(), approval.desktop, approved_at=approval.recorded_at, path=ledger)
+        ticket = provider.enqueue(owner, reason, os.getpid(), approval.desktop, approved_at=approval.recorded_at,
+                                  path=ledger, **_declared(provider, approval))
         say(f"queued X4 launch {ticket['ticket']} (position {ticket['position']})")
         previous = None
         waits = 0

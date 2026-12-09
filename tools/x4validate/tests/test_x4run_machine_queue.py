@@ -131,3 +131,23 @@ def test_observing_from_an_outer_turn_rechecks_that_turn_generation(tmp_path, mo
         turn["claimed_at"] = "different turn"
         with pytest.raises(ValueError, match="outer queue turn changed"):
             assert_turn()
+
+
+def test_a_test_declares_no_files_and_a_play_session_says_so_when_the_queue_asks():
+    """User ruling 2026-12-08: the queue refuses a test that does not list its files. x4run's own journal covers
+    what it stages, so it lists none; an older queue without the parameters gets the old call."""
+    class Current:
+        def enqueue(self, owner, reason, pid, desktop, approved_at=None, session=None, path=None, now=None,
+                    alive=None, files=None, kind="test"):
+            pass
+
+    class Older:
+        def enqueue(self, owner, reason, pid, desktop, approved_at=None, session=None, path=None):
+            pass
+
+    run = SimpleNamespace(mode="load-save")
+    play = SimpleNamespace(mode="play")
+    assert queue._declared(Current(), run) == {"kind": "test", "files": []}
+    assert queue._declared(Current(), play) == {"kind": "play"}
+    assert queue._declared(Older(), run) == {}
+    assert queue._declared(Older(), play) == {}
