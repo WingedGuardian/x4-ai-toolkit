@@ -137,6 +137,24 @@ class DeclaredFiles:
     def _entry(self, index, kind):
         return self.folder / f"{index:04d}.{kind}"
 
+    def _journal(self, index, kind):
+        """A journal copy's bytes. Unreadable (missing, denied) is FINAL, never retried forever (re-review N3)."""
+        try:
+            return self._entry(index, kind).read_bytes()
+        except OSError as exc:
+            raise DeclaredConflict(f"the journal's {kind} copy cannot be read ({exc}); the live file is kept")
+
+    def _copies(self, index, kind):
+        return sorted(self.folder.glob(f"{index:04d}.{kind}*"), key=lambda path: path.stat().st_mtime_ns)
+
+    def _keep_copy(self, index, kind, data):
+        """Keep DATA as NNNN.KIND; when an earlier attempt kept different bytes there, beside it, named by hash."""
+        path = self._entry(index, kind)
+        if path.exists() and _sha(path.read_bytes()) != _sha(data):
+            path = path.with_name(f"{path.name}.{_sha(data)[:12]}")
+        _keep(path, data)
+        return path
+
     # ------------------------------------------------------------------ lifecycle
     @classmethod
     def capture(cls, folder, owner, run, files, game_files=()):
@@ -180,7 +198,9 @@ class DeclaredFiles:
     def restored(self):
         return self._load("restored")
 
-    def restore(self):
+    def restore(self, give_up=False):
+        """GIVE_UP (the user's decision only, `restore --give-up`): a file that still fails with an OS error is
+        recorded under "kept" instead of retried, so the turn can be released (4.5.0 re-review N3)."""
         done = self.restored()
         if done is not None:
             return done
@@ -201,7 +221,10 @@ class DeclaredFiles:
             except DeclaredConflict as exc:            # a deliberate refusal: final, the live file is kept
                 report["kept"][str(path)] = str(exc)
             except OSError as exc:                     # a sharing violation, a full disk: retryable, nothing final
-                retry[str(path)] = str(exc)
+                if give_up:
+                    report["kept"][str(path)] = "given up by the user after: {}".format(exc)
+                else:
+                    retry[str(path)] = str(exc)
         if retry:
             # Not recorded as restored (4.5.0 review B5): the turn stays held and the hold on game files stays on
             # until a later restore finishes; files already put back read as unchanged then.
@@ -216,11 +239,16 @@ class DeclaredFiles:
         current = _read(path)
         current_sha = None if current is None else _sha(current)
         if current_sha == original_sha:
-            report["unchanged"].append(name)
+            earlier = self._copies(index, "before-restore")
+            if earlier:                                # a retry after an earlier attempt already put it back
+                report["restored"].append(name)
+                report["before_restore"][name] = str(earlier[-1])
+            else:
+                report["unchanged"].append(name)
             return
         original = None
         if original_sha is not None:
-            original = self._entry(index, "original").read_bytes()
+            original = self._journal(index, "original")
             if _sha(original) != original_sha:
                 raise DeclaredConflict("the journal's original copy failed verification; the live file is kept")
         if published_sha == "unsealed" or current_sha == published_sha:
@@ -228,8 +256,7 @@ class DeclaredFiles:
             if published_sha == "unsealed" and current is not None:
                 # Unsealed: nothing proves the live bytes are the test's alone (another session may have edited the
                 # file during a --hold), so keep them before replacing (4.5.0 review B4).
-                _keep(self._entry(index, "before-restore"), current)
-                report["before_restore"][name] = str(self._entry(index, "before-restore"))
+                report["before_restore"][name] = str(self._keep_copy(index, "before-restore", current))
             if original is None:
                 self._retire(index, path, current, current_sha, report)
             else:
@@ -240,7 +267,7 @@ class DeclaredFiles:
             raise DeclaredConflict("deleted by someone else during the run; nothing is recreated")
         if original is None or published_sha is None:
             raise DeclaredConflict("created or deleted by the test and then changed by someone else; the live file is kept")
-        published = self._entry(index, "published").read_bytes()
+        published = self._journal(index, "published")
         if _sha(published) != published_sha:
             raise DeclaredConflict("the journal's copy of the test's version failed verification; the live file is kept")
         if not all(text_merge.is_text(data) for data in (original, published, current)):
@@ -257,17 +284,21 @@ class DeclaredFiles:
         current = _read(path)
         current_sha = None if current is None else _sha(current)
         if current_sha == original_sha:
-            report["unchanged"].append(str(path))
+            earlier = self._copies(index, "after-run")
+            if earlier:                                # a retry after an earlier attempt already reset it (N8)
+                report["reset"].append(str(path))
+                report["after_run"][str(path)] = str(earlier[-1])
+            else:
+                report["unchanged"].append(str(path))
             return
         if current is not None:
-            _keep(self._entry(index, "after-run"), current)
-            report["after_run"][str(path)] = str(self._entry(index, "after-run"))
+            report["after_run"][str(path)] = str(self._keep_copy(index, "after-run", current))
         if original_sha is None:
             if _sha(_read(path) or b"") != current_sha:
                 raise DeclaredConflict("changed while being reset; the live file is kept")
             path.unlink()
         else:
-            original = self._entry(index, "original").read_bytes()
+            original = self._journal(index, "original")
             if _sha(original) != original_sha:
                 raise DeclaredConflict("the journal's original copy failed verification; the live file is kept")
             _replace(path, original, current_sha)

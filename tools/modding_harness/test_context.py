@@ -310,7 +310,8 @@ class Journal:
                      and (p not in completed or completed[p] != current.get(p))]
         report = {"owner": self.owner, "run": self.run, "preserved": preserved, "conflicts": conflicts,
                   "merged": sorted(merged),
-                  "reset": sorted(str(target) for target in self.reset if self.entry(target, "after-run").exists()),
+                  "reset": sorted(str(target) for target in self.reset
+                                  if any(self.path.glob(self.entry(target, "after-run").name + "*"))),
                   "observed_changes": {p: {"before": baseline.get(p), "after": current.get(p)}
                                        for p in sorted(set(preserved) | conflicts.keys())}}
         if conflicts:
@@ -357,11 +358,12 @@ class Journal:
             observed, live = backend.read(file)
             payload, merge = original if destination is None else None, None
             if observed != publication and target in self.reset and observed is not None:
-                kept = absolute(self.entry(target, "after-run"), missing=True)
-                if not kept.exists():
-                    kept.write_bytes(live)
-                if sha256(kept.read_bytes()) != sha256(live):
-                    raise ContextConflict("the run's copy of a reset file could not be kept in the journal")
+                self._keep_copy(target, "after-run", live)
+            elif (observed != publication and destination is None and observed is not None
+                  and self._cut_off_restore(target, original, live)):
+                # An earlier restore of this file was cut off mid-write (original[:k] + payload[k:]): finish it
+                # (4.5.0 re-review N4). The cut-off bytes are kept in the journal first.
+                self._keep_copy(target, "interrupted-restore", live)
             elif observed != publication:
                 if destination is not None or observed is None or observed.get("sha256") == temporary:
                     # A deletion, replacement or metadata-only change is kept and reported, never merged.
@@ -402,15 +404,38 @@ class Journal:
                 # over it.
                 raise ContextConflict("the test's write was interrupted and the live file is no longer that partial "
                                       "write; it is kept for a manual check")
-            kept = absolute(self.entry(target, "interrupted"), missing=True)
-            if not kept.exists():
-                kept.write_bytes(live)
-            if sha256(kept.read_bytes()) != sha256(live):
-                raise ContextConflict("the interrupted publication could not be kept in the journal")
+            self._keep_copy(target, "interrupted", live)
             restored = backend.write(file, original)
         if restored.get("sha256") != ordinary:
             raise ContextConflict("restored file failed verification")
         return restored
+
+    def _keep_copy(self, target, kind, data):
+        """Keep DATA as NNNN.KIND in the journal; when an earlier attempt kept different bytes there, beside it, named
+        by hash, so a second rewrite never turns into a permanent conflict (4.5.0 re-review N8)."""
+        path = absolute(self.entry(target, kind), missing=True)
+        if path.exists() and sha256(path.read_bytes()) != sha256(data):
+            path = path.with_name(f"{path.name}.{sha256(data)[:12]}")
+        if not path.exists():
+            path.write_bytes(data)
+        if sha256(path.read_bytes()) != sha256(data):
+            raise ContextConflict(f"the journal could not keep a copy of {target}")
+        return path
+
+    def _cut_off_restore(self, target, original, live):
+        """LIVE is a restore of ORIGINAL over the test's bytes that was cut off part-way. The test's own bytes
+        unchanged (a metadata-only change) are not: that stays a conflict, as the contract says."""
+        try:
+            published = self._published_bytes(target)
+        except (OSError, ContextConflict):
+            return False
+        return live != published and _torn_write(published, original, live)
+
+    def _published_bytes(self, target):
+        published = absolute(self.entry(target, "published")).read_bytes()
+        if sha256(published) != self.rows[target][1]:
+            raise ContextConflict("the retained test publication failed verification")
+        return published
 
     def _undo_test_lines(self, target, original, live):
         """Someone else edited this file during the run: revert only the lines the test changed."""
