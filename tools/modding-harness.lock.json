@@ -1,7 +1,7 @@
 {
   "v": 1,
   "project": "modding-agent-harness",
-  "revision": "b7feb8b45367bbd1538290b68108b89ac8be18b2",
+  "revision": "c1fcf509b673f36aa8899f923d8544889f2993f4",
   "api_version": 1,
   "files": {
     "tools/modding_harness/LICENSE": "07a5c5e4aac6c4eda67565a716c8f4967dc318abe03098e5dee6a8fa7672d619",
@@ -10,7 +10,7 @@
     "tools/modding_harness/charter.py": "671684e02bceaab723d4f5ef5a56b57121ceb4875e2270c2a4884dd590e17237",
     "tools/modding_harness/context_windows.py": "17ea8fc7fc3594a3802d1eac153d2d4f5b0c5a894845a18835349254aa15b23a",
     "tools/modding_harness/contracts.py": "306a5bb0cf7fc8cb02a51b9919a3200e1a647675b579141abd3e06b152b8a5ec",
-    "tools/modding_harness/declared_context.py": "9974f88694dc82b002ce528bad8e258f825a8f87b53daa97b1da78869c847647",
+    "tools/modding_harness/declared_context.py": "a04b71d160de6fe698d200fb744b1172c2277cd135da116d3ffcc92553ba4939",
     "tools/modding_harness/detached.py": "a3750e89db0d950af5bfcb833e1503a09c5f9afe8dc4e64af2e189bfeb49c225",
     "tools/modding_harness/discovery.py": "05e335477d7ea707436606bde533c1197f43608ff1fdd1bd52ecd936b488ae4e",
     "tools/modding_harness/dispatch.py": "d44dc3e5a4f70a59e8a175c44cf7b6243be1a64ce1399c3845d185ae3231bdf2",

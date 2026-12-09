@@ -15,6 +15,12 @@ protection as a toolkit's own launcher by listing the files it will change:
      keep the original in the journal and report it for a manual fix.
    Without a seal (the runner stopped before launch, so the game never ran on these
    files) the originals are put back.
+4. GAME files (`game_files=`, user ruling 2026-12-09): files the test's game itself rewrites
+   during the run (SkyrimNet's settings while the test plays, for example). Every change to
+   them belongs to the run, so restore puts the original back whatever changed it; the live
+   version is first kept in the journal (`NNNN.after-run`) and named under "reset", so an
+   edit someone made there during the run can still be recovered by hand. Saves are not
+   meant to be listed here.
 
 restore() is idempotent: a second call returns the recorded report. Reports name every
 file in exactly one of unchanged / restored / merged / removed / kept.
@@ -119,12 +125,14 @@ class DeclaredFiles:
 
     # ------------------------------------------------------------------ lifecycle
     @classmethod
-    def capture(cls, folder, owner, run, files):
+    def capture(cls, folder, owner, run, files, game_files=()):
         if not owner or not isinstance(run, str) or re.fullmatch(r"[A-Za-z0-9._-]{1,80}", run) is None:
             raise DeclaredConflict("a declared-files context needs an owner and a plain run id")
-        paths = [_absolute(path) for path in files]
+        game = [_absolute(path) for path in game_files]
+        paths = [_absolute(path) for path in files] + game
         if len({os.path.normcase(str(p)) for p in paths}) != len(paths):
             raise DeclaredConflict("a file is declared twice")
+        game = set(game)
         context = cls(folder)
         context.folder.mkdir(parents=True)          # a fresh folder per run; an existing one refuses
         rows = []
@@ -132,7 +140,10 @@ class DeclaredFiles:
             data = _read(path)
             if data is not None:
                 _keep(context._entry(index, "original"), data)
-            rows.append({"path": str(path), "original": None if data is None else _sha(data)})
+            row = {"path": str(path), "original": None if data is None else _sha(data)}
+            if path in game:
+                row["game"] = True
+            rows.append(row)
         context._record("manifest", {"version": VERSION, "owner": owner, "run": run, "files": rows})
         return context
 
@@ -161,12 +172,15 @@ class DeclaredFiles:
         sealed = self._load("sealed")
         published = {row["path"]: row["published"] for row in (sealed or {}).get("files", [])}
         report = {"owner": manifest["owner"], "run": manifest["run"], "sealed": sealed is not None,
-                  "unchanged": [], "restored": [], "merged": [], "removed": [], "kept": {},
+                  "unchanged": [], "restored": [], "merged": [], "removed": [], "reset": [], "kept": {},
                   "left_directories": []}
         for index, row in enumerate(manifest["files"]):
             path, original_sha = Path(row["path"]), row["original"]
             try:
-                self._restore_one(index, path, original_sha, published.get(row["path"], "unsealed"), report)
+                if row.get("game"):
+                    self._reset(index, path, original_sha, report)
+                else:
+                    self._restore_one(index, path, original_sha, published.get(row["path"], "unsealed"), report)
             except (OSError, DeclaredConflict) as exc:
                 report["kept"][str(path)] = str(exc)
         self._record("restored", report)
@@ -207,6 +221,26 @@ class DeclaredFiles:
                                    " the live file is kept")
         _replace(path, merged, current_sha)
         report["merged"].append(name)
+
+    def _reset(self, index, path, original_sha, report):
+        """A game file: every change during the run is the run's. Keep the live copy, then put the original back."""
+        current = _read(path)
+        current_sha = None if current is None else _sha(current)
+        if current_sha == original_sha:
+            report["unchanged"].append(str(path))
+            return
+        if current is not None:
+            _keep(self._entry(index, "after-run"), current)
+        if original_sha is None:
+            if _sha(_read(path) or b"") != current_sha:
+                raise DeclaredConflict("changed while being reset; the live file is kept")
+            path.unlink()
+        else:
+            original = self._entry(index, "original").read_bytes()
+            if _sha(original) != original_sha:
+                raise DeclaredConflict("the journal's original copy failed verification; the live file is kept")
+            _replace(path, original, current_sha)
+        report["reset"].append(str(path))
 
     def _retire(self, index, path, current, current_sha, report):
         """A file the test created: keep a verified copy in the journal, then remove the live one."""
