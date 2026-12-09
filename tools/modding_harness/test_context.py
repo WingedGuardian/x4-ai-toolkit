@@ -344,7 +344,11 @@ class Journal:
         published = published_path.read_bytes()
         if sha256(published) != self.rows[target][1]:
             raise ContextConflict("the retained test publication failed verification")
+        changed = "the live file no longer matches this publication"
+        if not all(text_merge.is_text(data) for data in (original, published, live)):
+            raise ContextConflict(f"{changed} and is not line-mergeable text; the live file is kept")
         payload = text_merge.undo_test_edits(original, published, live)
         if payload is None:
-            raise ContextConflict("another edit changed the same or neighbouring lines as the test; the live file is kept")
+            raise ContextConflict(f"{changed}: another edit changed the same or neighbouring lines as the test;"
+                                  " the live file is kept")
         return payload

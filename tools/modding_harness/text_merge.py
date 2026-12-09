@@ -33,6 +33,11 @@ def _hunks(base, other):
     return [(i1, i2, other[j1:j2]) for tag, i1, i2, j1, j2 in matcher.get_opcodes() if tag != "equal"]
 
 
+def is_text(data: bytes) -> bool:
+    """True for UTF-8 text without NUL bytes, the only content this module merges."""
+    return _lines(data) is not None
+
+
 def undo_test_edits(original: bytes, published: bytes, current: bytes):
     """Return CURRENT with the test's edits reverted, or None when that is not clean."""
     texts = [_lines(data) for data in (original, published, current)]
