@@ -10,6 +10,8 @@ notes remain evidence to review; do not turn unclassified notes into standing or
 
 Before every game launch or restart you start (normal, menu-only, headless, background, probe, smoke, E2E), ask approval for that specific launch and wait. Name the game, mode, desktop/focus impact and test profile/save; for each headless session ask which desktop, never reusing a prior choice. Approval of development, deployment, test plans or batches, resource exemptions, earlier launches and "continue" do not count; no launches inside test scripts. If work delays an approved launch, reconfirm just before it. Without approval, continue offline work. Exception: a safe retry of the same run (failed fast and harmlessly, cause fixed and verified; `x4-probe` skill).
 
+**Start X4 only with `x4run`** (shared launch queue, test backups); never write or run anything else that starts it.
+
 ## What This Is
 
 An AI-assisted X4 (v7.x–v9.x) modding workspace. The goal is coordinated multi-file XML
