@@ -203,7 +203,7 @@ def shared_turn(approval, state_file, *, say, sleep, deployment=None, recovery=F
     # env-ok: a per-run handoff from the outer queue holder that started this process, not configuration
     outer = os.getenv(OWNER_ENV)
     if outer:
-        if deployment is not None:
+        if deployment is not None and not deployment.observing:
             raise ValueError("the temporary deployment must acquire its own queue turn")
         # An outer holder (for example a test that swaps the helper and must restore it before anyone else
         # launches) already owns both slots: run under its claim, renew it, never queue and never release it.
@@ -221,7 +221,28 @@ def shared_turn(approval, state_file, *, say, sleep, deployment=None, recovery=F
         provider.touch(outer, path=ledger)
         say(f"running under the shared ownership of {outer}; it keeps both slots after this run")
         try:
-            yield _no_play_binding(say, f"the outer holder {outer} keeps its own claim")
+            if deployment is None:
+                yield _no_play_binding(say, f"the outer holder {outer} keeps its own claim")
+            else:
+                def fingerprint():
+                    book = provider.Ledger(ledger)
+                    if not book.trusted():
+                        raise ValueError("the outer queue turn cannot be verified")
+                    keys = ("owner", "kind", "pid", "pid_start", "claimed_at", "reason")
+                    return tuple(tuple((book.details(slot) or {}).get(key) for key in keys) for slot in SLOTS)
+
+                pinned = fingerprint()
+                if pinned[0] != pinned[1] or pinned[0][:2] != (outer, "process"):
+                    raise ValueError("the outer slots do not identify the same queued turn")
+
+                def assert_turn():
+                    if provider.running_games() or fingerprint() != pinned:
+                        raise ValueError("the observed test's outer queue turn changed or a game is running")
+                    for slot in SLOTS:
+                        provider.check(slot, outer, path=ledger)
+
+                assert_turn()
+                yield outer, assert_turn
         finally:
             try:
                 provider.touch(outer, path=ledger)

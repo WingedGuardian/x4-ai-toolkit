@@ -794,6 +794,8 @@ def start(game_root: Path, approval: Approval | None, store: StateStore, *,
     try:
         _x4testcontext.check_launch(store.folder, game_root, test_context,
                                     default_folder=_x4runqueue._default_dir())
+        if protect_saves and test_context is None:
+            raise ValueError("a managed X4 test needs a prepared test context")
         if test_context is not None and store.read() != state:
             raise ValueError("the starting run record changed during the final context check")
     except Exception as exc:  # Outcome is definite here. Steam has not been called.

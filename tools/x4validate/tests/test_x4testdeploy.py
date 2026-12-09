@@ -122,3 +122,23 @@ def test_recovery_finishes_an_interrupted_cleanable_deployment(demo, monkeypatch
     assert _x4runcli.main(["context", "recover"], store=store, game_root=game) == 0
     assert current.read_bytes() == b"ordinary"
     assert (journal / "restored.json").is_file()
+
+
+def test_run_without_a_deployment_still_fences_the_selected_profile(demo, monkeypatch):
+    game, store, args, _, config, _, _, _ = demo
+    cut = args.index("--test-context")
+    args = args[:cut] + args[cut + 2:]
+
+    def cycle(*args, test_context, **kwargs):
+        assert test_context.observing
+        assert test_context.journal.rows == {}
+        test_context.verify_launch(game)
+        config.write_bytes(b"independent edit")
+        with pytest.raises(ValueError, match="prepared test input changed"):
+            test_context.verify_launch(game)
+        return CycleReport(False, False, None, None, ("synthetic pre-launch refusal",), False)
+
+    monkeypatch.setattr(_x4runcli, "run_cycle", cycle)
+    assert _x4runcli.main(args, store=store, game_root=game) == 2
+    assert config.read_bytes() == b"independent edit"
+    assert not (store.folder / "test-context.json").exists()

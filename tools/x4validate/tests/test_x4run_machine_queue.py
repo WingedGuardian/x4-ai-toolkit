@@ -103,3 +103,31 @@ def test_a_queue_program_without_the_machine_pin_is_refused(tmp_path, monkeypatc
         with queue.shared_turn(approval, tmp_path / "state.json", say=events.append, sleep=lambda s: None):
             events.append("ran")
     assert events == []
+
+
+def test_observing_from_an_outer_turn_rechecks_that_turn_generation(tmp_path, monkeypatch):
+    shared = tmp_path / "shared.json"
+    shared.write_text("{}", encoding="utf-8")
+    _setting(tmp_path, tmp_path / "claims.py", shared)
+    monkeypatch.delenv(queue.PROVIDER_ENV, raising=False)
+    monkeypatch.setenv(queue.OWNER_ENV, "outer")
+    turn = {"owner": "outer", "kind": "process", "reason": "queued launch: offline fixture",
+            "pid": 23, "pid_start": "before", "claimed_at": "first"}
+    checks = []
+    provider = SimpleNamespace(
+        ledger_path=lambda: shared, write_ledger_path=lambda *args: shared, running_games=lambda: [],
+        status=lambda path: [{"slot": slot, "owner": "outer"} for slot in queue.SLOTS],
+        Ledger=lambda path: SimpleNamespace(details=lambda slot: turn, trusted=lambda: True),
+        check=lambda slot, owner, **kwargs: checks.append(slot), touch=lambda *args, **kwargs: None,
+    )
+    monkeypatch.setattr(queue, "_provider", lambda _: provider)
+    approval = SimpleNamespace(mode="menu-only", target="menu", desktop="main", recorded_at="t")
+    deployment = SimpleNamespace(observing=True)
+    with queue.shared_turn(approval, tmp_path / "state.json", say=lambda _: None, sleep=lambda _: None,
+                           deployment=deployment) as (owner, assert_turn):
+        assert owner == "outer"
+        assert_turn()
+        assert set(checks) == set(queue.SLOTS)
+        turn["claimed_at"] = "different turn"
+        with pytest.raises(ValueError, match="outer queue turn changed"):
+            assert_turn()

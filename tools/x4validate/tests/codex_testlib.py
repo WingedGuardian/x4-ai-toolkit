@@ -163,7 +163,8 @@ def run_adapter(env, payload, event="pre_tool_use", shell="powershell", adapter=
         require_native_codex(REPO)
     data = raw if raw is not None else json.dumps(payload).encode("utf-8")
     r = subprocess.run([sys.executable, str(adapter), event], input=data, capture_output=True,
-                       env=dict(env, X4_CODEX_SHELL=shell), timeout=180)
+                       env=dict(env, X4_CODEX_SHELL=shell), timeout=180,
+                       creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     lines = r.stdout.decode("utf-8").splitlines()
     assert r.returncode == 0 and len(lines) == 1 and lines[0].startswith("X4OK"), (r.returncode, r.stdout, r.stderr)
     return parse_output(lines[0][len("X4OK"):].encode("utf-8"))

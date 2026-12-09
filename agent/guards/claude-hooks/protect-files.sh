@@ -326,8 +326,10 @@ x4_hook_root_holds_toolkit() {
 x4_canon_memo "$FILE_PATH"; _hk_c="$_X4_CANON_RESULT"; _hk_hit=""; _hk_real=""
 for _hk_p in "$_NP" "$_hk_c"; do
   case "$_hk_p" in
-    */.claude/test-context-approvals|*/.claude/test-context-approvals/*|.claude/test-context-approvals|.claude/test-context-approvals/*)
-      deny "BLOCKED: $FILE_PATH is a native X4 test context approval receipt or its directory."; return 0 ;;
+    */.claude/test-context-approvals|*/.claude/test-context-approvals/*|.claude/test-context-approvals|.claude/test-context-approvals/*|\
+    */.claude/test-context-runs|*/.claude/test-context-runs/*|.claude/test-context-runs|.claude/test-context-runs/*|\
+    */x4-toolkit/x4run/test-context.json|x4-toolkit/x4run/test-context.json)
+      deny "BLOCKED: $FILE_PATH is a native X4 test context approval receipt, recovery record or its directory."; return 0 ;;
     */.opencode/plugins/x4guard.js|.opencode/plugins/x4guard.js) _hk_hit=1; break ;;
     */.claude/hooks/*|*/.codex/hooks/*|*/.opencode/hooks/*|.claude/hooks/*|.codex/hooks/*|.opencode/hooks/*) ;;
     *) continue ;;

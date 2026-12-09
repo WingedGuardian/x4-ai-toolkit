@@ -225,10 +225,6 @@ def _validate_plan(plan, root, roots, session):
     return config, fixture, journal
 
 
-def _root():
-    return Path(__file__).resolve().parents[2]
-
-
 def request(payload, shell, command, verdict, deadline):
     """Issue authority only from the guarded native command and qualified user evidence."""
     if shell != "powershell" or not isinstance(command, str):
@@ -240,8 +236,13 @@ def request(payload, shell, command, verdict, deadline):
     import save_policy
 
     try:
+        # A deployed hook can live in the game root while the approved tools and
+        # their journals live in the separately configured toolkit.
+        resolved = save_policy.LAST_ROOTS or save_policy.read_roots(deadline)
+        keys = ("toolkit", "game", "profile", "mods")
+        roots = {key: save_policy.native(resolved[key]) for key in keys if resolved.get(key)}
+        root = _plain(roots["toolkit"])
         runtime = _plain(match[2])
-        root = _root()
         if runtime != root / "tools/x4_harness/context_approval.py":
             raise ValueError("the request is for a different toolkit's approval program")
         python = _plain(match[1])
@@ -249,7 +250,6 @@ def request(payload, shell, command, verdict, deadline):
             raise ValueError("the request does not name an existing Python executable")
         manifest = _plain(match[3])
         plan = _json(manifest)
-        roots = save_policy.LAST_ROOTS or save_policy.read_roots(deadline)
         if plan.get("version") == 2:
             journal = validate_deployment(plan, root, roots, payload.get("session_id"))
             if journal.exists() or reservation_path(plan, root).exists():

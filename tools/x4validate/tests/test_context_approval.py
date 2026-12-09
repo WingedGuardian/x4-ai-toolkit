@@ -1,6 +1,7 @@
 """Scoped test context grants using synthetic native hook evidence."""
 import hashlib
 import json
+import shutil
 import sys
 import time
 from datetime import datetime, timezone
@@ -9,7 +10,7 @@ from pathlib import Path
 import pytest
 
 from _layout import require_repo
-from codex_testlib import make_sandbox
+from codex_testlib import HAS_PWSH, HOOKS, make_sandbox, native as codex_envelope, run_adapter
 
 require_repo("agent/guards/claude-hooks/context_approval.py", module_level=True,
              why="test context approval source")
@@ -25,9 +26,14 @@ def sha(data):
 
 
 @pytest.fixture
-def case(tmp_path, monkeypatch):
-    _, root, _ = make_sandbox(tmp_path)
-    game = tmp_path / "game"
+def sandbox(tmp_path):
+    return make_sandbox(tmp_path)
+
+
+@pytest.fixture
+def case(sandbox, tmp_path, monkeypatch):
+    _, root, env = sandbox
+    game = Path(env["X4_GAME"])
     profiles = tmp_path / "profiles"
     profiles.mkdir()
     normal = profiles / "123"
@@ -47,14 +53,15 @@ def case(tmp_path, monkeypatch):
     manifest.write_text(json.dumps(plan), encoding="utf-8")
     transcript = tmp_path / "host.jsonl"
     payload = {"session_id": plan["session"], "transcript_path": str(transcript)}
-    monkeypatch.setattr(approval, "_root", lambda: root)
-    monkeypatch.setattr(save_policy, "LAST_ROOTS", {"profile": str(normal), "game": str(game)})
+    monkeypatch.setattr(save_policy, "LAST_ROOTS", {
+        "toolkit": str(root), "profile": str(normal), "game": str(game), "mods": env["X4_MODS"],
+    })
     launcher = tmp_path / "python.exe"
     launcher.touch()
     program = root / "tools/x4_harness/context_approval.py"
     program.parent.mkdir()
     (root / ".claude").mkdir()
-    program.touch()
+    shutil.copy2(ROOT / "tools/x4_harness/context_approval.py", program)
     command = f"& '{launcher.as_posix()}' -B '{program.as_posix()}' request '{manifest.as_posix()}'"
     return plan, manifest, root, payload, command
 
@@ -106,7 +113,7 @@ def test_native_grant_issues_one_receipt(case):
         approval.ready(plan, root, when=time.time() + approval.MAX_AGE + 1)
 
 
-def test_deployment_grant_binds_the_source_and_exact_operations(case):
+def deployment_case(case):
     old, manifest, root, payload, command = case
     roots = save_policy.LAST_ROOTS
     game = Path(roots["game"])
@@ -122,7 +129,13 @@ def test_deployment_grant_binds_the_source_and_exact_operations(case):
                 {"target": str(target), "source": str(source), "ordinary": None,
                  "temporary": sha(source.read_bytes())}]}
     manifest.write_text(json.dumps(plan), encoding="utf-8")
-    case = plan, manifest, root, payload, command
+    return plan, manifest, root, payload, command
+
+
+def test_deployment_grant_binds_the_source_and_exact_operations(case):
+    case = deployment_case(case)
+    plan, _, root, _, _ = case
+    target = Path(plan["entries"][0]["target"])
     native(case, text="yes")
     verdict = request(case)
     assert verdict["decision"] == "ask", verdict
@@ -138,6 +151,29 @@ def test_deployment_grant_binds_the_source_and_exact_operations(case):
     with pytest.raises(ValueError, match="outside the exact deployment approval"):
         grant.deployment(target, "move", root / "other.xml")
     assert not grant.covers(target, "write", None, "direct terminal write")
+
+
+@pytest.mark.skipif(not HAS_PWSH, reason="a native PowerShell hook is required")
+def test_installed_codex_hook_issues_grant_in_configured_toolkit(case, sandbox):
+    case = deployment_case(case)
+    plan, _, root, payload, command = case
+    game = Path(plan["game"])
+    hooks = game / ".codex/hooks"
+    shutil.copytree(HOOKS, hooks, ignore=shutil.ignore_patterns("__pycache__"))
+    _, _, env = sandbox
+    env = dict(env, X4_PROFILE=plan["normal_profile"], X4_SAVES=str(Path(plan["normal_profile"]) / "save"),
+               X4_MODS=save_policy.LAST_ROOTS["mods"])
+    envelope = {**codex_envelope("bash_powershell", game, command=command), **payload}
+    native(case, text="yes")
+    decision, reason = run_adapter(env, envelope, adapter=hooks / "codex_adapter.py")
+    assert decision == "ask" and approval.digest(plan) in reason, (decision, reason)
+    _, receipt = approval.paths(plan, root)
+    assert not receipt.exists()
+    native(case)
+    decision, reason = run_adapter(env, envelope, adapter=hooks / "codex_adapter.py")
+    assert decision == "allow", (decision, reason)
+    assert approval.ready(plan, root) == approval.paths(plan, root)[0]
+    assert not (game / ".claude/test-context-approvals").exists()
 
 
 @pytest.mark.parametrize("case_change", ["live_config_changed", "fixture_present", "other_session", "changed_payload"])

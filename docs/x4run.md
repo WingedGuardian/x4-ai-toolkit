@@ -162,6 +162,13 @@ is running.
 
 ### Temporary X4 settings and fixtures
 
+Every managed `x4run run` prepares a test context at the head of the machine
+launch queue and checks it just before forwarding the Steam request. A run
+without a temporary deployment records the selected profile's identity and
+configuration inputs and leaves any changes to those inputs live. Select
+the numeric test profile before starting a test. Ordinary player launches
+through `x4run play` still refuse while any test context is active.
+
 For source-backed temporary deployments on Windows NTFS, use the installed
 toolkit's deploy planner before requesting launch approval. For example, a
 request can name a separate test profile and an exact set of loose files.

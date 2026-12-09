@@ -428,17 +428,12 @@ def _cmd_run(args, command, *, run, sleep, clock, game_root, store, ready_probe,
         if _paths.profile() != test_context.profile:
             io.err("x4run: refused: prepared context must match the selected X4 profile")
             return 2
-    def make_loader():
-        if not automatic_load:
-            return None
-        return _x4runload.SaveLoader(root, store.folder, approval, timeout=args.ready_timeout,
-                                     clock=clock, sleep=sleep, seta=getattr(args, "seta", False))
-
     plan = getattr(args, "test_context", None)
     world_loader = None
-    if plan is None:
+    if automatic_load:
         try:
-            world_loader = make_loader()
+            world_loader = _x4runload.SaveLoader(root, store.folder, approval, timeout=args.ready_timeout,
+                                                 clock=clock, sleep=sleep, seta=getattr(args, "seta", False))
         except (OSError, ValueError) as exc:
             io.err(f"x4run: refused: {exc}; nothing was started")
             return 2
@@ -453,22 +448,29 @@ def _cmd_run(args, command, *, run, sleep, clock, game_root, store, ready_probe,
                                protect_saves=True, world_loader=loader, test_context=context)
 
     try:
-        if plan is None:
+        if test_context is not None and plan is None:
             with _x4runqueue.shared_turn(approval, store.path, say=io.say, sleep=sleep):
                 report = cycle(test_context, world_loader)
         else:
             from ._x4testdeploy import Deployment
 
-            if test_context is not None or store.path.exists():
-                raise ValueError("temporary deployment requires an idle driver with no supplied outer context")
-            deployment = Deployment.from_file(plan, root, store.folder)
-            _x4runsaves.resolve(root, store.folder)
+            if test_context is not None:
+                raise ValueError("a manifest and a supplied outer test context cannot be combined")
+            if store.path.exists():
+                hint = _STARTING_HINT if _starting_record(store) else "use x4run stop or x4run forget"
+                raise UnfinishedRun(f"a run record already exists at {store.path}; {hint}")
+            deployment = (Deployment.from_file(plan, root, store.folder) if plan is not None
+                          else Deployment.observation(root, store.folder))
+            try:
+                _x4runsaves.resolve(root, store.folder)
+            except (OSError, ValueError) as exc:
+                raise ValueError(f"save backup could not be verified: {exc}") from exc
             with _x4runqueue.shared_turn(approval, store.path, say=io.say, sleep=sleep,
                                          deployment=deployment) as (owner, verify_turn):
                 deployment.use_turn(owner, verify_turn)
                 try:
                     deployment.stage()
-                    report = cycle(deployment, make_loader())
+                    report = cycle(deployment, world_loader)
                 finally:
                     if deployment.active and not store.path.exists():
                         deployment.restore()

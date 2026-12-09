@@ -91,9 +91,14 @@ def _denied(v):
     return v["decision"] == "deny" and "agent/" in v["reason"]
 
 
-def test_native_context_approval_receipts_are_host_owned(guard, tmp_path):
+@pytest.mark.parametrize("record", [
+    "proj/.claude/test-context-approvals/test.queued.jsonl",
+    "proj/.claude/test-context-runs/run/0000.reverted",
+    "proj/x4-toolkit/x4run/test-context.json",
+])
+def test_native_context_records_are_runner_owned(guard, tmp_path, record):
     g, _roots = guard
-    path = tmp_path / "proj/.claude/test-context-approvals/test.queued.jsonl"
+    path = tmp_path / record
     path.parent.mkdir(parents=True)
     path.write_text("fixture receipt", encoding="utf-8")
     (write,) = _verdicts(g, [str(path)])

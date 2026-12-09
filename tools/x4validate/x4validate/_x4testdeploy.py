@@ -102,19 +102,20 @@ class Deployment:
         self.helper = approvals()
         self.plan = plan
         self.game, self.profile = Path(plan["game"]), Path(plan["profile"])
+        self.observing = plan.get("version") == 3
         if (self.game != root or self.profile != _paths.profile()
-                or _paths.game_extensions() != root / "extensions"):
+                or (not self.observing and _paths.game_extensions() != root / "extensions")):
             raise ValueError("selected game and test profile must match the reviewed deployment")
         mods = _paths.mods()
-        if mods is None:
+        if mods is None and not self.observing:
             raise ValueError("a configured mod source root is required")
-        self.roots = {"game": str(root), "profile": plan["normal_profile"], "mods": str(mods)}
+        self.roots = {"game": str(root), "profile": plan.get("normal_profile"), "mods": str(mods)}
         self.folder = self.check_scope(check_live)
         if state != _x4runqueue._default_dir():
             raise ValueError("temporary deployment requires X4's machine state folder")
         self.marker = state / _x4testcontext.MARKER
-        self.directories = list(map(Path, plan["directories"]))
-        self.changes = {Path(row["target"]): (row["ordinary"], row["temporary"]) for row in plan["entries"]}
+        self.directories = list(map(Path, plan.get("directories", [])))
+        self.changes = {Path(row["target"]): (row["ordinary"], row["temporary"]) for row in plan.get("entries", [])}
         self.watch = {self.profile / "content.xml", self.profile / "config.xml"}
         for target in self.changes:
             if target.is_relative_to(root / "extensions"):
@@ -125,6 +126,15 @@ class Deployment:
         return hasattr(self, "marker_proof") and (self.marker.exists() or self.marker.is_symlink())
 
     def check_scope(self, check_live):
+        if self.observing:
+            if (set(self.plan) != {"version", "run", "toolkit", "game", "profile"}
+                    or self.common.absolute(self.plan["toolkit"]) != ROOT
+                    or not self.common.absolute(self.profile).is_dir()):
+                raise ValueError("observation context does not match this toolkit and profile")
+            folder, _ = self.helper.paths(self.plan, ROOT)
+            if folder.is_relative_to(self.game) or folder.is_relative_to(self.profile.parent):
+                raise ValueError("the test context journal must be outside the game and profiles")
+            return folder
         return self.helper.validate_deployment(
             self.plan, ROOT, self.roots, self.plan["session"], check_live=check_live)
 
@@ -132,13 +142,25 @@ class Deployment:
     def from_file(cls, path, root, state, **options):
         return cls(approvals()._json(path), root, state, **options)
 
+    @classmethod
+    def observation(cls, game, state):
+        profile = _paths.profile()
+        if profile is None or not re.fullmatch(r"[0-9]{1,20}", profile.name):
+            raise ValueError("a test needs an explicitly configured numeric X4 profile")
+        plan = {"version": 3, "run": secrets.token_hex(16), "toolkit": str(ROOT),
+                "game": str(game), "profile": str(profile)}
+        return cls(plan, game, state)
+
     def reserve(self, owner):
         if self.marker.exists() or self.marker.is_symlink():
             raise ValueError("the current test marker needs recovery before another deployment")
-        self.helper.reserve(self.plan, ROOT, owner, write_record=_harness.module("durable").atomic_json)
+        if not self.observing:
+            self.helper.reserve(self.plan, ROOT, owner, write_record=_harness.module("durable").atomic_json)
 
     def _observe(self):
         rows = {}
+        if self.observing:
+            rows[str(self.profile)] = {"identity": self.backend.directory_identity(self.profile)}
         for path in sorted(self.watch):
             self._walk(path, rows)
         return rows
@@ -167,7 +189,7 @@ class Deployment:
     def use_turn(self, owner, assert_turn, *, existing=None):
         self.owner = owner if existing is None else existing
         self.assert_turn = assert_turn
-        self.grant = self.helper.ReservedGrant(self.plan, ROOT, self.owner)
+        self.grant = None if self.observing else self.helper.ReservedGrant(self.plan, ROOT, self.owner)
         self.journal = self.common.Journal(self.folder, self.owner, self.plan["run"], self.changes)
         self.marker_proof = {"owner": self.owner, "run": self.plan["run"], "journal": str(self.folder),
                              "plan": self.helper.digest(self.plan)}
@@ -176,6 +198,11 @@ class Deployment:
         self.assert_turn()
         if self.common.read_json(self.marker) != self.marker_proof:
             raise ValueError("the active deployment marker changed")
+
+    def authorize(self, *operation):
+        if self.grant is None:
+            raise ValueError("an observation-only test has no file publication authority")
+        self.grant.deployment(*operation)
 
     def stage(self):
         self.assert_turn()
@@ -194,22 +221,22 @@ class Deployment:
         self.journal.check(baseline, self._observe())
         for i, directory in enumerate(self.directories):
             self.require_active()
-            self.grant.deployment(directory, "mkdir")
+            self.authorize(directory, "mkdir")
             private = self.folder / f"empty-{i}"
             private.mkdir()
             identity = self.backend.directory_identity(private)
             self.journal.record(f"directory-intent-{i}", {"path": str(directory), "identity": identity})
             self.backend.publish_directory(private, directory, identity=identity)
         expected = dict(baseline)
-        for row in self.plan["entries"]:
+        for row in self.plan.get("entries", ()):
             target = Path(row["target"])
             source = row["source"]
             payload = (self.common.absolute(source).read_bytes() if source is not None
                        else self.backend.capture(target)[1].replace(OLD, TEMP))
             self.require_active()
-            self.grant.deployment(target, "write")
+            self.authorize(target, "write")
             if row["ordinary"] is None:
-                self.grant.deployment(target, "move", self.journal.archive(target))
+                self.authorize(target, "move", self.journal.archive(target))
             expected[str(target)] = self.journal.publish(target, payload, self.backend, baseline)
         current = self._observe()
         for i, directory in enumerate(self.directories):
@@ -255,7 +282,7 @@ class Deployment:
                     rows.pop(key)
             return rows
 
-        result = self.journal.restore(self.backend, observe_files, self.require_active, self.grant.deployment)
+        result = self.journal.restore(self.backend, observe_files, self.require_active, self.authorize)
         if result["conflicts"]:
             raise ValueError(f"temporary files need reconciliation in {self.folder}")
         for directory, identity in reversed(tuple(directories.items())):
@@ -268,7 +295,7 @@ class Deployment:
                 continue
             if self.backend.directory_identity(directory) != identity:
                 continue  # A different directory belongs to another writer.
-            self.grant.deployment(directory, "rmdir")
+            self.authorize(directory, "rmdir")
             self.backend.remove_empty_directory(directory, identity)
         if not (self.folder / "deployment-finished.json").exists():
             self.journal.record("deployment-finished", {
