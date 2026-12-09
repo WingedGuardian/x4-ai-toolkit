@@ -149,7 +149,7 @@ def test_unclosed_exits_1(tmp_path, capsys):
 def test_help_names_every_flag(capsys):
     parser = cli.build_parser()
     subs = next(a for a in parser._actions if isinstance(a, argparse._SubParsersAction))
-    assert set(subs.choices) == {"status", "run", "play", "stop", "forget", "screenshot"}
+    assert set(subs.choices) == {"status", "run", "play", "stop", "forget", "screenshot", "context"}
     seen = 0
     for name, sp in subs.choices.items():
         with pytest.raises(SystemExit) as ei:
@@ -158,6 +158,10 @@ def test_help_names_every_flag(capsys):
         text = capsys.readouterr().out
         for act in sp._actions:
             if isinstance(act, argparse._HelpAction):
+                continue
+            if isinstance(act, argparse._SubParsersAction):
+                assert set(act.choices) == {"status", "recover"}
+                assert all(choice in text for choice in act.choices)
                 continue
             assert act.help and act.help.strip(), f"{name}: {act.option_strings or act.dest} has no help"
             for opt in act.option_strings or [act.dest]:

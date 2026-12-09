@@ -4,6 +4,7 @@ first, no recursive delete.
 
     uv run python scripts/deploy-mod.py <mod> [<mod> ...]            # DRY RUN, writes nothing
     uv run python scripts/deploy-mod.py <mod> [<mod> ...] --apply    # writes
+    uv run python scripts/deploy-mod.py --test-plan <request.json>  # X4 test manifest for review
 
 Run from `tools/x4validate`. The source is always this repo's `mods/<mod>`; the destination
 is the game-root extensions folder from your toolkit config (`X4_EXTENSIONS`, or
@@ -200,6 +201,18 @@ def deploy(name: str, apply: bool, src_root: Path = MODS, ext_root: Path | None 
 
 def main(argv: list[str] | None = None) -> int:
     argv = sys.argv[1:] if argv is None else argv
+    if argv and argv[0] == "--test-plan":
+        if len(argv) != 2:
+            print("REFUSING: --test-plan needs exactly one request file", file=sys.stderr)
+            return 2
+        import json
+        from x4validate._x4testdeploy import plan_from_request
+        try:
+            print(json.dumps(plan_from_request(Path(argv[1])), indent=2))
+            return 0
+        except (OSError, ValueError, KeyError, TypeError, ET.ParseError) as exc:
+            print(f"REFUSING: {exc}", file=sys.stderr)
+            return 2
     unknown = [a for a in argv if a.startswith("-") and a not in FLAGS]
     if unknown:
         print(f"REFUSING: unknown option(s) {' '.join(unknown)} -- the only option is "

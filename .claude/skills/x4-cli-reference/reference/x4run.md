@@ -3,18 +3,19 @@
 # `x4run`
 
 ```text
-usage: x4run [-h] [--version] {status,run,stop,play,screenshot,forget} ...
+usage: x4run [-h] [--version] {status,run,stop,play,screenshot,forget,context} ...
 
 Start X4 through Steam, run a command, close X4 again, and verify nothing is left. A launch needs the user's approval of that specific run.
 
 positional arguments:
-  {status,run,stop,play,screenshot,forget}
+  {status,run,stop,play,screenshot,forget,context}
     status              the recorded run (if any) and the live X4.exe list; read-only
     run                 start X4, wait for it, run COMMAND, close X4 (needs the approval flags)
     stop                close the recorded game (the recovery path after a driver crash)
     play                start X4 through the launch queue for the USER to play; never closes it
     screenshot          a screenshot of the recorded game's window; no focus change, no input
     forget              remove the run record, only after a read shows no X4.exe running
+    context             inspect or recover a temporary deployment
 
 options:
   -h, --help            show this help message and exit
@@ -41,7 +42,8 @@ options:
 ```text
 usage: x4run run [-h] --approved-by WHO --exclusive-launch --mode {menu-only,load-save,new-game}
                  --target WHAT --desktop WHERE [--seta] [--no-ready-check]
-                 [--ready-timeout SECONDS] [--command-timeout SECONDS] [--hold SECONDS]
+                 [--test-context MANIFEST] [--ready-timeout SECONDS] [--command-timeout SECONDS]
+                 [--hold SECONDS]
                  [COMMAND ...]
 
 Start X4 through Steam, wait until it is ready, run COMMAND, then ALWAYS close the game and verify it is gone. Every approval flag is required: the driver records the user's approval but cannot grant it. x4run: only --mode load-save has run against the real game end to end (two passing runs, 2026-12-05): other modes and the terminate fallback never have; treat their results as unverified.
@@ -69,6 +71,8 @@ options:
   --no-ready-check      treat the game as ready the moment its process appears: the real readiness
                         probe is not wired yet (step 3), so without this flag `run` refuses and
                         starts nothing
+  --test-context MANIFEST
+                        stage and restore an approved source-backed temporary deployment
   --ready-timeout SECONDS
                         how long to wait for the game to become ready (default 300)
   --command-timeout SECONDS
@@ -145,4 +149,18 @@ refuses (exit 2) and keeps the record. With no record it reads the X4.exe list l
 
 options:
   -h, --help  show this help message and exit
+```
+
+## `x4run context`
+
+```text
+usage: x4run context [-h] {status,recover} ...
+
+positional arguments:
+  {status,recover}
+    status          report the active deployment marker
+    recover         finish the approved rollback through the machine queue
+
+options:
+  -h, --help        show this help message and exit
 ```

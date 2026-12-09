@@ -106,6 +106,40 @@ def test_native_grant_issues_one_receipt(case):
         approval.ready(plan, root, when=time.time() + approval.MAX_AGE + 1)
 
 
+def test_deployment_grant_binds_the_source_and_exact_operations(case):
+    old, manifest, root, payload, command = case
+    roots = save_policy.LAST_ROOTS
+    game = Path(roots["game"])
+    (game / "01.cat").touch()
+    roots["mods"] = str(root / "dev")
+    source = root / "mods/new/content.xml"
+    source.parent.mkdir(parents=True)
+    source.write_bytes(b'<content id="new" save="0"/>')
+    target = game / "extensions/new/content.xml"
+    plan = {"version": 2, "session": old["session"], "run": old["run"], "toolkit": str(root),
+            "game": str(game), "profile": str(Path(old["profile_config"]).parent),
+            "normal_profile": roots["profile"], "directories": [str(target.parent)], "entries": [
+                {"target": str(target), "source": str(source), "ordinary": None,
+                 "temporary": sha(source.read_bytes())}]}
+    manifest.write_text(json.dumps(plan), encoding="utf-8")
+    case = plan, manifest, root, payload, command
+    native(case, text="yes")
+    verdict = request(case)
+    assert verdict["decision"] == "ask", verdict
+    native(case)
+    verdict = request(case)
+    assert verdict["decision"] == "allow", verdict
+    journal = approval.reserve(plan, root, "test-owner")
+    grant = approval.ReservedGrant(plan, root, "test-owner")
+    grant.deployment(target, "write")
+    grant.deployment(target, "move", journal / "0000.removed")
+    with pytest.raises(ValueError, match="outside the exact deployment approval"):
+        grant.deployment(target.with_name("other.xml"), "write")
+    with pytest.raises(ValueError, match="outside the exact deployment approval"):
+        grant.deployment(target, "move", root / "other.xml")
+    assert not grant.covers(target, "write", None, "direct terminal write")
+
+
 @pytest.mark.parametrize("case_change", ["live_config_changed", "fixture_present", "other_session", "changed_payload"])
 def test_stale_or_different_plan_refuses(case, case_change):
     native(case)

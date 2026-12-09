@@ -1,12 +1,14 @@
-"""Native Codex approval for one temporary X4 profile edit and fixture move."""
+"""Native Codex approval for a bounded temporary X4 deployment."""
 from __future__ import annotations
 
 import argparse
 import hashlib
 import json
+import os
 import re
 import stat
 import time
+import xml.etree.ElementTree as ET
 from pathlib import Path
 
 KEY = "X4_TEST_CONTEXT_APPROVAL"
@@ -17,22 +19,28 @@ REQUEST = re.compile(
     re.IGNORECASE,
 )
 HASH = re.compile(r"[0-9a-f]{64}")
+_is_reserved = getattr(os.path, "isreserved", lambda part: Path(part).is_reserved())
 
 
 def _plain(path, *, missing=False):
     p = Path(path)
     if not p.is_absolute() or ".." in p.parts or str(p).startswith(("\\\\?\\", "\\\\.\\")):
         raise ValueError(f"expected an absolute plain path: {p}")
+    if os.name == "nt" and any(
+        re.search(r'[<>:"|?*\x00-\x1f]', part) or part.endswith((" ", "."))
+        or _is_reserved(part) for part in p.parts[1:]
+    ):
+        raise ValueError(f"expected an ordinary Windows file name: {p}")
     for item in (*reversed(p.parents), p):
         try:
             info = item.lstat()
         except FileNotFoundError:
-            if missing and item == p:
-                return p
+            if missing:
+                continue
             raise
         if stat.S_ISLNK(info.st_mode) or getattr(info, "st_file_attributes", 0) & 0x400:
             raise ValueError(f"linked paths are outside the approval scope: {item}")
-    if p.resolve(strict=True) != p:
+    if p.resolve(strict=not missing) != p:
         raise ValueError(f"noncanonical approval path: {p}")
     return p
 
@@ -61,6 +69,123 @@ def paths(plan, root):
 
 def reservation_path(plan, root):
     return paths(plan, root)[1].with_suffix(".queued.jsonl")
+
+
+def file_hash(path):
+    digest_ = hashlib.sha256()
+    size = 0
+    with _plain(path).open("rb") as stream:
+        while data := stream.read(1024**2):
+            size += len(data)
+            if size > 64 * 1024**2:
+                raise ValueError(f"temporary deployment input exceeds its byte limit: {path}")
+            digest_.update(data)
+    return digest_.hexdigest()
+
+
+def config_bytes(path):
+    with _plain(path).open("rb") as stream:
+        data = stream.read(1024**2 + 1)
+    if len(data) > 1024**2:
+        raise ValueError(f"test profile configuration exceeds its byte limit: {path}")
+    return data
+
+
+def extension_manifest(path):
+    with _plain(path).open("rb") as stream:
+        data = stream.read(1024**2 + 1)
+    if len(data) > 1024**2:
+        raise ValueError(f"extension manifest exceeds its byte limit: {path}")
+    try:
+        manifest = ET.fromstring(data)
+    except ET.ParseError as exc:
+        raise ValueError(f"invalid extension manifest: {path}") from exc
+    if manifest.tag != "content" or not manifest.get("id"):
+        raise ValueError(f"extension requires a readable manifest identity: {path}")
+    return manifest
+
+
+def validate_deployment(plan, root, roots, session, *, check_live=True):
+    """Verify the reviewed deployment's exact source, destination and recovery scope."""
+    keys = {"version", "session", "run", "toolkit", "game", "profile", "normal_profile", "entries", "directories"}
+    if (set(plan) != keys or plan["version"] != 2 or not session or plan["session"] != session
+            or _plain(plan["toolkit"]) != root or _plain(plan["game"]) != _plain(roots["game"])):
+        raise ValueError("deployment plan belongs to another toolkit, game or session")
+    journal, _ = paths(plan, root)
+    game = _plain(plan["game"])
+    profile = _plain(plan["profile"])
+    configured = _plain(roots["profile"])
+    extensions = _plain(game / "extensions")
+    if (not (game / "01.cat").is_file() or _plain(plan["normal_profile"]) != configured
+            or profile == configured or profile.parent != configured.parent
+            or re.fullmatch(r"[0-9]{1,20}", profile.name) is None
+            or journal.is_relative_to(game) or journal.is_relative_to(configured.parent)):
+        raise ValueError("deployment requires an X4 installation and a sibling test profile")
+    entries = plan["entries"]
+    if not isinstance(entries, list) or not 1 <= len(entries) <= 256:
+        raise ValueError("temporary deployment needs 1 to 256 exact file operations")
+    permitted_sources = (root / "mods", _plain(roots["mods"], missing=True))
+    targets, missing_dirs, source_manifests = set(), set(), {}
+    for row in entries:
+        if set(row) != {"target", "source", "ordinary", "temporary"}:
+            raise ValueError("invalid temporary deployment operation")
+        target = _plain(row["target"], missing=True)
+        before, after = row["ordinary"], row["temporary"]
+        if (target in targets or not isinstance(after, str) or not HASH.fullmatch(after)
+                or (before is not None and (not isinstance(before, str) or not HASH.fullmatch(before)))):
+            raise ValueError(f"ambiguous target or digest: {target}")
+        targets.add(target)
+        if row["source"] is None:
+            if target != profile / "config.xml" or profile == configured or before is None:
+                raise ValueError("only the separate test profile's autosave setting can be edited")
+            if check_live:
+                data = config_bytes(target)
+                old, new = b"<autosave>true</autosave>", b"<autosave>false</autosave>"
+                if (data.count(old) != 1 or hashlib.sha256(data).hexdigest() != before
+                        or hashlib.sha256(data.replace(old, new)).hexdigest() != after):
+                    raise ValueError("temporary profile edit must only disable autosave")
+        else:
+            rel = target.relative_to(extensions)
+            if (len(rel.parts) < 2 or rel.parts[0].lower().startswith("ego_dlc_")
+                    or target.suffix.lower() in (".cat", ".dat")):
+                raise ValueError(f"temporary deployment requires a loose non-DLC extension file: {target}")
+            source = _plain(row["source"], missing=not check_live)
+            source_top = next((top for top in permitted_sources if source == top / rel), None)
+            if source_top is None or source.is_relative_to(extensions):
+                raise ValueError(f"temporary input must come from the corresponding mod source: {target}")
+            folder = extensions / rel.parts[0]
+            source_manifest = source_top / rel.parts[0] / "content.xml"
+            if source_manifests.setdefault(folder, source_manifest) != source_manifest:
+                raise ValueError(f"all temporary inputs for {folder} must come from one source")
+            if check_live and file_hash(source) != after:
+                raise ValueError(f"temporary source changed: {source}")
+            for parent in target.parents:
+                if parent == extensions:
+                    break
+                if not parent.exists():
+                    missing_dirs.add(parent)
+        if check_live and (file_hash(target) if target.exists() else None) != before:
+            raise ValueError(f"ordinary deployment target changed: {target}")
+    if check_live:
+        for folder, source in source_manifests.items():
+            proposed = extension_manifest(source)
+            live = folder / "content.xml"
+            if folder.exists():
+                if extension_manifest(live).get("id") != proposed.get("id"):
+                    raise ValueError(f"installed extension identity differs from source: {folder}")
+            elif live not in targets or proposed.get("save") != "0":
+                raise ValueError(f"a new fixture requires its own save=0 content.xml: {folder}")
+    if not isinstance(plan["directories"], list):
+        raise ValueError("missing temporary directory declarations")
+    folders = [_plain(path, missing=True) for path in plan["directories"]]
+    if (len(set(folders)) != len(folders) or any(
+            not folder.is_relative_to(extensions) or folder == extensions
+            or not any(folder in path.parents for path in targets) for folder in folders)
+            or (check_live and set(folders) != missing_dirs)):
+        raise ValueError("temporary directory scope differs from the deployment plan")
+    if folders != sorted(folders, key=lambda path: (len(path.parts), str(path).casefold())):
+        raise ValueError("temporary directories require parent-first ordering")
+    return journal
 
 
 def _validate_plan(plan, root, roots, session):
@@ -124,8 +249,20 @@ def request(payload, shell, command, verdict, deadline):
             raise ValueError("the request does not name an existing Python executable")
         manifest = _plain(match[3])
         plan = _json(manifest)
-        config, fixture, journal = _validate_plan(plan, root, save_policy.LAST_ROOTS or save_policy.read_roots(deadline),
-                                                   payload.get("session_id"))
+        roots = save_policy.LAST_ROOTS or save_policy.read_roots(deadline)
+        if plan.get("version") == 2:
+            journal = validate_deployment(plan, root, roots, payload.get("session_id"))
+            if journal.exists() or reservation_path(plan, root).exists():
+                raise ValueError("this deployment already has a run journal or reservation")
+            description = (f"Review the exact temporary deployment manifest at {manifest}\n"
+                           f"{len(plan['entries'])} file operations, {len(plan['directories'])} temporary directories\n"
+                           f"Profile {plan['profile']} and recovery journal {journal}\n")
+        else:
+            config, fixture, journal = _validate_plan(plan, root, roots, payload.get("session_id"))
+            description = (f"Disable and restore autosave in {config}\n"
+                           f"Config SHA256: {plan['original']} -> {plan['temporary']} -> {plan['original']}\n"
+                           f"Create {fixture} and move that exact publication to {journal / '0001.removed'}\n"
+                           f"Fixture SHA256: {plan['fixture_sha256']}\n")
         scope_hash = digest(plan)
         _, receipt = paths(plan, root)
         if receipt.exists():
@@ -136,10 +273,7 @@ def request(payload, shell, command, verdict, deadline):
         if not human:
             return {**verdict, "decision": "ask", "reason": (
                 f"Approve one temporary X4 test context:\n{KEY} {scope_hash}\n"
-                f"Disable and restore autosave in {config}\n"
-                f"Config SHA256: {plan['original']} -> {plan['temporary']} -> {plan['original']}\n"
-                f"Create {fixture} and move that exact publication to {journal / '0001.removed'}\n"
-                f"Fixture SHA256: {plan['fixture_sha256']}\n"
+                + description +
                 "Reply with the approval line above after reviewing the plan. Game launch consent is separate."
             )}
         _plain(receipt.parent, missing=True).mkdir(exist_ok=True)
@@ -165,17 +299,18 @@ def ready(plan, root, *, when=None):
     return journal
 
 
-def reserve(plan, root, owner):
+def reserve(plan, root, owner, *, write_record=None):
     """Consume the exact grant once before queueing, while it is still current."""
-    import save_policy
-
     now = time.time()
     journal = ready(plan, root, when=now)
     if journal.exists() or not owner:
         raise ValueError("the test context has already started or has no queue owner")
     marker = reservation_path(plan, root)
     _plain(marker.parent)
-    save_policy.core(root, "durable").atomic_json(marker, {
+    if write_record is None:
+        import save_policy
+        write_record = save_policy.core(root, "durable").atomic_json
+    write_record(marker, {
         "owner": owner, "plan": digest(plan), "reserved_at": now,
     })
     return journal
@@ -193,7 +328,26 @@ class ReservedGrant:
         self.journal = ready(plan, root, when=reserved["reserved_at"])
         self.plan = dict(plan)
 
+    def deployment(self, target, operation, destination=None):
+        """Authorize exact operations of the supported deployer, including its rollback."""
+        if self.plan.get("version") != 2:
+            raise ValueError("a deployment needs a complete version 2 grant")
+        if operation in ("mkdir", "rmdir") and destination is None:
+            if str(target) in self.plan["directories"]:
+                return
+        for index, row in enumerate(self.plan["entries"]):
+            if target != Path(row["target"]):
+                continue
+            if operation == "write" and destination is None:
+                return
+            if (operation == "move" and row["ordinary"] is None
+                    and destination == self.journal / f"{index:04d}.removed"):
+                return
+        raise ValueError(f"operation is outside the exact deployment approval: {operation} {target}")
+
     def covers(self, path, operation, destination, reason):
+        if self.plan.get("version") != 1:
+            return False
         if path == Path(self.plan["profile_config"]):
             with _plain(path).open("rb") as stream:
                 data = stream.read(1024**2 + 1)

@@ -162,6 +162,33 @@ is running.
 
 ### Temporary X4 settings and fixtures
 
+For source-backed temporary deployments on Windows NTFS, use the installed
+toolkit's deploy planner before requesting launch approval. For example, a
+request can name a separate test profile and an exact set of loose files.
+
+```json
+{
+  "session": "current agent session ID",
+  "profile": "123456",
+  "autosave_off": true,
+  "mods": [
+    {"name": "my-fixture", "source": "dev", "files": ["content.xml", "md/my-fixture.xml"]}
+  ]
+}
+```
+
+Run `uv run python scripts/deploy-mod.py --test-plan request.json` from
+`tools/x4validate` with the ordinary profile configured. Save the emitted
+manifest for review. The native test-context request grants only that manifest.
+With separate launch consent and the test profile selected, pass the reviewed
+manifest to `x4run run --test-context MANIFEST` alongside the usual launch
+arguments. The driver stages after taking its machine queue turn.
+
+Use `x4run context status` to inspect an interrupted deployment.
+`x4run context recover` uses the recorded grant and machine queue to restore
+proven publications after confirmed closure. An overlapping edit stays live
+and keeps the recovery marker so it can be reconciled.
+
 Queue-owning Windows Python runners can use `_x4testcontext.TestContext` for
 temporary changes to the selected test profile's configuration and declared
 loose extension files. Establish the expected ordinary settings, the exact
