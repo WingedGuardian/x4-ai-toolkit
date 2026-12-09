@@ -65,10 +65,30 @@ def difference(before, after):
     return sorted(path for path in before.keys() | after.keys() if before.get(path) != after.get(path))
 
 
+def _torn_write(original, payload, live):
+    """True when LIVE is exactly what an in-place write of PAYLOAD over ORIGINAL leaves when cut off: the payload's
+    first k bytes followed by the original's bytes from k on (before the final truncate), or the whole payload."""
+    if live == payload:
+        return True
+    prefix = 0
+    for a, b in zip(live, payload):
+        if a != b:
+            break
+        prefix += 1
+    if len(live) > len(original):
+        return prefix >= len(live)
+    if len(live) < len(original):
+        return False
+    start = len(live)                       # the earliest k from which live[k:] equals original[k:]
+    while start > 0 and live[start - 1] == original[start - 1]:
+        start -= 1
+    return start <= prefix
+
+
 class Journal:
     """Immutable plan plus per-path intents, publication and restoration receipts."""
 
-    def __init__(self, path, owner, run, changes):
+    def __init__(self, path, owner, run, changes, reset=()):
         self.path = absolute(path, missing=True)
         self.owner, self.run = owner, run
         if not isinstance(owner, str) or not owner or not isinstance(run, str) or not run:
@@ -89,6 +109,14 @@ class Journal:
             {"target": str(target), "ordinary": hashes[0], "temporary": hashes[1]}
             for target, hashes in self.rows.items()
         ]}
+        # RESET: files the started program itself rewrites while it runs (SteamVR's settings on start and exit). Every
+        # change to one after the launch is the run's own, like a game file: the launch fence does not compare it once
+        # the program is up, and restore puts the original back, keeping the live copy (NNNN.after-run).
+        self.reset = {absolute(target, missing=True) for target in reset}
+        if any(target not in self.rows or None in self.rows[target] for target in self.reset):
+            raise ContextConflict("a reset path must be a planned, updated file")
+        if self.reset:
+            self.proof["reset"] = sorted(str(target) for target in self.reset)
         self._numbers = {target: index for index, target in enumerate(self.rows)}
 
     def begin(self, backend, baseline):
@@ -187,14 +215,17 @@ class Journal:
         self.check(expected, observe())
         self.record("prepared", {"owner": self.owner, "run": self.run, "snapshot": expected})
 
-    def verify(self, observe):
+    def verify(self, observe, *, running=False):
+        """RUNNING: the program that rewrites the reset paths has started, so they are not compared."""
         self.load()
         if (self.path / "restored.json").exists():
             raise ContextConflict("this test context has already been restored")
         row = self.read("prepared")
         if row.get("owner") != self.owner or row.get("run") != self.run:
             raise ContextConflict("prepared snapshot is for another run")
-        self.check(row["snapshot"], observe())
+        skip = {str(target) for target in self.reset} if running else set()
+        self.check({p: v for p, v in row["snapshot"].items() if p not in skip},
+                   {p: v for p, v in observe().items() if p not in skip})
 
     @staticmethod
     def check(expected, current):
@@ -279,6 +310,7 @@ class Journal:
                      and (p not in completed or completed[p] != current.get(p))]
         report = {"owner": self.owner, "run": self.run, "preserved": preserved, "conflicts": conflicts,
                   "merged": sorted(merged),
+                  "reset": sorted(str(target) for target in self.reset if self.entry(target, "after-run").exists()),
                   "observed_changes": {p: {"before": baseline.get(p), "after": current.get(p)}
                                        for p in sorted(set(preserved) | conflicts.keys())}}
         if conflicts:
@@ -294,6 +326,8 @@ class Journal:
             if temporary is None and self.parking(target).exists():
                 raise ContextConflict("the parked original is retained because its live path is occupied")
             return baseline.get(str(target)), None
+        if not self.entry(target, "publication").exists():
+            return self._recover_interrupted(target, backend, current, authority, authorize), None
         publication = read_json(self.entry(target, "publication"))
         if temporary is None:
             if current is not None or publication.get("sha256") != ordinary:
@@ -322,7 +356,13 @@ class Journal:
         with backend.open(target, write=destination is None, move=destination is not None) as file:
             observed, live = backend.read(file)
             payload, merge = original if destination is None else None, None
-            if observed != publication:
+            if observed != publication and target in self.reset and observed is not None:
+                kept = absolute(self.entry(target, "after-run"), missing=True)
+                if not kept.exists():
+                    kept.write_bytes(live)
+                if sha256(kept.read_bytes()) != sha256(live):
+                    raise ContextConflict("the run's copy of a reset file could not be kept in the journal")
+            elif observed != publication:
                 if destination is not None or observed is None or observed.get("sha256") == temporary:
                     # A deletion, replacement or metadata-only change is kept and reported, never merged.
                     raise ContextConflict("file identity, bytes or metadata no longer match this publication")
@@ -337,6 +377,40 @@ class Journal:
         if (backend.capture(destination)[0] or {}).get("sha256") != temporary:
             raise ContextConflict("archived publication failed verification")
         return None, None
+
+    def _recover_interrupted(self, target, backend, current, authority, authorize):
+        """The test's own write was cut off (a kill or a failed write) after its intent and before its receipt: the
+        live bytes are a partial publication made under this run's exclusive handle. Keep them in the journal and put
+        the verified original back, so a crash never leaves a half-written file conflicting forever (4.5.0 review B6).
+        A created file (no original) is kept for a manual check."""
+        ordinary, _ = self.rows[target]
+        if ordinary is None or current is None:
+            raise ContextConflict("the test's write was interrupted before its receipt and there is no original to put "
+                                  "back; the live path is kept for a manual check")
+        original = absolute(self.entry(target, "original")).read_bytes()
+        if sha256(original) != ordinary:
+            raise ContextConflict("the retained original failed verification")
+        published = absolute(self.entry(target, "published")).read_bytes()
+        if sha256(published) != self.rows[target][1]:
+            raise ContextConflict("the retained test publication failed verification")
+        authorize(target, "write", None)
+        authority()
+        with backend.open(target, write=True) as file:
+            _, live = backend.read(file)
+            if not _torn_write(original, published, live):
+                # Something else wrote here after the cut-off write (an updater, a person): never put older bytes
+                # over it.
+                raise ContextConflict("the test's write was interrupted and the live file is no longer that partial "
+                                      "write; it is kept for a manual check")
+            kept = absolute(self.entry(target, "interrupted"), missing=True)
+            if not kept.exists():
+                kept.write_bytes(live)
+            if sha256(kept.read_bytes()) != sha256(live):
+                raise ContextConflict("the interrupted publication could not be kept in the journal")
+            restored = backend.write(file, original)
+        if restored.get("sha256") != ordinary:
+            raise ContextConflict("restored file failed verification")
+        return restored
 
     def _undo_test_lines(self, target, original, live):
         """Someone else edited this file during the run: revert only the lines the test changed."""

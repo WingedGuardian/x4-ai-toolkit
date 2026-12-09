@@ -14,7 +14,9 @@ protection as a toolkit's own launcher by listing the files it will change:
      their edits; when that is ambiguous or the file is binary, KEEP the live file,
      keep the original in the journal and report it for a manual fix.
    Without a seal (the runner stopped before launch, so the game never ran on these
-   files) the originals are put back.
+   files) the originals are put back; the live bytes are first kept in the journal
+   (`NNNN.before-restore`, named under "before_restore"), since nothing proves they are
+   the test's alone.
 4. GAME files (`game_files=`, user ruling 2026-12-09): files the test's game itself rewrites
    during the run (SkyrimNet's settings while the test plays, for example). Every change to
    them belongs to the run, so restore puts the original back whatever changed it; the live
@@ -24,7 +26,10 @@ protection as a toolkit's own launcher by listing the files it will change:
    meant to be listed here.
 
 restore() is idempotent: a second call returns the recorded report. Reports name every
-file in exactly one of unchanged / restored / merged / removed / kept.
+file in exactly one of unchanged / restored / merged / removed / reset / kept. A transient
+error (the file in use, a full disk) raises DeclaredRetry and records nothing as finished,
+so the caller's turn and hold stay until a later restore completes; a deliberate refusal
+(a clash, binary content, a damaged journal copy) is final and lands under "kept".
 
 Limits, stated rather than hidden: files only (a directory the test created is left
 and named under "left_directories"); the final check-then-replace of a live file is not
@@ -48,6 +53,10 @@ VERSION = 1
 
 class DeclaredConflict(ValueError):
     """The journal or a declared path cannot be trusted; nothing is changed."""
+
+
+class DeclaredRetry(DeclaredConflict):
+    """A restore hit a transient error (the file in use, a full disk); nothing was recorded as finished."""
 
 
 def _sha(data):
@@ -77,7 +86,11 @@ def _read(path):
 
 
 def _keep(path, data):
-    """A new journal file with exactly DATA, verified by readback."""
+    """A new journal file with exactly DATA, verified by readback. A retried restore finds its own earlier copy."""
+    if path.exists():
+        if _sha(path.read_bytes()) == _sha(data):
+            return
+        raise DeclaredConflict(f"a different journal copy already exists: {path}")
     with path.open("xb", buffering=0) as out:
         durable.write_all(out.fileno(), data)
         os.fsync(out.fileno())
@@ -153,6 +166,8 @@ class DeclaredFiles:
         manifest = self.manifest()
         if self._load("sealed") is not None:
             raise DeclaredConflict("this run was already sealed for launch")
+        if self.restored() is not None:
+            raise DeclaredConflict("this run was already restored; it cannot be sealed for launch")
         rows = []
         for index, row in enumerate(manifest["files"]):
             data = _read(Path(row["path"]))
@@ -174,7 +189,8 @@ class DeclaredFiles:
         published = {row["path"]: row["published"] for row in (sealed or {}).get("files", [])}
         report = {"owner": manifest["owner"], "run": manifest["run"], "sealed": sealed is not None,
                   "unchanged": [], "restored": [], "merged": [], "removed": [], "reset": [], "after_run": {}, "kept": {},
-                  "left_directories": []}
+                  "before_restore": {}, "left_directories": []}
+        retry = {}
         for index, row in enumerate(manifest["files"]):
             path, original_sha = Path(row["path"]), row["original"]
             try:
@@ -182,8 +198,16 @@ class DeclaredFiles:
                     self._reset(index, path, original_sha, report)
                 else:
                     self._restore_one(index, path, original_sha, published.get(row["path"], "unsealed"), report)
-            except (OSError, DeclaredConflict) as exc:
+            except DeclaredConflict as exc:            # a deliberate refusal: final, the live file is kept
                 report["kept"][str(path)] = str(exc)
+            except OSError as exc:                     # a sharing violation, a full disk: retryable, nothing final
+                retry[str(path)] = str(exc)
+        if retry:
+            # Not recorded as restored (4.5.0 review B5): the turn stays held and the hold on game files stays on
+            # until a later restore finishes; files already put back read as unchanged then.
+            self._record("restore-attempt", dict(report, retry=retry))
+            raise DeclaredRetry("could not restore {} (retry once the file is free): {}".format(
+                ", ".join(sorted(retry)), "; ".join(retry.values())))
         self._record("restored", report)
         return report
 
@@ -201,6 +225,11 @@ class DeclaredFiles:
                 raise DeclaredConflict("the journal's original copy failed verification; the live file is kept")
         if published_sha == "unsealed" or current_sha == published_sha:
             # Only the test wrote here (or the game never ran): the original goes back.
+            if published_sha == "unsealed" and current is not None:
+                # Unsealed: nothing proves the live bytes are the test's alone (another session may have edited the
+                # file during a --hold), so keep them before replacing (4.5.0 review B4).
+                _keep(self._entry(index, "before-restore"), current)
+                report["before_restore"][name] = str(self._entry(index, "before-restore"))
             if original is None:
                 self._retire(index, path, current, current_sha, report)
             else:

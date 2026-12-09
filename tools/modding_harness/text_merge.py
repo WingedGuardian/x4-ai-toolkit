@@ -13,6 +13,12 @@ other text without a parser. It refuses (returns None) rather than guess when:
   neighbouring lines are merged; only shared lines and ambiguous insertions refuse);
 - a version is not UTF-8 text or holds a NUL byte (binary content).
 The caller then keeps the live file and reports it.
+
+Known limit (diff3 ambiguity): when a file holds several identical lines, the line
+matcher can pair a deleted or changed copy with the wrong one, so an undo may land on
+a neighbouring duplicate. The merged file then holds the same lines in a slightly
+different place; nothing is lost, since the original and every version stay in the
+journal.
 """
 from __future__ import annotations
 
