@@ -72,7 +72,7 @@ options:
                         probe is not wired yet (step 3), so without this flag `run` refuses and
                         starts nothing
   --test-context MANIFEST
-                        stage and restore an approved source-backed temporary deployment
+                        stage and restore a planned source-backed temporary deployment
   --ready-timeout SECONDS
                         how long to wait for the game to become ready (default 300)
   --command-timeout SECONDS
@@ -159,7 +159,7 @@ usage: x4run context [-h] {status,recover} ...
 positional arguments:
   {status,recover}
     status          report the active deployment marker
-    recover         finish the approved rollback through the machine queue
+    recover         finish the recorded rollback through the machine queue
 
 options:
   -h, --help        show this help message and exit

@@ -37,7 +37,6 @@ CLAUDE.local.md
 # --- Runtime backups (generated as Claude edits files) ---
 .claude/backups/
 .claude/profile-approvals/
-.claude/test-context-approvals/
 .claude/test-context-runs/
 
 # ============================================================

@@ -8651,14 +8651,9 @@ _AGENT_SETTINGS = re.compile(r"(^|/)\.claude/settings[^/]*\.json$")
 #: produced a grant matching a 3-save delete). Claude Code: ~/.claude/projects/**.jsonl;
 #: Codex: ~/.codex/sessions/**.jsonl. Memory notes (.md) beside them are not matched.
 _HOST_TRANSCRIPT = re.compile(r"(^|/)\.claude/projects/.*\.jsonl$|(^|/)\.codex/sessions/.*\.jsonl$")
-_TEST_CONTEXT_RECORD = re.compile(
-    r"(^|/)\.claude/test-context-(approvals|runs)(/|$)|(^|/)x4-toolkit/x4run/test-context\.json$"
-)
 #: M1: the transcript TREES, for a copy/move whose destination is a directory there (`cp x.jsonl
 #: ~/.claude/projects/p/`, `cp -t <dir> x.jsonl` were ALLOWED -- the file lands as <dir>/x.jsonl).
-_HOST_TRANSCRIPT_TREE = re.compile(
-    r"(^|/)\.claude/(projects|test-context-approvals|test-context-runs)(/|$)|(^|/)\.codex/sessions(/|$)"
-)
+_HOST_TRANSCRIPT_TREE = re.compile(r"(^|/)\.claude/projects(/|$)|(^|/)\.codex/sessions(/|$)")
 #: ...and the same trees RELOCATED by the host's own variables: Claude Code keeps transcripts in
 #: $CLAUDE_CONFIG_DIR/projects, Codex in $CODEX_HOME/sessions. Matched as written (`$CODEX_HOME/
 #: sessions/...`) and, when the hook's environment holds the variable, by its value.
@@ -8682,8 +8677,7 @@ def _in_transcript_tree(path: str, raw: str) -> bool:
 
 def _is_transcript(path: str, raw: str) -> bool:
     n = norm(path or raw)
-    return bool(_HOST_TRANSCRIPT.search(n) or _TEST_CONTEXT_RECORD.search(n)) or (
-        n.endswith(".jsonl") and _in_transcript_tree(path, raw))
+    return bool(_HOST_TRANSCRIPT.search(n)) or (n.endswith(".jsonl") and _in_transcript_tree(path, raw))
 
 
 _COPY_RECURSIVE = re.compile(r"^-[A-Za-z]*[rRa][A-Za-z]*$|^--(recursive|archive)$")
@@ -10751,9 +10745,7 @@ def _facts(payload: dict, roots: dict, *, evidence: list | None = None, executio
         # M1: also a directory destination that receives a .jsonl, and the host-relocated trees.
         "writes_host_transcript": transcript_copy or transcript_inline or any(
             _is_transcript(pp, rr)
-            for pp, _u, rr in copy_t + redir_t_all + sed_t + out_t + mod_t) or any(
-                _TEST_CONTEXT_RECORD.search(norm(pp or rr))
-                for pp, _u, rr in rm_t + mv_src + scoped_rm_t),
+            for pp, _u, rr in copy_t + redir_t_all + sed_t + out_t + mod_t),
         "copy_into_game_or_profile": bool(copy_t) and (
             hit(copy_t, "game") or hit(copy_t, "profile")),
         "redirect_truncate_into_game_or_profile": (

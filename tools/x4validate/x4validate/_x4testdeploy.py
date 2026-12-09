@@ -2,26 +2,15 @@
 from __future__ import annotations
 
 import hashlib
-import importlib.util
 import re
 import secrets
 import stat
 from pathlib import Path, PurePosixPath
 
-from . import _harness, _paths, _x4runqueue, _x4testcontext
+from . import _harness, _paths, _x4runqueue, _x4testcontext, _x4testplan
 
 ROOT = Path(__file__).resolve().parents[3]
 OLD, TEMP = b"<autosave>true</autosave>", b"<autosave>false</autosave>"
-
-
-def approvals():
-    source = ROOT / "tools/x4_harness/context_approval.py"
-    loader = importlib.util.spec_from_file_location("_x4_native_context_approval", source)
-    if loader is None or loader.loader is None:
-        raise ValueError("the native test context approval helper is unavailable")
-    helper = importlib.util.module_from_spec(loader)
-    loader.loader.exec_module(helper)
-    return helper
 
 
 def core():
@@ -42,8 +31,8 @@ def _relative(value):
 
 def make_plan(request, game, normal, mods, *, toolkit=ROOT, helper=None):
     """Read an explicit list of source files and bind it to the current ordinary state."""
-    helper = approvals() if helper is None else helper
-    if set(request) - {"session", "profile", "autosave_off", "mods"}:
+    helper = _x4testplan if helper is None else helper
+    if set(request) - {"profile", "autosave_off", "mods"}:
         raise ValueError("unknown temporary deployment request field")
     profile_id = request["profile"]
     if not isinstance(profile_id, str) or re.fullmatch(r"[0-9]{1,20}", profile_id) is None:
@@ -77,12 +66,11 @@ def make_plan(request, game, normal, mods, *, toolkit=ROOT, helper=None):
                     break
                 if not parent.exists():
                     dirs.add(parent)
-    plan = {"version": 2, "session": request["session"], "run": secrets.token_hex(16),
+    plan = {"version": 2, "run": secrets.token_hex(16),
             "toolkit": str(toolkit), "game": str(game), "profile": str(profile), "normal_profile": str(normal),
             "entries": entries, "directories": [str(path) for path in sorted(
                 dirs, key=lambda p: (len(p.parts), str(p).casefold()))]}
-    helper.validate_deployment(plan, toolkit, {"game": str(game), "profile": str(normal), "mods": str(mods)},
-                               request["session"])
+    helper.validate_deployment(plan, toolkit, {"game": str(game), "profile": str(normal), "mods": str(mods)})
     return plan
 
 
@@ -90,7 +78,7 @@ def plan_from_request(path):
     game, normal, mods = _paths.game_root(), _paths.profile(), _paths.mods()
     if not all((game, normal, mods)) or _paths.game_extensions() != game / "extensions":
         raise ValueError("configure the game extensions, normal profile and source root before planning")
-    return make_plan(approvals()._json(path), game, normal, mods, toolkit=ROOT)
+    return make_plan(_x4testplan._json(path), game, normal, mods, toolkit=ROOT)
 
 
 class Deployment:
@@ -99,7 +87,6 @@ class Deployment:
     def __init__(self, plan, root, state, *, check_live=True):
         self.common, self.backend = core()
         self.backend.require()
-        self.helper = approvals()
         self.plan = plan
         self.game, self.profile = Path(plan["game"]), Path(plan["profile"])
         self.observing = plan.get("version") == 3
@@ -131,16 +118,15 @@ class Deployment:
                     or self.common.absolute(self.plan["toolkit"]) != ROOT
                     or not self.common.absolute(self.profile).is_dir()):
                 raise ValueError("observation context does not match this toolkit and profile")
-            folder, _ = self.helper.paths(self.plan, ROOT)
+            folder = _x4testplan.journal_path(self.plan, ROOT)
             if folder.is_relative_to(self.game) or folder.is_relative_to(self.profile.parent):
                 raise ValueError("the test context journal must be outside the game and profiles")
             return folder
-        return self.helper.validate_deployment(
-            self.plan, ROOT, self.roots, self.plan["session"], check_live=check_live)
+        return _x4testplan.validate_deployment(self.plan, ROOT, self.roots, check_live=check_live)
 
     @classmethod
     def from_file(cls, path, root, state, **options):
-        return cls(approvals()._json(path), root, state, **options)
+        return cls(_x4testplan._json(path), root, state, **options)
 
     @classmethod
     def observation(cls, game, state):
@@ -154,8 +140,6 @@ class Deployment:
     def reserve(self, owner):
         if self.marker.exists() or self.marker.is_symlink():
             raise ValueError("the current test marker needs recovery before another deployment")
-        if not self.observing:
-            self.helper.reserve(self.plan, ROOT, owner, write_record=_harness.module("durable").atomic_json)
 
     def _observe(self):
         rows = {}
@@ -189,10 +173,9 @@ class Deployment:
     def use_turn(self, owner, assert_turn, *, existing=None):
         self.owner = owner if existing is None else existing
         self.assert_turn = assert_turn
-        self.grant = None if self.observing else self.helper.ReservedGrant(self.plan, ROOT, self.owner)
         self.journal = self.common.Journal(self.folder, self.owner, self.plan["run"], self.changes)
         self.marker_proof = {"owner": self.owner, "run": self.plan["run"], "journal": str(self.folder),
-                             "plan": self.helper.digest(self.plan)}
+                             "plan": _x4testplan.digest(self.plan)}
 
     def require_active(self):
         self.assert_turn()
@@ -200,9 +183,9 @@ class Deployment:
             raise ValueError("the active deployment marker changed")
 
     def authorize(self, *operation):
-        if self.grant is None:
-            raise ValueError("an observation-only test has no file publication authority")
-        self.grant.deployment(*operation)
+        if self.observing:
+            raise ValueError("an observation-only test publishes no files")
+        _x4testplan.check_operation(self.plan, self.folder, *operation)
 
     def stage(self):
         self.assert_turn()
@@ -212,7 +195,7 @@ class Deployment:
         for target in (*self.directories, *(path for path, (old, _) in self.changes.items() if old is None)):
             self.backend.require_move_volume(self.folder / "archive", target)
         baseline = self._observe()
-        self.common.absolute(self.folder.parent, missing=True).mkdir(exist_ok=True)
+        self.common.absolute(self.folder.parent, missing=True).mkdir(parents=True, exist_ok=True)
         self.common.absolute(self.marker.parent, missing=True).mkdir(parents=True, exist_ok=True)
         self.journal.begin(self.backend, baseline)
         self.journal.record("deployment-plan", self.plan)
@@ -269,7 +252,7 @@ class Deployment:
             if (self.folder / f"{entry}.json").exists():
                 proof = self.journal.read(entry)
                 if proof["path"] != str(directory):
-                    raise ValueError("temporary directory receipt does not match the approved path")
+                    raise ValueError("temporary directory receipt does not match the planned path")
                 directories[directory] = proof["identity"]
 
         def observe_files():

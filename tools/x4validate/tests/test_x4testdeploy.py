@@ -2,12 +2,11 @@
 import json
 import os
 import runpy
-import time
 from contextlib import contextmanager
 
 import pytest
 
-from x4validate import _harness, _paths, _x4runcli, _x4runqueue, _x4testdeploy
+from x4validate import _paths, _x4runcli, _x4runqueue, _x4testdeploy, _x4testplan
 from x4validate._x4run import CycleReport, StateStore
 
 
@@ -25,7 +24,6 @@ def demo(tmp_path, monkeypatch, capsys):
         _x4testdeploy.core()
     except ValueError:
         pytest.skip("requires the qualified shared-core pin")
-    helper = _x4testdeploy.approvals()
     root = tmp_path / "toolkit"
     game = tmp_path / "game"
     normal = tmp_path / "profiles/1"
@@ -43,12 +41,11 @@ def demo(tmp_path, monkeypatch, capsys):
     write(root / "mods/fixture/content.xml", b'<content id="fixture" save="0"/>')
     write(root / "mods/fixture/nested/input.bin", b"new publication")
     source_script = _x4testdeploy.ROOT / "tools/x4validate/scripts/deploy-mod.py"
-    request = {"session": "offline", "profile": "2", "autosave_off": True, "mods": [
+    request = {"profile": "2", "autosave_off": True, "mods": [
         {"name": "present", "source": "dev", "files": ["input.bin"]},
         {"name": "fixture", "source": "shipped", "files": ["content.xml", "nested/input.bin"]},
     ]}
     request_file = write(root / "request.json", json.dumps(request).encode())
-    monkeypatch.setattr(_x4testdeploy, "approvals", lambda: helper)
     monkeypatch.setattr(_x4testdeploy, "ROOT", root)
     monkeypatch.setattr(_paths, "game_root", lambda: game)
     monkeypatch.setattr(_paths, "game_extensions", lambda: game / "extensions")
@@ -61,11 +58,8 @@ def demo(tmp_path, monkeypatch, capsys):
     plan = json.loads(capsys.readouterr().out)
     monkeypatch.setattr(_paths, "profile", lambda: profile)
     plan_file = write(root / "manifest.json", json.dumps(plan).encode())
-    journal, receipt = helper.paths(plan, root)
-    receipt.parent.mkdir(parents=True)
-    _harness.module("durable").atomic_json(receipt, {
-        "version": 1, "plan": plan, "issued_at": time.time(), "human_message_id": "synthetic test",
-    })
+    assert "session" not in plan    # a plan binds files and digests, never an agent session
+    journal = _x4testplan.journal_path(plan, root)
     calls = []
 
     @contextmanager
@@ -142,3 +136,32 @@ def test_run_without_a_deployment_still_fences_the_selected_profile(demo, monkey
     assert _x4runcli.main(args, store=store, game_root=game) == 2
     assert config.read_bytes() == b"independent edit"
     assert not (store.folder / "test-context.json").exists()
+
+
+def test_only_planned_file_operations_are_allowed(tmp_path):
+    """The plan bounds what x4run may touch, including rollback; nothing else is permitted."""
+    target = tmp_path / "game/extensions/fixture/new.xml"
+    kept = tmp_path / "game/extensions/present/input.bin"
+    folder = tmp_path / "game/extensions/fixture"
+    journal = tmp_path / "journal"
+    plan = {"version": 2, "directories": [str(folder)], "entries": [
+        {"target": str(target), "ordinary": None, "temporary": "0" * 64},
+        {"target": str(kept), "ordinary": "1" * 64, "temporary": "2" * 64},
+    ]}
+    check = _x4testplan.check_operation
+    check(plan, journal, target, "write")
+    check(plan, journal, target, "move", journal / "0000.removed")
+    check(plan, journal, folder, "mkdir")
+    check(plan, journal, kept, "write")
+    refusals = [
+        (target.with_name("other.xml"), "write", None),        # an unplanned file
+        (target, "move", tmp_path / "elsewhere"),               # a new file archived outside its journal slot
+        (target, "move", journal / "0001.removed"),             # another entry's slot
+        (kept, "move", journal / "0001.removed"),               # an ordinary file is restored, never archived
+        (folder.parent, "mkdir", None),                         # an unplanned directory
+    ]
+    for path, operation, destination in refusals:
+        with pytest.raises(ValueError, match="outside the deployment plan"):
+            check(plan, journal, path, operation, destination)
+    with pytest.raises(ValueError, match="version 2"):
+        check({**plan, "version": 3}, journal, target, "write")

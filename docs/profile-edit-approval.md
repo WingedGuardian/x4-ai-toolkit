@@ -38,41 +38,6 @@ the host's supported trust workflow and an actual native-hook check.
 Existing prose approvals are not retroactively converted into hash-bound grants.
 This protocol changes neither save preservation nor the shared bulk-save reader.
 
-## Temporary X4 test context approval
-
-The native Codex hook can also authorize one disposable-profile run's file
-operations. The reviewed plan binds the session and run, the selected test
-profile's complete ordinary and temporary `config.xml` hashes, an absent
-fixture's exact path and hash, and the fixture's recovery destination. The
-only profile transformation in this plan disables autosave and restores
-those original bytes after test closure. The normal profile and official DLC
-are outside this scope.
-
-In PowerShell, with a reviewed toolkit outside the installation, invoke its
-approval program with the exact manifest path. Use absolute paths with
-single quotes:
-
-```powershell
-& 'C:/path/to/python.exe' -B 'C:/path/to/toolkit/tools/x4_harness/context_approval.py' request 'C:/path/to/approval-plan.json'
-```
-
-The native hook prints `X4_TEST_CONTEXT_APPROVAL <digest>`. Reply with that
-exact line after reviewing the operations and then repeat the request.
-Only the qualified human message in that session can issue the receipt.
-The receipt does not grant permission to start X4. The approved runner
-reserves it once before enqueueing with separate launch consent. The
-runner still evaluates the exact file operations and accepts only the two
-known profile-write and fixture-move confirmation results covered by the
-receipt. Other guard results retain their usual handling.
-
-The queue and journal bind the reservation to one run. The guard cannot
-prove the effect of a file operation from session evidence. The Windows
-test context checks the approved publication at staging, before startup and
-under the exclusive handle at restore time. An overlapping file change stays
-live for reconciliation. The native receipt directory is guarded against
-agent edits. These receipts are host evidence within the existing guard
-trust model.
-
 Official host reference: [OpenAI Hooks documentation](https://learn.chatgpt.com/docs/hooks),
 checked October 28, 2026, still documents PreToolUse `ask` as unsupported. The
 adapter therefore retains its native deny transport instead of returning `ask`.

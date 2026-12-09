@@ -63,7 +63,6 @@ import x4guard                     # noqa: E402  (sibling module; path set above
 import patch_paths                 # noqa: E402
 import save_policy                 # noqa: E402
 import profile_approval            # noqa: E402
-import context_approval            # noqa: E402
 
 BANNER = "X4 GUARDS LIVE (codex hooks v1) — shell commands and apply_patch are checked (input typed into a running shell is not)."
 EVENTS = {"session_start": "SessionStart", "pre_tool_use": "PreToolUse", "post_tool_use": "PostToolUse"}
@@ -667,10 +666,6 @@ def pre_tool_use(payload: dict, shell: str, deadline: float) -> dict:
             refused = profile_approval.consume(pending)
             if refused is not None:
                 verdict = refused
-        if payload.get("tool_name") in SHELL_TOOLS:
-            role, command = classify(payload, shell)
-            if role == "shell":
-                verdict = context_approval.request(payload, shell, command, verdict, deadline)
     return verdict
 
 

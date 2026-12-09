@@ -165,7 +165,7 @@ def build_parser() -> argparse.ArgumentParser:
                          "readiness probe is not wired yet (step 3), so without this flag `run` "
                          "refuses and starts nothing")
     pr.add_argument("--test-context", type=Path, metavar="MANIFEST",
-                    help="stage and restore an approved source-backed temporary deployment")
+                    help="stage and restore a planned source-backed temporary deployment")
     pr.add_argument("--ready-timeout", type=_seconds, default=300.0, metavar="SECONDS",
                     help="how long to wait for the game to become ready (default 300)")
     pr.add_argument("--command-timeout", type=_seconds, default=3600.0, metavar="SECONDS",
@@ -235,7 +235,7 @@ def build_parser() -> argparse.ArgumentParser:
     pc = sub.add_parser("context", help="inspect or recover a temporary deployment")
     context_commands = pc.add_subparsers(dest="context_command", required=True)
     context_commands.add_parser("status", help="report the active deployment marker")
-    context_commands.add_parser("recover", help="finish the approved rollback through the machine queue")
+    context_commands.add_parser("recover", help="finish the recorded rollback through the machine queue")
     return p
 
 
@@ -536,14 +536,14 @@ def _cmd_context(args, root, store, sleep, io):
         folder = Path(evidence["journal"])
         deployment = Deployment.from_file(folder / "deployment-plan.json", root, store.folder, check_live=False)
         if folder != deployment.folder:
-            raise ValueError("the marker points outside the approved deployment journal")
-        approval = Approval("recorded test-context grant", "menu-only", "context recovery", DESKTOP_MAIN,
+            raise ValueError("the marker points outside the recorded deployment journal")
+        approval = Approval("recorded test-context recovery", "menu-only", "context recovery", DESKTOP_MAIN,
                             datetime.now(timezone.utc).isoformat(), True)
         with _x4runqueue.shared_turn(approval, store.path, say=io.say, sleep=sleep,
                                      deployment=deployment, recovery=True) as (owner, verify_turn):
             deployment.use_turn(owner, verify_turn, existing=evidence["owner"])
             deployment.restore()
-        io.say(f"x4run: restored the approved temporary deployment in {folder}")
+        io.say(f"x4run: restored the temporary deployment in {folder}")
         return 0
     except (Exception, KeyboardInterrupt) as exc:
         return _failure(exc, io)
