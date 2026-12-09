@@ -142,7 +142,12 @@ class DeclaredFiles:
         try:
             return self._entry(index, kind).read_bytes()
         except OSError as exc:
-            raise DeclaredConflict(f"the journal's {kind} copy cannot be read ({exc}); the live file is kept")
+            # Only a missing copy or a real access denial is final. A sharing or lock violation (WinError 32/33: an
+            # antivirus scan, a backup tool) passes; it stays retryable (round-2 re-review).
+            if isinstance(exc, FileNotFoundError) or (isinstance(exc, PermissionError)
+                                                       and getattr(exc, "winerror", None) not in (32, 33)):
+                raise DeclaredConflict(f"the journal's {kind} copy cannot be read ({exc}); the live file is kept")
+            raise
 
     def _copies(self, index, kind):
         return sorted(self.folder.glob(f"{index:04d}.{kind}*"), key=lambda path: path.stat().st_mtime_ns)

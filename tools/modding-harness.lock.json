@@ -1,7 +1,7 @@
 {
   "v": 1,
   "project": "modding-agent-harness",
-  "revision": "e7c264abdeb10a43ba3c69c23ec88071b1818d4c",
+  "revision": "1707100ef3339b3dc45bcd57051c0dc9b047b5f9",
   "api_version": 1,
   "files": {
     "tools/modding_harness/LICENSE": "07a5c5e4aac6c4eda67565a716c8f4967dc318abe03098e5dee6a8fa7672d619",
@@ -10,7 +10,7 @@
     "tools/modding_harness/charter.py": "671684e02bceaab723d4f5ef5a56b57121ceb4875e2270c2a4884dd590e17237",
     "tools/modding_harness/context_windows.py": "17ea8fc7fc3594a3802d1eac153d2d4f5b0c5a894845a18835349254aa15b23a",
     "tools/modding_harness/contracts.py": "306a5bb0cf7fc8cb02a51b9919a3200e1a647675b579141abd3e06b152b8a5ec",
-    "tools/modding_harness/declared_context.py": "ad95211e01ced1a8f1f88e89366d3490692417a3036957100f161e7a9e4a7444",
+    "tools/modding_harness/declared_context.py": "49cff8d44dfbdd4830a75d71c346ff6c3d0fcca27f1414ddd4dbd8896a6565a8",
     "tools/modding_harness/detached.py": "a3750e89db0d950af5bfcb833e1503a09c5f9afe8dc4e64af2e189bfeb49c225",
     "tools/modding_harness/discovery.py": "05e335477d7ea707436606bde533c1197f43608ff1fdd1bd52ecd936b488ae4e",
     "tools/modding_harness/dispatch.py": "d44dc3e5a4f70a59e8a175c44cf7b6243be1a64ce1399c3845d185ae3231bdf2",
@@ -32,7 +32,7 @@
     "tools/modding_harness/save_lock.py": "ee5ebd592f6a6aa43e39d3f4b258ad49bf40312a949e2a20109e8cb670461fc9",
     "tools/modding_harness/sentinel.py": "40e00c9487e984ec4f0ca1f7fa72bf74a6490bda79bd0f1d0c7af83fb66fb9a1",
     "tools/modding_harness/telemetry.py": "fdfd78ad65dd681fe311bf35b459d6969f032edf6b7bde177ec3b76d2e396f40",
-    "tools/modding_harness/test_context.py": "93456f1d2e5b6d5dedac73a4ef5cf07e4489990a3e1a44bc5ceae719e6cbe961",
+    "tools/modding_harness/test_context.py": "d1e227ea332a8d3fb462315dd67cd025c9c9ffcf934c3ced7fb10d2fb15c71d5",
     "tools/modding_harness/text_merge.py": "f40aa2f367e8416cfd6ec8ea6df443a939be0f45594fc2acd9adb28422bb2660",
     "tools/modding_harness/transport.py": "fa01781cea531e16c26f66ec89ffeea0de023f2ccb5486e59e7a849be0393db5",
     "tools/modding_harness/update_review.py": "5bb7f7eeb7558ec642f13753d665237eac756e73dddeac43d5cfbf7f102ed758",

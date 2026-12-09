@@ -65,24 +65,19 @@ def difference(before, after):
     return sorted(path for path in before.keys() | after.keys() if before.get(path) != after.get(path))
 
 
-def _torn_write(original, payload, live):
-    """True when LIVE is exactly what an in-place write of PAYLOAD over ORIGINAL leaves when cut off: the payload's
-    first k bytes followed by the original's bytes from k on (before the final truncate), or the whole payload."""
-    if live == payload:
-        return True
-    prefix = 0
-    for a, b in zip(live, payload):
-        if a != b:
-            break
-        prefix += 1
-    if len(live) > len(original):
-        return prefix >= len(live)
-    if len(live) < len(original):
+def _own_writes_only(first, second, live):
+    """True when LIVE can only be what this run's own in-place writes of FIRST and SECOND over each other left when
+    cut off: every byte equals FIRST's or SECOND's byte at the same position, and the length is one an in-place write
+    leaves (either file's, or between the two before the final truncate). One cut-off write is a prefix of one and the
+    rest of the other; a cut-off restore OF a cut-off write is three such runs (4.5.0 re-review N4). Bytes from
+    anywhere else (an updater, an editor) do not line up."""
+    if not (len(live) in (len(first), len(second))
+            or min(len(first), len(second)) < len(live) < max(len(first), len(second))):
         return False
-    start = len(live)                       # the earliest k from which live[k:] equals original[k:]
-    while start > 0 and live[start - 1] == original[start - 1]:
-        start -= 1
-    return start <= prefix
+    for index, byte in enumerate(live):
+        if not ((index < len(first) and first[index] == byte) or (index < len(second) and second[index] == byte)):
+            return False
+    return True
 
 
 class Journal:
@@ -399,7 +394,7 @@ class Journal:
         authority()
         with backend.open(target, write=True) as file:
             _, live = backend.read(file)
-            if not _torn_write(original, published, live):
+            if not _own_writes_only(original, published, live):
                 # Something else wrote here after the cut-off write (an updater, a person): never put older bytes
                 # over it.
                 raise ContextConflict("the test's write was interrupted and the live file is no longer that partial "
@@ -429,7 +424,7 @@ class Journal:
             published = self._published_bytes(target)
         except (OSError, ContextConflict):
             return False
-        return live != published and _torn_write(published, original, live)
+        return live != published and _own_writes_only(published, original, live)
 
     def _published_bytes(self, target):
         published = absolute(self.entry(target, "published")).read_bytes()
