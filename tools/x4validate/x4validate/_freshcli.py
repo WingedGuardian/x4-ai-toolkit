@@ -615,10 +615,9 @@ def _wrapper(name: str) -> list[str]:
     return out
 
 
-def builder(name: str) -> list[str]:
-    if name in ("effective", "xref"):
-        mod, fn = {"effective": ("x4validate._effectivecli", "main"), "xref": ("x4validate._xref", "main")}[name]
-        return [sys.executable, "-c", f"import sys; from {mod} import {fn}; sys.exit({fn}(['build']))"]
+def find_bash() -> str | None:
+    """The bash the toolkit's shell helpers run under, or None. ONE lookup: the BaseX builders and
+    `x4modlist ingest` (the installed game build, read by `x4_acf_buildid`) both ask here."""
     # env-ok: an interpreter override for the builders, not a configured data location
     bash = os.environ.get("X4_BASH") or shutil.which("bash")
     if bash and "system32" in bash.lower():   # WSL's bash: a different filesystem view; never the builder's
@@ -630,6 +629,14 @@ def builder(name: str) -> list[str]:
         cand = Path(git).resolve().parent.parent / "bin" / "bash.exe"
         if cand.is_file():
             bash = str(cand)
+    return bash
+
+
+def builder(name: str) -> list[str]:
+    if name in ("effective", "xref"):
+        mod, fn = {"effective": ("x4validate._effectivecli", "main"), "xref": ("x4validate._xref", "main")}[name]
+        return [sys.executable, "-c", f"import sys; from {mod} import {fn}; sys.exit({fn}(['build']))"]
+    bash = find_bash()
     if not bash:
         raise FileNotFoundError("no bash for the BaseX builders (set X4_BASH)")
     script = {"x4raw": "build-corpus.sh", "x4eff": "build-effective.sh"}[name]
