@@ -41,6 +41,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import stat
 import re
 import uuid
 from pathlib import Path
@@ -103,6 +104,10 @@ def _replace(path, data, expected):
     part = path.with_name(f".{path.name}.restore-{uuid.uuid4().hex}")
     try:
         _keep(part, data)
+        if os.name != "nt" and path.exists():
+            # Content-only: the restored file keeps the live file's permission bits (a 0755 tool stays executable,
+            # a 0600 config stays private), never the umask's (PR #45 review). Windows has only the read-only flag.
+            os.chmod(part, stat.S_IMODE(path.stat().st_mode))
         current = _read(path)
         if (None if current is None else _sha(current)) != expected:
             raise DeclaredConflict(f"changed while being restored: {path}")
