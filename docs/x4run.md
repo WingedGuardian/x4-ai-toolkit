@@ -17,8 +17,11 @@ no `X4.exe` is left. See the
 ```text
 x4run status                      the recorded run (if any) and the live X4.exe list; read-only
 x4run run --approved-by WHO --exclusive-launch --mode MODE --target WHAT --desktop main [--no-ready-check] -- COMMAND...
+x4run play --approved-by WHO --exclusive-launch --desktop main
+                                  start X4 through the queue for the user to play; returns at once, never closes it
 x4run stop                        close the recorded game (the recovery path after a crash)
 x4run forget                      remove the run record, only after a read shows no X4.exe running
+x4run screenshot                  a PNG of the recorded game's window; no focus change, no input
 ```
 
 ## Exit codes
@@ -45,6 +48,9 @@ running: those are not the driver's and it never touches them), `1` not confirme
 running is `0` ("nothing to stop/forget"), any `X4.exe` running is `1` ("nothing recorded
 here; X4.exe is running: close it by hand, or use the checkout/host that started it"), and a
 failed read prints `unknown` and is `2`.
+
+`play`: `0` the game started and was recorded, `2` refused before any launch call (as for
+`run`), `1` a launch call was made and no game was recorded (check by hand: `x4run status`).
 
 `forget`: `0` removed (or nothing to forget), `2` refused (the record is younger than 270 s, a
 read failed, or an `X4.exe` is running).
@@ -93,7 +99,7 @@ No launch happens inside a test, and the driver never retries a launch.
    launch may still arrive. **Only `<game root>/X4.exe` is recorded**; a new `X4.exe` from
    any other folder, a process born before the request, or several processes at once leave
    the record in phase starting for manual recovery.
-3. **Ready.** Polls a readiness probe. **The real probe is a stub in this step**, so
+3. **Ready.** The load-save path waits for a live player, then for the world to run (liveness, below). Other modes use the readiness probe stub, so
    `x4run run` refuses (exit `2`, nothing started) unless `--no-ready-check` is given, which
    treats the game as ready at once. Step 3 wires the real probe.
 4. **Run.** Starts your command (an argv list, never through a shell) with no input and its
@@ -116,6 +122,248 @@ written. Pass `--hold` (at least `600` when a dump writer such as procdump is at
 
 Steam does not report which request caused a new `X4.exe` to appear. The exclusive launch
 agreement protects against recording a game launched by someone else from the same folder.
+
+## Shared launch queue
+
+Managed tests require the machine-pinned shared `shared_claims.py` provider
+with X4 process detection. Use the same ledger and lock as the other launcher.
+If you set `X4RUN_SHARED_CLAIMS`, it must name the pinned provider.
+
+The queue records the approved mode, target, time and desktop. x4run waits for
+its turn, both ownership slots and a clear game-process check before handing off
+to the normal launch preflight. Cancelling while waiting withdraws the ticket.
+The driver releases its claims after cleanup clears the run record. It retains
+ownership if a run is still recorded and needs recovery.
+
+**Making the queue mandatory on a machine.** Write `shared-queue.json` into x4run's
+state folder (`%LOCALAPPDATA%/x4-toolkit/x4run` on Windows) as
+`{"provider": "<absolute path to shared_claims.py>", "ledger": "<absolute path to its ledger>"}`.
+From then on every x4run on that Windows account, from any checkout and any agent,
+joins that queue even without `X4RUN_SHARED_CLAIMS`. It refuses before any launch
+when the file is unreadable, when `X4RUN_SHARED_CLAIMS` names a different
+provider, when the provider resolves to a different ledger (for example through
+`SHARED_CLAIMS_LEDGER`: a private queue is not the queue), or when a copy in the
+default state folder disagrees with one in a moved `$X4RUN_STATE_DIR`.
+Managed `x4run run` requires a separate toolkit installation, the machine
+pin, and the default state folder. Its journal lives outside the game and
+profile directories.
+
+A test that changes something before the launch and must undo it afterwards
+(for example a temporary live helper) takes its own turn in the same queue first
+(`enqueue`, then `take_turn` until it returns a turn), then sets
+`X4RUN_SHARED_OWNER` to that owner name. x4run then runs under that turn: it
+checks that the owner holds both slots as a queue turn, that no game or VR
+process is running, records activity before and after the run, and neither
+queues again nor releases. The test releases both slots only after it has
+restored what it changed. x4run refuses before any launch if the owner holds
+the slots through a direct `claim` instead of a queue turn (a direct claim
+checks neither the queue nor running games), holds fewer than both, or a game
+is running.
+
+### Temporary X4 settings and fixtures
+
+Every managed `x4run run` prepares a test context at the head of the machine
+launch queue and checks it just before forwarding the Steam request. A run
+without a temporary deployment records the selected profile's identity and
+configuration inputs and leaves any changes to those inputs live. Select
+the numeric test profile before starting a test. Ordinary player launches
+through `x4run play` still refuse while any test context is active.
+
+For source-backed temporary deployments on Windows NTFS, use the installed
+toolkit's deploy planner before asking for the launch. For example, a
+request can name a separate test profile and an exact set of loose files.
+
+```json
+{
+  "profile": "123456",
+  "autosave_off": true,
+  "mods": [
+    {"name": "my-fixture", "source": "dev", "files": ["content.xml", "md/my-fixture.xml"]}
+  ]
+}
+```
+
+Run `uv run python scripts/deploy-mod.py --test-plan request.json` from
+`tools/x4validate` with the ordinary profile configured. Save the emitted
+manifest: it lists every file the run will publish, with the digests of the
+ordinary and test copies. With the user's approval of the launch and the test
+profile selected, pass the manifest to `x4run run --test-context MANIFEST` alongside the usual launch
+arguments. The driver stages after taking its machine queue turn.
+
+Use `x4run context status` to inspect an interrupted deployment.
+`x4run context recover` takes a machine queue turn and restores the
+recorded publications after confirmed closure. An overlapping edit stays live
+and keeps the recovery marker so it can be reconciled.
+
+Restoration runs on the shared core's test journal. A file the test changed
+goes back to its ordinary version, and edits another session made to the same
+file while the test ran are kept: their lines are merged back in. Only a
+change to the same lines the test changed (or an insertion at the edge of
+them) is refused, as is any other change to a binary file such as a
+catalog; that file stays as it is, with the journal and recovery
+marker, for reconciliation. A live context marker also blocks an ordinary
+launch, including from another state folder that shares the machine default.
+A verified restore is never replayed on retry.
+
+Save backup receipts, explicit historical restores and BaseX rebuild or
+disposal procedures retain their own contracts.
+
+## Starting the game for the user to play (`x4run play`)
+
+User decisions 2026-12-04: even a launch the user asks for ("start X4 for me") goes through the
+shared launch queue, so it can never start in the middle of another session's test run, and it
+must work from any coding agent (Claude Code, Codex, OpenCode, others), including ones that cut
+off a command that runs for a long time. The agent-run hooks refuse any command that starts X4
+itself; `x4run play` is the way to do it.
+
+`play` takes the same approval record and queue turn as `run`, starts X4 through Steam the same
+way, records the game and **returns at once**. It never closes the game and nothing waits for
+it, so closing the agent changes nothing. While the game runs, every other `x4run` launch
+refuses (`X4.exe` is running) and the queue holds other launchers back (it counts a running
+`X4.exe` as busy).
+
+After the user closes the game:
+
+* **The run record:** the next `x4run` launch sees that the recorded game has gone (absent on
+  three successful process reads in a row; a failed read never counts) and clears the leftover
+  record itself, then goes on. Only a play record in phase `running` with a recorded process is
+  cleared this way; every other record still needs `x4run stop` or `forget`.
+* **The queue turn:** right after starting the game, `play` hands its queue turn to that game
+  (`bind_play` in the queue program, user ruling 2026-12-04). The turn then lives exactly as long
+  as that X4 process: once it has exited and no other game or VR process runs, the queue reports
+  it releasable at once, and a launcher waiting in the queue frees it within about a minute (it
+  asks the queue's own stale-release rule while a slot is held). A queue program without
+  `bind_play`, or a handover that fails, never fails the session: the turn then frees under the
+  queue's ordinary quiet period (30 minutes in the shared queue program). Test runs never hand
+  their turn over, because they may still have to restore something after the game closes.
+
+Saves are neither backed up nor compared: play changes them on purpose. A user who starts X4
+from Steam directly is not affected by any of this: the hooks govern agents only.
+
+## Automatic save loading
+
+Use `--mode load-save` with a standard manual slot from `save_001` through
+`save_010`. The game's load menu lists only those ten, so a profile carried over from an older game version
+that still holds `save_011` or higher cannot have that save loaded automatically: copy it into a free manual
+slot first, best in a separate test profile so the player's own profile is never touched. Whether a save copied
+from one profile loads in another, and whether a higher slot loads by any route, are not yet measured. The installed toolkit helper needs the startup save-load capability,
+and the configured X4 profile must have a numeric personal-folder ID. The driver passes that profile to Steam and checks
+the actual process arguments before sending the request. It accepts one disk file
+matching the slot and checks its bytes against the verified save receipt.
+
+Before anything starts, x4run also reads the save's header and compares every extension it requires (its current
+`<patches>`) with what the engine will load: the profile's enabled mods with their dependencies resolved, plus the
+installed DLC. The game's own load menu refuses a save whose extensions are missing, old or disabled, and without
+this check x4run only learned that after a full launch. x4run refuses with every blocking extension named and
+nothing started. A version that is not a whole number on either side is not compared; it is reported in the ready
+line instead. Mods the active set left out are named in the refusal. Checked against three saves with known
+outcomes (two loaded, one refused for an older Independent Criminals); the missing and disabled branches follow
+the game's own text and have no run behind them.
+
+The startup pipe opens before launch. It waits for the native main-menu catalogue,
+binds the request to the owned game process, and requests one load. The startup
+reply acknowledges scheduling only. Once a live player answers in the same process,
+x4run checks that the loaded world actually runs (below) before the command starts. The run journal records the
+load request and reply. A refusal,
+lost reply or timeout closes the owned game through the usual driver cleanup.
+
+When the main menu never becomes usable, the timeout says what the helper saw. A dialog is named with its
+title and buttons, from the game's own text (for example `the start menu is behind a dialog: OptionsMenu
+'firstgame', "Welcome to X4: Foundations!" [OK]`). A question page, another open menu, a running menu
+transition, or a page other than the main page is named the same way. Every list the helper reports is kept in the
+run journal (`startup-loads/<run>/blocking.jsonl`). x4run never answers a dialog. Answer it in the game, or
+start the test profile once by hand so it stops appearing. A dialog the game draws outside its UI scripts cannot
+be read this way. The helper then never answers at all, and the message says `the helper never answered on the
+startup pipe` and names the startup exchange that failed. A reply that fails its checks (another helper build,
+process or profile) keeps its own message and is never reported as silence.
+
+### Is the loaded world running?
+
+A player answering proves a world is loaded, not that it runs. x4run then takes a liveness reading: the helper's
+game time twice, two seconds apart (`x4live query gametime`), the pause state (`pausestate`), and the recorded
+window's hung ("not responding") and minimized flags. The ready line names the result, for example
+`liveness: running: game time +2.00 s in 2.00 s helper time (rate 1.00)`.
+
+| state | what decided it | what x4run does |
+|---|---|---|
+| running | game time advanced | ready |
+| unknown | the helper cannot read game time (a build older than 59e5b06f) | ready, said as unknown, never as running |
+| paused | `pausestate` says paused | waits until the timeout, then fails naming who paused it; never unpauses |
+| held | not paused, game time did not advance | waits until the timeout, then fails naming it |
+| stopped | game time did not advance, pause state unreadable | waits until the timeout, then fails naming it |
+| hung | Windows reports the window as not responding | fails at once |
+
+A window check that cannot be made is reported as unavailable and decides nothing; a minimized window is reported
+and never restored. Every reading goes to `startup-loads/<run>/liveness.jsonl`. A load after which no world client
+connects at all (the 2026-12-03 20:38 shape) never reaches this check and still fails as `no client connected`.
+UNMEASURED until an approved run: that game time stops while the game is paused, and that the helper keeps
+answering while paused. The rate is reported, never assumed. Normal play should read near 1.0; the game's
+Reduced Game Speed Mode (an accessibility toggle; its speed is `<gamespeed>` in the profile's `config.xml`,
+vanilla default 0.5) would read lower, so the rate is never compared with a fixed value.
+
+### SETA (`--seta`)
+
+`x4run run --mode load-save --seta ...` starts the game's own SETA once the loaded world runs, so a long scenario
+takes less real time. x4run never grants SETA: before launch it reads the chosen save and refuses unless the player's
+inventory holds the SETA item (`inv_timewarp`). Load a save that has it, or add it in game first.
+
+Once the world runs, x4run opens one automation connection, reads the player's ship, and measures the game-time rate
+over two host-timed samples. It then starts SETA through the automation bundle's native `time.start` action (the same
+call the game's map menu makes) and measures again. The ready line says `SETA observed` only when the game reports
+SETA active AND game time runs at least 1.5 times faster than just before. The baseline is measured, never assumed.
+Otherwise it says `SETA requested, not observed`, or `SETA not started: <why>` (for example
+`CanActivateSeta=false`, which the game answers in some situations), and the run continues at normal speed. SETA
+that was already on is left alone. Just before the close, x4run stops the SETA it started; closing the game would
+end it anyway. Every step is journaled in `startup-loads/<run>/seta.jsonl`.
+
+Limits: needs the composed automation helper (the startup save-load capability already does). MEASURED once,
+2026-12-05 (one approved run, one save): game time went from 1.00 to 5.99 times real time, stayed on through a
+pause and unpause (6.00 after), and the stop turned it off. The ramp-up time and whether results are the same with
+and without SETA are NOT measured. Do not use a SETA run for combat or balance conclusions until a with/without
+comparison exists.
+
+### Screenshots
+
+Whenever an automatic save load fails, x4run takes one screenshot of the recorded game's window and adds the
+outcome to the message: `screenshot: <path>`, or `screenshot not taken: <why>`. `x4run screenshot` takes one on
+demand. Both capture only the process the run record names (pid and start time must match), use Win32
+`PrintWindow` on the window's client area, and never focus, restore or send input to the window. Pictures go to
+`screenshots/<run_id>/` in the x4run state folder, never overwrite each other, and only the last 10 runs keep
+theirs; older folders go to the Recycle Bin.
+
+A minimized window is reported, not restored. A frame that comes back one solid colour is reported as blank and
+not kept, because it shows nothing. MEASURED 2026-12-05 in one approved save-load run (windowed mode,
+1664x963 client area): `PrintWindow` captured X4's Vulkan output. The frame taken right after the world
+answered was still black apart from the frame-rate overlay; the one taken seconds later showed the loaded
+cockpit. A dark frame early in a load is therefore normal. Exclusive fullscreen is UNMEASURED.
+
+The automatic path uses the current helper's main-menu capability and does not use
+the --no-ready-check option. The new-game mode still records launch intent. Creating
+new or custom worlds is outside this startup save-load route. A saved custom world
+can use the same manual-slot load route as any other offline save.
+
+The composed-helper and driver paths are rehearsed offline. Steam's profile
+argument forwarding and the native menu-to-world transition still need to be
+measured with the staged helper in an approved run.
+
+## Save protection
+
+Before sending the Steam launch request, x4run checks the save directory resolved by
+X4_PROFILE or X4_SAVES, including quick, auto, and manual saves. The configured save
+vault and run state must be on a local destination outside the game and profile.
+Use the neutral harness save-store setting to select a separate vault for an in-game
+toolkit install. An unavailable folder, unverified backup, or concurrent change
+refuses the launch.
+
+The durable receipt under the run-state folder identifies the verified save-store
+transaction. After confirming the game exited, x4run compares file membership and
+bytes and reports added, removed, and changed names. A change or an unknown result
+exits 1. An unreadable comparison keeps the run record so x4run stop can retry it.
+Older run records can still be closed and show that a save receipt is unavailable.
+
+Use the reported transaction ID with tools/agent-harness.py save-restore and --to
+to verify and export copies to a separate folder. In-place recovery uses the existing
+save approval. x4run itself only reads the profile and saves.
 
 ## The run record
 
@@ -144,10 +392,14 @@ before the exclusive launch field was added.
 
 ## Before you run it
 
+* Prepare the test profile by starting it once by hand, and again after every game update, and accept whatever
+  the game shows at the start menu. x4run cannot tell from the profile files whether a first-start notice is
+  pending: none was found in `config.xml` or `userdata.xml` (4 profiles compared, 2026-12-05), and a notice the
+  game draws outside its UI scripts shows up only as `the helper never answered`.
 * The game appears on the current (main) desktop and takes focus.
 * Do not start X4 yourself while the run is starting (up to about 3.5 minutes).
-* `--no-ready-check` is required: the real readiness probe is not wired yet. It means the
-  command runs the moment `X4.exe` appears, while the game is still loading.
+* `--no-ready-check` is required for menu-only and new-game modes. It runs the
+  command when `X4.exe` appears. Load-save requires the live player check.
 * `x4live` will not answer at the main menu (the helper arms only after a world loads), so a
   check that needs the pipe gets no answer at the main menu.
 * Run `x4run run` in the background: an agent's foreground shell call is limited to 10
@@ -203,13 +455,19 @@ modlist, n = 1; treat as a first data point, not a guarantee):**
 The revised PowerShell identity check passed a read-only probe against a local process
 and refused a mismatched identity. That probe sent no close or terminate request.
 
-**Unmeasured (every item is a guess until step 3 or a later run):**
+**Measured by two `--mode load-save` runs, 2026-12-05 (n = 2, one machine; the test profile `save_001` at 02:06 and
+profile 1 `save_004` at 21:36):** the world loaded and a live player answered; `x4live pausestate` and `gametime` ran
+as the command; `window-close` ended the game with the world loaded in 13 s and 19 s; the save folder was
+byte-identical afterwards both times (no autosave appeared or changed in it); the helper was restored 24 of 24
+and the queue slots released. The 21:17 run on `save_009` was refused by the game's own load menu after a full launch
+(a save whose extensions the game would refuse); the pre-launch extension check now catches that first.
 
-* autosave on exit while a world is loaded (a world was never loaded);
-* the close request while a world is loaded, or while a crash dump is written;
+**Unmeasured (every item is a guess until a later run):**
+
+* the close request while a crash dump is written;
 * whether `steam.exe -applaunch 392160 [args]` appends arguments to the saved launch options;
 * what the `steam.exe -applaunch` forwarder's exit codes mean, and how long the call takes;
-* how to load a named save or start a new game from the command line;
+* autonomous new-game creation (the startup transition for a named save is measured above);
 * whether X4 renders on a private background desktop;
 * the terminate request on this machine (the close request sufficed, so it never ran);
 * the 30 s terminate wait and 180 s start wait are defaults: the start was measured at about
@@ -219,6 +477,11 @@ and refused a mismatched identity. That probe sent no close or terminate request
 
 * No launch approval in code (see above); no automatic retry of a launch; no launch inside a
   test script.
+* No OS input: x4run never presses a key, moves the mouse, takes focus or posts window messages. It controls the
+  game only through the helper's pipes, so a dialog that needs answering (a privacy or EULA prompt) is left to you.
+  `tests/test_x4run_no_os_input.py` bans the input and focus APIs in every module x4run reaches, and goes red if
+  x4run ever imports the separate, unqualified x4live conversation-shortcut prototype (`_livedialoginput`), which
+  does use `SendInput`.
 * No change to the game, the profile or save files by the driver itself. Saves are only ever
   written by `x4live save`, into an empty slot.
 
@@ -229,5 +492,6 @@ and refused a mismatched identity. That probe sent no close or terminate request
 2. **One approved launch, measuring only** (done 2026-11-25): the first real `x4run run`. Start through Steam,
    reach the main menu, check the pipe, close, verify nothing is left; measures the items
    above. No save is loaded. Needs its own approval.
-3. **A full run:** load a named test save, run `x4live` checks, close; wires the real
-   readiness probe. Needs its own approval.
+3. **A full run** (done 2026-12-05, `--mode load-save`): load a named test save, wait for a running world,
+   run `x4live` checks, close. Two passing runs on two profiles. New-game and the other modes are still
+   unbuilt. Each launch needs its own approval.

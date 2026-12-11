@@ -166,6 +166,51 @@ def test_missing_approval_refuses_before_any_call(tmp_path):
     assert not store.path.exists()
 
 
+def test_prepared_input_is_checked_after_steam_preflight_and_before_forwarding(tmp_path, monkeypatch):
+    fake = _fake()
+    store = _store(tmp_path, fake)
+    marker = store.folder / X._x4testcontext.MARKER
+    store.folder.mkdir()
+    marker.write_text("active test", encoding="utf-8")
+    events = []
+
+    def verify_steam(*args):
+        events.append("steam verified")
+
+    def verify_context(game):
+        assert game == GAME_ROOT
+        assert store.read().phase == "starting"
+        assert events == ["steam verified"]
+        events.append("test context verified")
+        raise X._x4testcontext.ContextRefused("prepared profile changed")
+
+    monkeypatch.setattr(X, "_verify_steam_client", verify_steam)
+    monkeypatch.setattr(X._x4runqueue, "_default_dir", lambda: None)
+    context = SimpleNamespace(marker=marker, verify_launch=verify_context)
+    with pytest.raises(X.StartRefused, match="prepared profile changed") as caught:
+        _start(fake, tmp_path, store=store, test_context=context)
+    assert events == ["steam verified", "test context verified"]
+    assert not caught.value.launch_attempted
+    assert not _launches(fake)
+    assert not store.path.exists()
+    assert marker.exists()
+
+
+def test_moving_driver_state_cannot_hide_an_active_default_context(tmp_path, monkeypatch):
+    fake = _fake()
+    store = _store(tmp_path, fake)
+    default = tmp_path / "default"
+    default.mkdir()
+    marker = default / X._x4testcontext.MARKER
+    marker.write_text("interrupted test", encoding="utf-8")
+    monkeypatch.setattr(X._x4runqueue, "_default_dir", lambda: default)
+    with pytest.raises(X.StartRefused, match="test context is still active"):
+        _start(fake, tmp_path, store=store)
+    assert not _launches(fake)
+    assert marker.exists()
+    assert not store.path.exists()
+
+
 def test_a_running_X4_refuses_and_starts_nothing(tmp_path):
     fake = _fake(make_proc(4242))
     store = _store(tmp_path, fake)

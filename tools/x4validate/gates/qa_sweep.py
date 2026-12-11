@@ -656,6 +656,18 @@ UNSWEPT: dict[tuple[str, str], str] = {
     ("x4run", "forget"):
         "can remove the user's run record. Its removal and refusal paths are exercised "
         "offline with a temporary run record in tests/test_x4run_cli.py.",
+    ("x4run", "play"):
+        "launches the game for the user to play and requires explicit approval for that launch. "
+        "Its start, queue handover, leftover-record clearing and refusal paths are exercised "
+        "offline with fake processes and a fake queue in tests/test_x4run_play.py.",
+    ("x4run", "context"):
+        "inspects or recovers a temporary test deployment inside the game folder, which a sweep cell "
+        "must not touch. Its status, recovery and refusal paths are exercised offline with a temporary "
+        "deployment in tests/test_x4testdeploy.py and tests/test_x4run_cli.py.",
+    ("x4run", "screenshot"):
+        "captures the window of a running game this run recorded, so a sweep cell has no game to point it at. "
+        "Its refusal and outcome paths are exercised offline with a temporary run record and an injected "
+        "capture in tests/test_x4run_cli.py; the capture itself in tests/test_x4runshot.py.",
 }
 
 

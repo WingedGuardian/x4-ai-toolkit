@@ -66,11 +66,11 @@ options:
   --dirs DIRS        comma-separated extension dirs to scan (default: game-root extensions\,
                      profile extensions\, Steam Workshop)
   --installed-only   skip the profile content.xml cross-check pass entirely
-  --build BUILD      current game build id. Default: UNKNOWN -- the registry records None and the
-                     dashboard prints '?'. It used to default to a build id pinned in the source,
-                     which wrote a GUESS into every user's registry in the slot a measurement
-                     belongs in; `x4_acf_buildid` in .claude/hooks/_x4-env.sh reads the installed
-                     build from the Steam manifest (F123)
+  --build BUILD      current game build id. Default: MEASURED from the installed Steam manifest
+                     through `x4_acf_buildid` in .claude/hooks/_x4-env.sh; when that cannot be
+                     read the registry records None (UNKNOWN, dashboard '?') with a warning naming
+                     the value it replaces. Never a guess: it used to default to a build id pinned
+                     in the source (F123)
   --all              content.xml cross-check: include disabled extensions too
 ```
 

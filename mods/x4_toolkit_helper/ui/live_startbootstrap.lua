@@ -1,5 +1,6 @@
 -- UI-only assembly. Never reads a player/blackboard or constructs an MD session.
 local singleton
+-- X4RUN_STARTMENU_LOAD_V1
 local function new(d)
     assert(not singleton,"previous start bootstrap must retire")
     assert(type(d)=="table" and type(d.modules)=="table","UI modules required")
@@ -58,6 +59,19 @@ local function new(d)
             end
             return {kind="UI_BOUND",challenge=a.proof,generation=generation,build=bundle_build,
                 process_binding=process_binding,profile_id=profile}
+        elseif action=="load_candidate" then
+            fields(a,{slot=true})
+            assert(generation,"UI scope is unbound")
+            return menu.load_candidate(a.slot)
+        elseif action=="load_save" then
+            fields(a,{slot=true,capability=true,context_sha256=true})
+            assert(generation and hex(a.capability,32) and hex(a.context_sha256,64) and
+                not used[a.capability] and authcount<128,"invalid/replayed load authorization")
+            used[a.capability]=true;authcount=authcount+1
+            local result=menu.request_load(a.slot)
+            result.capability=a.capability
+            result.context_sha256=a.context_sha256
+            return result
         elseif action=="authorize" then
             fields(a,{request_id=true,gamestart=true,capability=true,context_sha256=true})
             assert(generation and hex(a.request_id,32) and hex(a.capability,32) and

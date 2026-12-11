@@ -1991,6 +1991,280 @@ class TestSshChainWholeHookTime(unittest.TestCase):
         self.assertNotEqual(verdict, "deny")
 
 
+class TestMonitorIsAShellTool(_PSE2E):
+    """Issue #49: Claude Code's Monitor tool runs a shell command (tool_input.command, MEASURED payload
+    shape in the Skyrim toolkit's guard-coverage C8) but matched no PreToolUse guard, so
+    `rm -rf reference/` through Monitor met no rule. Monitor is documented to run "in the same shell
+    environment as Bash" and names no dialect, so it is judged as bash AND, where the text parses as
+    PowerShell, as PowerShell: the stricter reading decides."""
+
+    def test_monitor_reaches_the_shell_guard_and_the_save_sentinel(self):
+        import re
+        guards = {m for m, cmds in _pretool_matchers() if "protect-bash" in cmds}
+        self.assertTrue(any(re.fullmatch(m, "Monitor") for m in guards), guards)
+        settings = json.loads((REPO / ".claude" / "settings.json").read_text(encoding="utf-8"))
+        sentinel = {e.get("matcher") or "" for e in settings["hooks"].get("PostToolUse", [])
+                    if "save-sentinel" in " ".join(h.get("command", "") for h in e.get("hooks", []))}
+        self.assertTrue(sentinel, "no PostToolUse save-sentinel entry")
+        self.assertTrue(any(re.fullmatch(m, "Monitor") for m in sentinel), sentinel)
+
+    def test_a_destructive_monitor_command_is_refused_in_either_dialect(self):
+        ref = self.ref.as_posix()
+        self.expect([
+            ("deny", "r" + "m -rf " + ref),
+            ("deny", "Remove-Item -Recurse -Force '" + self.R + "'"),
+            # A built PowerShell path (the 4.3.2 folded reading), as the PowerShell tool judges it.
+            ("deny", "$t='" + self.G[:-4] + "'; $t+='" + self.G[-4:] + "'; Remove-Item $t -Recurse"),
+        ], tool="Monitor")
+
+    def test_ordinary_bash_variables_are_not_refused_for_their_powershell_leftovers(self):
+        # Replay finding: bash text parses as PowerShell with unresolvable leftovers; refusing on those
+        # denied 14 of 99 bash lines the Bash tool allows. Monitor must judge such a line as Bash does.
+        elsewhere = (self.tmp / "elsewhere").as_posix()
+        for command in ("t='" + elsewhere + "/a'; t+='b'; rm -rf \"$t\"",
+                        "read t; t+='/x'; ls \"$t\""):
+            self.assertEqual(self.verdict_with(command, "Monitor")[0], self.verdict_with(command, "Bash")[0], command)
+
+    def test_ordinary_monitor_scripts_are_not_refused(self):
+        # The shapes the Monitor tool's own documentation recommends: a backgrounded watch is not a
+        # foreground long job, and a poll loop's sleep is the point of it.
+        for command in (
+            'tail -f run.log | grep -E --line-buffered "ERROR|Traceback"',
+            "while true; do gh pr checks 64 --json name,bucket; sleep 30; done",
+            "until grep -q Ready dev.log; do sleep 0.5; done",
+            "python -u watch.py 2>&1 | grep --line-buffered done",
+            # Variables, command substitution and a jq filter: the Monitor documentation's own example.
+            'last=$(date -u +%Y-%m-%dT%H:%M:%SZ); while true; do now=$(date -u +%Y-%m-%dT%H:%M:%SZ); '
+            'gh api "repos/o/r/issues/1/comments?since=$last" --jq \'.[] | "\\(.user.login): \\(.body)"\'; '
+            'last=$now; sleep 30; done',
+        ):
+            got, reason = self.verdict_with(command, "Monitor")
+            self.assertIn(got, ("allow", "advise"), command + chr(10) + "  reason: " + (reason or "(none)"))
+
+    def test_a_websocket_monitor_runs_no_command_and_is_allowed(self):
+        payload = json.dumps({"tool_name": "Monitor", "tool_input": {
+            "ws": {"url": "wss://events.example.com/stream"}, "description": "d", "timeout_ms": 60000}})
+        p = subprocess.run([BASH, str(HOOKS / "protect-bash.sh")], input=payload,
+                           capture_output=True, text=True, env=self.env, timeout=120)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual(p.stdout.strip(), "", p.stdout)
+
+
+class TestStopParsingIsReadVerbatim(_PSE2E):
+    """PowerShell's stop-parsing token: an UNQUOTED `--%` hands the rest of the line (up to `|`) to the program
+    as one verbatim element, `;` included (MEASURED 2026-12-06, pwsh 7 and 5.1 identical). The translator read
+    that element as one opaque word, so a delete written after `--%` reached no rule: every deny case below was
+    ALLOWED in 4.3.2, through the PowerShell tool and through Monitor."""
+
+    def test_a_delete_after_stop_parsing_is_judged_like_the_same_line_without_it(self):
+        R = self.R
+        for tool in ("PowerShell", "Monitor"):
+            self.expect([
+                ("deny", "cmd /c --% rd /s /q " + R),
+                ("deny", "cmd --% /c rd /s /q " + R),
+                ("deny", 'cmd /c --% rd /s /q "' + R + '"'),
+                ("deny", "cmd /c --% echo hi & rd /s /q " + R),
+                ("deny", "robocopy --% C:" + chr(92) + "empty " + R + " /MIR"),
+            ], tool=tool)
+
+    def test_each_case_matches_its_twin_without_the_token(self):
+        # The intended semantics, pinned per case: `--%` changes nothing about WHAT runs.
+        R = self.R
+        for with_token, without in (
+                ("cmd /c --% rd /s /q " + R, "cmd /c rd /s /q " + R),
+                ("robocopy --% C:" + chr(92) + "empty " + R + " /MIR", "robocopy C:" + chr(92) + "empty " + R + " /MIR")):
+            self.assertEqual(self.verdict_with(with_token, "PowerShell")[0],
+                             self.verdict_with(without, "PowerShell")[0], with_token)
+
+    def test_ordinary_stop_parsing_lines_are_not_refused(self):
+        for command in ("cmd /c --% echo hello",
+                        "git log --% --format=%H -n 1",
+                        "icacls C:" + chr(92) + "tmp" + chr(92) + "x --% /grant Users:(F)"):
+            got, reason = self.verdict_with(command, "PowerShell")
+            self.assertIn(got, ("allow", "advise"), command + chr(10) + "  reason: " + (reason or "(none)"))
+
+    def test_a_quoted_token_is_an_ordinary_argument(self):
+        # `'--%'` and `"--%"` do not stop parsing: a `;` after them still ends the statement, so the delete that
+        # follows is its own PowerShell statement and is seen. (`Remove-Item '--%' ... '<path>'` is no test: the
+        # second positional has no slot, so PowerShell refuses to run it and allow is right.)
+        R = self.R
+        for quoted in ("'--%'", '"--%"'):
+            got, _ = self.verdict_with("cmd /c echo " + quoted + "; Remove-Item -Recurse -Force '" + R + "'",
+                                       "PowerShell")
+            self.assertEqual(got, "deny", quoted)
+        # The token is recognised by its SOURCE text, never its value: after a quoted one the next word is an
+        # ordinary PowerShell argument, quotes removed, and `rd` really receives the protected path.
+        self.assertEqual(self.verdict_with("cmd /c rd /s /q '--%' '" + R + "'", "PowerShell")[0], "deny")
+
+    def test_a_quoted_verbatim_path_with_spaces_stays_one_word(self):
+        # The program's command line groups a double-quoted path; split at its space it names nothing.
+        # (A `%NAME%` part is read as unresolved environment text; no verdict here can show that, because an
+        # unresolved delete target is judged the same way as `$env:NAME`, which this fix does not change.)
+        # robocopy, not `cmd /c`: the cmd rule re-joins its arguments and re-splits them itself, which would hide
+        # a wrong split here (MEASURED: the quotes-kept mutant survived a `cmd /c rd` version of this case).
+        self.assertEqual(self.verdict_with('cmd /c --% rd /s /q "' + self.G + '"', "PowerShell")[0], "deny")
+        self.assertEqual(self.verdict_with('robocopy --% C:' + chr(92) + 'empty "' + self.G + '" /MIR',
+                                           "PowerShell")[0], "deny")
+
+
+class TestEveryLockedReferenceStaysProtected(_RR):
+    """2026-12-07 (MEASURED on the installed guard): a session pointed X4_REFERENCE at a new reference for a game
+    hotfix (`reference-<build>`, beside the old one). The guard protects only the CONFIGURED root, so the old full
+    reference -- still locked by its `.unpacked-and-locked` marker -- became deletable. A locked reference beside the
+    configured one, or the toolkit's own `reference/`, stays protected whatever the config says (additive, as the
+    Skyrim guard keeps its default folders when its config moves)."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = pathlib.Path(tempfile.mkdtemp(prefix="x4qa_lockref_"))
+        t = cls.tmp
+        cls.M = t / "Modding" / "X4"
+        cls.ref = cls.M / "reference-27093066"          # configured (the hotfix copy)
+        cls.old = cls.M / "reference"                    # older, still locked
+        cls.loose = cls.M / "reference-scratch"          # never locked: not protected
+        cls.tk = t / "tk"
+        cls.tkref = cls.tk / "reference"                 # the toolkit's own default location, locked
+        cls.game, cls.prof = t / "game", t / "P" / "profile"
+        for d in (cls.ref / "libraries", cls.old / "libraries", cls.loose / "libraries", cls.tkref / "libraries",
+                  cls.game / "extensions", cls.prof / "save"):
+            d.mkdir(parents=True)
+        for d in (cls.ref, cls.old, cls.tkref):
+            (d / ".unpacked-and-locked").write_text("buildid 1" + chr(10), encoding="utf-8")
+        for d in (cls.ref, cls.old, cls.loose, cls.tkref):
+            (d / "libraries" / "wares.xml").write_text("<wares/>" + chr(10), encoding="utf-8")
+        cls.env = _owned_env(t, X4_GAME=str(cls.game), X4_REFERENCE=str(cls.ref), X4_PROFILE=str(cls.prof),
+                             X4_TOOLKIT=str(cls.tk), X4_MODS=str(cls.tk / "dev"),
+                             X4_DOCUMENTS=str(t / "documents"), X4_CONFIG=str(t / "none.env"))
+        cls.env.pop("CLAUDE_PROJECT_DIR", None)
+        cls.Rf, cls.Gf, cls.Sf = cls.ref.as_posix(), cls.game.as_posix(), (cls.prof / "save").as_posix()
+
+    def test_a_locked_reference_beside_the_configured_one_is_protected(self):
+        q, rm = "'", "r" + "m"
+        for root in (self.old, self.tkref):
+            r = root.as_posix()
+            self.expect([
+                ("deny", rm + " -rf " + q + r + q),
+                ("deny", rm + " -r " + q + r + "/libraries" + q),
+                ("deny", "echo x > " + q + r + "/libraries/wares.xml" + q),
+                ("deny", "cp " + q + self.loose.as_posix() + "/libraries/wares.xml" + q + " " + q + r + "/libraries/wares.xml" + q),
+                ("deny", "d=" + q + root.parent.as_posix() + q + "; " + rm + " -rf " + q + "$d/" + root.name + q),
+            ], tool="Bash")
+            self.expect([
+                ("deny", "Remove-Item -Recurse -Force " + q + str(root) + q),
+                ("deny", "Set-Content -LiteralPath " + q + str(root / "libraries" / "wares.xml") + q + " -Value x"),
+            ], tool="PowerShell")
+
+    def test_TWIN_the_configured_root_and_harmless_neighbours(self):
+        q, rm = "'", "r" + "m"
+        self.expect([
+            ("deny", rm + " -rf " + q + self.Rf + q),                                   # the configured root, as before
+            ("allow", rm + " -rf " + q + self.loose.as_posix() + q),                    # never locked: not reference data
+            ("allow", rm + " -rf " + q + self.old.as_posix() + "x" + q),                # a sibling NAME, not the folder
+            ("allow", "cat " + q + self.old.as_posix() + "/libraries/wares.xml" + q),  # reading stays free
+            ("allow", "ls " + q + self.old.as_posix() + q),
+        ], tool="Bash")
+
+    def verdict_in(self, command, tool, cwd, env=None):
+        payload = {"tool_name": tool, "tool_input": {"command": command}, "cwd": str(cwd)}
+        p = subprocess.run([BASH, str(HOOKS / "protect-bash.sh")], input=json.dumps(payload), capture_output=True,
+                           text=True, env=env or self.env, cwd=str(cwd), timeout=120)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        if not p.stdout.strip():
+            return "allow", ""
+        h = json.loads(p.stdout)["hookSpecificOutput"]
+        skip_if_translator_out_of_time(h.get("permissionDecisionReason", ""))
+        return h.get("permissionDecision", "advise"), h.get("permissionDecisionReason", "")
+
+    def test_review_shapes_that_never_name_the_folder(self):
+        """Re-review of 99675c21 (MEASURED allowed there): a name-gated pass missed a working folder inside the
+        old copy, globs, and a junction. Judged in the same pass as the configured root now."""
+        q, rm, M = "'", "r" + "m", self.M.as_posix()
+        bad = []
+        for cmd, tool, cwd in (
+                (rm + " -rf libraries", "Bash", self.old),
+                (rm + " -rf ./*", "Bash", self.old),
+                ("echo x > libraries/wares.xml", "Bash", self.old),
+                ("Remove-Item -Recurse -Force libraries", "PowerShell", self.old),
+                (rm + " -rf referenc[e]", "Bash", self.M),
+                (rm + " -rf " + q + M + q + "/refer*nce", "Bash", self.tmp),
+                (rm + " -rf " + q + M + q + "/ref?rence", "Bash", self.tmp)):
+            got, why = self.verdict_in(cmd, tool, cwd)
+            if got != "deny":
+                bad.append((got, why[:90], cmd, str(cwd)))
+        self.assertEqual(bad, [])
+
+    def test_a_junction_into_the_old_copy_is_judged_as_the_copy(self):
+        if os.name != "nt":
+            self.skipTest("directory junctions are a Windows construct")
+        work = self.tmp / "work"
+        work.mkdir(exist_ok=True)
+        link = work / "jold"
+        if not link.exists():
+            r = subprocess.run(["cmd", "/c", "mklink", "/J", str(link), str(self.old)], capture_output=True, text=True)
+            if r.returncode != 0:
+                self.skipTest("mklink /J failed: " + (r.stdout + r.stderr)[:120])
+        self.assertEqual(self.verdict_in("r" + "m -rf jold/libraries", "Bash", work)[0], "deny")
+        self.assertEqual(self.verdict_in("echo x > jold/libraries/wares.xml", "Bash", work)[0], "deny")
+
+    def test_the_configured_references_other_rules_cover_a_locked_copy(self):
+        """Re-review of 839dcd77 (MEASURED allowed): re-unpacking over, linking to and lifting the OS protection
+        of a locked copy get the configured reference's verdicts: deny, deny, ask."""
+        o = self.old.as_posix()
+        for cmd, want in (("bin/xrcat -in 01.cat -out '" + o + "'", "deny"),
+                          ("ln -s '" + o + "' lnk", "deny"),
+                          ("icacls '" + o + "' /reset /T", "ask")):
+            with self.subTest(cmd):
+                dec, why = self.verdict_in(cmd, "Bash", self.tmp)
+                self.assertEqual(dec, want, why[:300])
+                self.assertIn("locked copy", why)
+
+    def test_TWIN_reading_and_linking_elsewhere_stay_allowed(self):
+        lo = self.loose.as_posix()
+        for cmd in ("ln -s '" + lo + "' lnk", "icacls '" + lo + "'", "ls '" + self.old.as_posix() + "'"):
+            with self.subTest(cmd):
+                self.assertEqual(self.verdict_in(cmd, "Bash", self.tmp)[0], "allow")
+
+    def test_the_rule_backend_alone_sends_the_locked_folders_too(self):
+        """The rule backend analyses a command ITSELF when the save bridge hands it no facts (no --facts-stdin);
+        its own root emitter must list the other locked references as well."""
+        payload = json.dumps({"tool_name": "Bash", "tool_input": {"command": "r" + "m -rf '" + self.old.as_posix() + "'"}})
+        p = subprocess.run([BASH, str(HOOKS / "protect-bash.sh"), "--harness-policy-backend"], input=payload,
+                           capture_output=True, text=True, env=self.env, timeout=120)
+        self.assertIn('"deny"', p.stdout.replace(" ", ""), p.stdout[:300] + p.stderr[:300])
+        self.assertIn("locked copy", p.stdout)
+
+    def test_a_reference_setting_with_a_doubled_trailing_slash_still_finds_the_old_copy(self):
+        env = dict(self.env, X4_REFERENCE=self.ref.as_posix() + "//")
+        got, why = self.verdict_in("r" + "m -rf '" + self.old.as_posix() + "'", "Bash", self.tmp, env)
+        self.assertEqual(got, "deny", why)
+
+    def test_a_dot_named_locked_sibling_is_protected(self):
+        dot = self.M / ".reference-old"
+        (dot / "libraries").mkdir(parents=True, exist_ok=True)
+        (dot / ".unpacked-and-locked").write_text("buildid 0" + chr(10), encoding="utf-8")
+        got, why = self.verdict_in("r" + "m -rf '" + dot.as_posix() + "'", "Bash", self.tmp)
+        self.assertEqual(got, "deny", why)
+
+    def file_tool(self, tool, path):
+        tin = {"file_path": str(path), "content": "x"} if tool == "Write" else \
+              {"file_path": str(path), "old_string": "<wares/>", "new_string": "<wares></wares>"}
+        p = subprocess.run([BASH, str(HOOKS / "protect-files.sh")], capture_output=True, text=True, env=self.env,
+                           input=json.dumps({"tool_name": tool, "tool_input": tin}), timeout=120)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        return json.loads(p.stdout)["hookSpecificOutput"].get("permissionDecision", "advise") if p.stdout.strip() else "allow"
+
+    def test_the_file_tools_cannot_edit_any_locked_reference(self):
+        got = {(tool, str(path)): self.file_tool(tool, path)
+               for tool in ("Edit", "Write")
+               for path in (self.ref / "libraries" / "wares.xml", self.old / "libraries" / "wares.xml",
+                            self.tkref / "libraries" / "wares.xml", self.old / "libraries" / "new" / "deep.xml")}
+        self.assertEqual({k: v for k, v in got.items() if v != "deny"}, {})
+
+    def test_TWIN_the_file_tools_edit_an_unlocked_copy(self):
+        for tool in ("Edit", "Write"):
+            self.assertEqual(self.file_tool(tool, self.loose / "libraries" / "wares.xml"), "allow", tool)
+
+
 if __name__ == "__main__":
     _run = unittest.main(exit=False)
     sys.exit((0 if _run.result.wasSuccessful() else 1) or translator_skip_ceiling(len(_TRANSLATOR_SKIPS)))

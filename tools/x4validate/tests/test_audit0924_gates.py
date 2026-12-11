@@ -472,6 +472,26 @@ def test_gt3_similar_audit_over_zero_pairs_is_not_a_pass(tmp_path, monkeypatch, 
         f"x4similar produced nothing and the audit passed:\n{capsys.readouterr().out}")
 
 
+def test_similar_audit_reads_exit_3_as_a_partial_report_and_says_so(tmp_path, monkeypatch, capsys):
+    """4.4 (B1): x4similar exits 3 when some macro files were NOT COMPARED. The audit must not refuse it as "no
+    report", must say the coverage is partial, and must still not pass over zero parsed pairs."""
+    _env = import_gate("_env", module_level=False)
+    (tmp_path / "ref").mkdir()
+    (tmp_path / "ext").mkdir()
+    monkeypatch.setattr(_env, "reference", lambda: tmp_path / "ref")
+    monkeypatch.setattr(_env, "extensions", lambda: tmp_path / "ext")
+    import subprocess
+    monkeypatch.setattr(subprocess, "run", lambda *a, **k: types.SimpleNamespace(
+        returncode=3, stdout="", stderr="NOT COMPARED - 1 macro file(s) would not parse:\n - a_macro.xml\n"))
+    with pytest.raises(SystemExit) as exc:
+        runpy.run_path(str(GATES / "similar_audit.py"), run_name="__main__")
+    err = capsys.readouterr().err
+    assert "NOT COMPARED (exit 3)" in err, err
+    assert "REFUSING: x4similar exited" not in err, err      # not refused for the exit code itself
+    assert "no x4similar pair was parsed" in err, err          # ...but zero pairs is still nothing audited
+    assert exc.value.code not in (0, None)
+
+
 def _store(path: Path, rows: list[tuple] = ()) -> Path:
     """A synthetic effective store: (entity name, vpath, prop, value, origin) per row."""
     con = sqlite3.connect(path)

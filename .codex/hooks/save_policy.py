@@ -381,7 +381,8 @@ def shell_evidence(payload, roots, *, execution_context=False, ipc=None, deadlin
     else:
         # The root packet exactly as hook_facts.main() reads it (long names included).
         rc, raw, facts = hook_facts.ipc(payload, hook_facts.ipc_roots(
-            "\n".join(str(k) + "\t" + str(v) for k, v in roots.items())), evidence=evidence,
+            "\n".join(str(k) + "\t" + str(x) for k, v in roots.items()
+                      for x in (v if isinstance(v, list) else [v]))), evidence=evidence,
             protected_save_folders=folders(roots), deadline=deadline)
         ipc[:] = [rc, raw]
     if facts.get("analysis_timeout"):
@@ -582,7 +583,17 @@ def _batch(payload, calls, judge, deadline, host, preview=False, helper=False, *
 
 def packet(raw):
     head, body = raw.split("--X4-ROOTS-END--", 1)
-    roots = dict(line.split("\t", 1) for line in head.splitlines() if "\t" in line)
+    roots, locked = {}, []
+    for line in head.splitlines():
+        if "\t" in line:
+            k, v = line.split("\t", 1)
+            if k == "locked_reference":         # repeatable (hook_facts.LOCKED_KEY): every other locked reference
+                if v:
+                    locked.append(v)
+            else:
+                roots[k] = v
+    if locked:
+        roots["locked_reference"] = locked
     payload = json.loads(body)
     if not isinstance(payload, dict):
         raise ValueError("hook payload is not an object")

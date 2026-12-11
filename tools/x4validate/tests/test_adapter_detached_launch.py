@@ -21,6 +21,7 @@ import pytest
 
 from codex_testlib import HAS_PWSH, REPO, SANDBOX_KEYS, make_sandbox, native, parse_output
 from _layout import require_repo
+from test_shared_save_policy import _TRANSLATOR_OUT_OF_TIME, _skip_if_translator_out_of_time
 
 SRC = REPO / "agent" / "guards"
 FLAG_LINE = 'subprocess.Popen(["x"], creationflags=0x8)'
@@ -149,10 +150,24 @@ def test_codex_powershell_env_interpreter_inline_is_denied(adapters, box):
     # MEASURED: with a variable interpreter the funnel itself refuses any inline code that starts a subprocess
     # (inert: the target cannot be resolved), so the statement here carries only the flag value.
     cmd = "& $env:PY -c 'opts = dict(creationflags=0x8)'"
-    d, reason = codex_run(codex, shell_payload(tmp, cmd), "powershell")
+    d, reason = _powershell_verdict(codex, tmp, cmd)
     assert d == "deny" and "no-detached-launch" in reason and "creationflags=0x8" in reason, (d, reason)
     ok = cmd.replace("0x8)", "0x08000000)")
-    assert codex_run(codex, shell_payload(tmp, ok), "powershell")[0] in ("allow", "advise")  # twin
+    assert _powershell_verdict(codex, tmp, ok)[0] in ("allow", "advise")  # twin
+
+
+def _powershell_verdict(codex, tmp, cmd):
+    """The Codex verdict for a PowerShell command. The real translator has a fixed 10 s cap per call
+    (hook_facts._PS_CALL_CAP_S, kept under the native hook's 30 s timeout), and a slow CI runner's cold pwsh start
+    exceeded it twice on this test (CI 2026-12-04 cold-clone, 2026-12-05 cold-archive): the guard refused, but
+    nothing was measured. So ONE retry (a second pwsh start is warm), and only a second timeout skips, by name.
+    Any other verdict, including another refusal, is returned and judged by the caller."""
+    d, reason = codex_run(codex, shell_payload(tmp, cmd), "powershell")
+    if any(said in (reason or "") for said in _TRANSLATOR_OUT_OF_TIME):
+        print("PowerShell translator ran out of time once; retrying: " + reason)
+        d, reason = codex_run(codex, shell_payload(tmp, cmd), "powershell")
+        _skip_if_translator_out_of_time(reason)
+    return d, reason
 
 
 def test_codex_apply_patch_adding_detached_flag_is_denied(adapters, box):
@@ -160,6 +175,25 @@ def test_codex_apply_patch_adding_detached_flag_is_denied(adapters, box):
     _tmp, tk = box
     d, reason = codex_run(codex, patch_payload(tk, add_patch("dev/mymod/launch.py", FLAG_LINE)))
     assert d == "deny" and "no-detached-launch" in reason and "creationflags=0x8" in reason, (d, reason)
+
+
+def test_codex_renamed_shell_and_patch_tools_reach_the_launch_detector(adapters, box):
+    """Issue #51: the detector reads the same classify() as the funnel, so a renamed tool cannot skip it."""
+    codex, _ = adapters
+    tmp, tk = box
+    d = shell_payload(tmp, "x")
+    d["tool_name"], d["tool_input"] = "exec_command", {
+        "cmd": ["python", "-c", "import subprocess; subprocess.Popen(['x'], creationflags=0x8)"]}
+    verdict, reason = codex_run(codex, d, "bash")
+    assert verdict == "deny" and "no-detached-launch" in reason, (verdict, reason)
+    p = patch_payload(tk, add_patch("dev/mymod/launch.py", FLAG_LINE))
+    p["tool_name"] = "Apply_Patch"
+    verdict, reason = codex_run(codex, p)
+    assert verdict == "deny" and "no-detached-launch" in reason, (verdict, reason)
+    # Twin: the safe flag through the same renamed tool is not refused.
+    p = patch_payload(tk, add_patch("dev/mymod/launch.py", OK_LINE))
+    p["tool_name"] = "Apply_Patch"
+    assert codex_run(codex, p)[0] in ("allow", "advise")
 
 
 def test_codex_create_no_window_is_allowed(adapters, box):
@@ -636,3 +670,25 @@ def test_both_adapters_reset_the_recorded_roots_at_the_start_of_a_call(adapters,
         monkeypatch.setattr(codex.save_policy, "LAST_ROOTS", {"toolkit": "a stale earlier call"}, raising=False)
         run()
     assert seen == [None, None], seen
+
+
+def test_powershell_verdict_retries_one_timeout_then_skips_by_name(monkeypatch):
+    """The retry rule itself, with codex_run stubbed: a timeout then a verdict returns the verdict; two timeouts skip
+    and say why; any other refusal is returned on the first call, never retried or skipped."""
+    import test_adapter_detached_launch as me
+    timed_out = ("inert", "X4 GUARD INERT: Shell scope could not be completely evaluated "
+                          "(PowerShell translation timed out); retry")
+    for answers, expect in (([timed_out, ("deny", "no-detached-launch x")], ("deny", "no-detached-launch x")),
+                            ([("inert", "target cannot be resolved")], ("inert", "target cannot be resolved"))):
+        calls = list(answers)
+        monkeypatch.setattr(me, "codex_run", lambda *a, **k: calls.pop(0))
+        try:
+            got = me._powershell_verdict(None, Path("."), "x")
+        except pytest.skip.Exception as exc:     # a skip here is the defect itself, so it must FAIL, not skip
+            pytest.fail(f"skipped where a verdict was available: {exc}")
+        assert got == expect
+        assert calls == []
+    calls = [timed_out, timed_out]
+    monkeypatch.setattr(me, "codex_run", lambda *a, **k: calls.pop(0))
+    with pytest.raises(pytest.skip.Exception, match="verdict was NOT measured"):
+        me._powershell_verdict(None, Path("."), "x")

@@ -197,12 +197,16 @@ if [ -z "$_x4_prof_root" ]; then
     [ -n "$_pr" ] && [ -d "$_pr" ] && { _x4_prof_root="$_pr"; break; }
   done
 fi
+# Every OTHER locked reference (2026-12-07): x4_locked_references (_x4-env.sh) lists them; the main pass sends
+# them to hook_facts, which judges the command once more per folder and reports `locked_reference_hit`.
 # emit_roots [REFERENCE] -- an argument REPLACES the reference root, for the config pass below.
-# Every other root stays, so a root VARIABLE resolves there too (FX-G2 item 1).
+# Every other root stays, so a root VARIABLE resolves there too (FX-G2 item 1). Only the main pass (no argument)
+# sends the other locked references.
 emit_roots() {
   printf 'game\t%s\n'       "$X4_GAME"
   printf 'profile\t%s\n'    "$_x4_prof_root"
   printf 'reference\t%s\n'  "${1:-$X4_REFERENCE}"
+  [ -n "${1:-}" ] || x4_locked_references
   printf 'config\t%s\n'     "${X4_CONFIG:-}"
   printf 'toolkit\t%s\n'    "$X4_TOOLKIT"
   printf 'mods\t%s\n'       "$X4_MODS"
@@ -241,6 +245,15 @@ if [ "$_harness_facts_stdin" = 1 ]; then
 else
   FACTS_RAW=$( { emit_roots; printf '%s' "$INPUT"; } | "$PY" "${X4_PYI[@]}" "$HOOK_DIR/hook_facts.py" 2>/dev/null)
   PARSE_RC=$?
+fi
+# rc 7: X4 STARTS ONLY THROUGH THE SHARED LAUNCH QUEUE (user ruling 2026-12-03: "the ONLY way to get the game
+# open for a headless run should be via the queue"). hook_facts.x4_game_launch read the ORIGINAL command text and
+# found Steam asked to start X4 (392160), or X4.exe named by a command that may run it; x4run is the launcher that
+# waits for a queue turn. Decided before every other rc, so a PowerShell command that cannot be translated is
+# still denied, not asked. Unrelaxed: X4_GUARD=off turns it into a question, never an allow.
+if [ "$PARSE_RC" = 7 ]; then
+  _X4_UNRELAXED=1
+  deny "BLOCKED: this command would start X4 itself (${FACTS_RAW:-launch text found}), outside the shared launch queue. X4 starts only through x4run, which waits for a turn in the queue (user ruling 2026-12-03). Use 'x4run run' for an approved test launch, or 'x4run play' when the user asked to play (it starts X4 through the queue and leaves it running). If X4.exe is only data here, use a read-only command (Get-Item, Test-Path, tasklist, a hash) on its own line, or write the text to a file with the Write tool."
 fi
 # rc 5: the PowerShell TOOL command does not PARSE as PowerShell. That is a syntax error in
 # the command I wrote, with the parser's own message to act on -- hygiene, so a DENY with
@@ -534,6 +547,14 @@ $_x4_cfg_paths
 EOF
 fi
 
+# === HARD BLOCK — every LOCKED reference, not only the configured one (2026-12-07) ===
+# The roots packet lists each OTHER locked folder (x4_locked_refs, above emit_roots); hook_facts judges the command
+# once more per folder in the same process and reports a write or delete of it as `locked_reference_hit`.
+if on locked_reference_hit; then
+  _x4_lr_dir="${FACTS_NL#*$'\n'locked_reference_dir$'\t'}"; _x4_lr_dir="${_x4_lr_dir%%$'\n'*}"
+  deny "BLOCKED: $_x4_lr_dir is a locked copy of the read-only unpacked base game data (it holds .unpacked-and-locked), even though the toolkit config names another reference folder. Never write into it or delete it; to retire it, the user removes its .unpacked-and-locked marker by hand first. Command: $COMMAND"
+fi
+
 # === DENY — a SHELL write to a Claude Code settings file (user decision 2026-10-05) ===
 # A settings `env` block reaches every hook (MEASURED, Claude Code 2.1.290), so `"X4_GUARD":
 # "off"` written there switches the guards off at the next launch. A shell write's resulting
@@ -557,6 +578,10 @@ fi
 # reference root ASK. Accepted residual (lane D Q3): an opaque interpreter (`python -c`
 # calling icacls) is not seen -- this stops accidents, not intent.
 on lifts_reference_deny && ask "This LIFTS the OS delete/write protection on reference/ (the read-only unpacked base game). Lifting a protection is the user's step -- confirm only if they asked for it: $COMMAND"
+if on locked_reference_lift; then
+  _x4_lr_dir="${FACTS_NL#*$'\n'locked_reference_lift_dir$'\t'}"; _x4_lr_dir="${_x4_lr_dir%%$'\n'*}"
+  ask "This LIFTS the OS delete/write protection on $_x4_lr_dir, a locked copy of the read-only unpacked base game (it holds .unpacked-and-locked). Lifting a protection is the user's step -- confirm only if they asked for it: $COMMAND"
+fi
 
 # === CONFIRM — the optional save locks, on or off (4.1.0 review F9) ===
 # `on` makes locks only an elevated prompt can lift, and they also stop the game overwriting a locked slot; `off` and

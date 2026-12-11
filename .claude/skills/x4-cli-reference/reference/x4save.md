@@ -41,7 +41,7 @@ options:
 ## `x4save check`
 
 ```text
-usage: x4save check [-h] [--limit LIMIT] [save]
+usage: x4save check [-h] [--limit LIMIT] [--without MOD] [save]
 
 positional arguments:
   save           path or save name (default: newest)
@@ -49,6 +49,10 @@ positional arguments:
 options:
   -h, --help     show this help message and exit
   --limit LIMIT  names to print (default 40)
+  --without MOD  what would vanish from this save if the installed mod MOD (folder or manifest id)
+                 were removed or switched off: the definition set is built with and without it (a
+                 mod that requires it drops out too) and only the difference is listed. Needs no
+                 change to your profile
 ```
 
 ## `x4save vars`

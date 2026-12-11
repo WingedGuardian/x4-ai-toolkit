@@ -49,4 +49,8 @@ options:
   --geometry-samples N  area-weighted surface samples per hull, 128..16384 (default 4096)
   --geometry-limit N    refuse inventories larger than N (default 32, maximum 256); never silently
                         shortlist
+
+exit: 0 every ship macro was read; 2 refused (no install, or --candidate names nothing scanned); 3
+answered, but some macro files were NOT COMPARED (listed on stderr), or with --geometry half or
+fewer of the comparisons could be answered, or the geometry audit did not pass.
 ```

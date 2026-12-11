@@ -30,7 +30,7 @@ import sys
 from collections import defaultdict
 from pathlib import Path
 
-from x4validate import _paths, _effective, _merge, _mutation, _registry, _freshness, _scan
+from x4validate import _closedpipe, _paths, _effective, _merge, _mutation, _registry, _freshness, _scan
 from x4validate import __version__
 from x4validate._xrefindex import (  # noqa: F401 -- re-exported: callers import them from here
     _CUE_EDGE_TAGS, _SCRIPT_DIRS, _SKIP_TAGS, SCRIPT_SCOPE, XrefRow, _iter_mod_files,
@@ -342,6 +342,7 @@ def _hint_other_kinds(rows: list[XrefRow], name: str, asked_kind: "str | tuple[s
 
 
 @_paths.refuses_unconfigured
+@_closedpipe.quiet_exit(finish=True)
 def main(argv: list[str] | None = None) -> int:
     import argparse
 

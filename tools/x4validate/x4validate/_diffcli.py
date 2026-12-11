@@ -14,7 +14,7 @@ import argparse
 import sys
 from pathlib import Path, PurePosixPath
 
-from x4validate import __version__, _diff, _input, _paths, _scan, _threeway
+from x4validate import _closedpipe, __version__, _diff, _input, _paths, _scan, _threeway
 from x4validate._diff import MANIFEST, FileDiff, ManifestDiff, ModDiff, diff_mods
 
 #: A manifest value longer than this is cut in the summary; `--file` shows it whole.
@@ -91,6 +91,7 @@ def _fmt_summary(md: ModDiff) -> str:
 
 
 @_paths.refuses_unconfigured
+@_closedpipe.quiet_exit(finish=True)
 def main(argv: list[str] | None = None) -> int:
     try:
         sys.stdout.reconfigure(encoding="utf-8")
@@ -98,7 +99,11 @@ def main(argv: list[str] | None = None) -> int:
         pass  # silent-ok: console encoding shim. Failure means the default codec
         # stays; it affects how output LOOKS, never what was examined.
     p = argparse.ArgumentParser(prog="x4diff",
-                                description="Semantic XML diff between two mod versions.")
+                                description="Semantic XML diff between two mod versions.",
+                                epilog="exit: 0 every file compared; 1 a --file answer that is not 'no differences' "
+                                       "(not compared, or not in the comparison), or a three-way decision to make; "
+                                       "2 refused (a folder does not exist); 3 answered, but some files or the "
+                                       "manifest were NOT COMPARED (listed).")
     p.add_argument("--version", action="version",
                    version=f"%(prog)s {__version__}")
     p.add_argument("old", help="pristine/older mod dir (baseline)")
@@ -203,7 +208,9 @@ def main(argv: list[str] | None = None) -> int:
         print(f"\n## NOT COMPARED ({len(md.unreadable)}):")
         for u in md.unreadable:
             print(f"  ? {u}")
-    return 0
+    # 3 = answered, but part of the input was not compared (4.4, B1; as x4fresh and x4similar use it): a partial
+    # report must not exit like a complete one. `--file` on an unreadable file keeps its 1 above.
+    return 3 if (md.unreadable or md.manifest.not_read) else 0
 
 
 def _print_manifest_file(m: ManifestDiff) -> int:

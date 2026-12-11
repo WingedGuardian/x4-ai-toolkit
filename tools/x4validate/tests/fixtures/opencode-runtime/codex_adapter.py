@@ -27,7 +27,12 @@ Routing (PreToolUse):
   write_stdin  -> each SUBMITTED line (text before a newline) judged as a shell command. No
                   PreToolUse fired for write_stdin in 0/2 measured calls: this branch is for a
                   Codex that does hook it; the gap is disclosed, not closed (DECISIONS #20).
-  anything else-> allowed (as Claude Code allows tools it does not hook), name recorded.
+  any other tool (issue #51, classify()): judged by what it CARRIES, not its name. A `command`, `cmd`
+                  or `script` (a string, or an argv list of strings) is a shell call; `chars` is
+                  judged per submitted line, like write_stdin; `apply_patch` in any letter case, or
+                  a `*** Begin Patch` body under any key, is a patch. Two command fields, or a
+                  command of another type, is refused (inert). MCP tools (`mcp__*`) and tools that
+                  carry none of these are allowed, name recorded.
 
 No-detached-launch (4.3.1): AFTER the funnel's verdict, and only when that verdict is allow or advise, the
 call is also read by the core detector (tools/modding_harness/detached.py), IN-PROCESS and never through
@@ -68,6 +73,125 @@ VALIDATE_OPS = ("add", "update", "move_to")
 SHELL_TOOLS = ("Bash",)
 PATCH_TOOLS = ("apply_patch",)
 STDIN_TOOLS = ("write_stdin",)
+# Issue #51, after the Skyrim adapter (8f75761): the NAME of a tool is not what makes it run a command.
+# Any non-MCP tool carrying one of these keys is a shell call (`chars` = keystrokes, judged per submitted
+# line); `apply_patch` in any letter case, and a patch body under any key, is a patch.
+COMMAND_KEYS = ("command", "cmd", "chars", "script")
+# Any whitespace (\s): a CRLF body or an NBSP indent is still a patch (review of #51).
+_PATCH_BODY = re.compile(r"(?im)^\s*\*\*\*\s*begin\s+patch\s*$")
+
+
+class UnreadableCall(patch_paths.PatchParseError):
+    """A call that carries a command the guard cannot read as ONE command: refused, never guessed at."""
+
+
+def _argv_text(argv, shell: str):
+    """An argv LIST -> one command text, each element one quoted word; None unless a non-empty list of str."""
+    if not isinstance(argv, list) or not argv or not all(isinstance(a, str) for a in argv):
+        return None
+    if shell == "bash":
+        import shlex
+        return " ".join(shlex.quote(a) for a in argv)
+    # Each element must parse back as exactly one word (tests/test_codex_argv_render.py asks PowerShell's
+    # parser). Bare only if it cannot read as anything else: a digit or `.5` is a number, `@` a splat,
+    # `,` an array, `--%` stop-parsing. Everything else is single-quoted with all five single-quote
+    # characters doubled (PowerShell also ends a quoted string at U+2018-U+201B). A quoted program needs
+    # `& `, or PowerShell reads it as a string, not a command.
+    # A `-word` stays BARE on purpose (a parameter): quoted, `rm '-rf' '<dir>'` is a positional string
+    # PowerShell's `rm` alias refuses to run, so the guard allows it, while Codex runs the real rm.exe.
+    # A keyword (`if`, `function`) as the program starts a statement, so it is quoted too.
+    words = [a if (_PS_BARE.fullmatch(a) or (_PS_DASH.fullmatch(a) and i > 0)) and not (i == 0 and a.lower() in _PS_KEYWORDS)
+             else "'" + _PS_QUOTES.sub(lambda m: m.group(0) * 2, a) + "'" for i, a in enumerate(argv)]
+    return ("& " if words[0] != argv[0] else "") + " ".join(words)
+
+
+_PS_BARE = re.compile(r"[A-Za-z_/\\][A-Za-z0-9_./\\:=+-]*|\.[A-Za-z_./\\][A-Za-z0-9_./\\:=+-]*")
+_PS_DASH = re.compile(r"--?[A-Za-z_][A-Za-z0-9_./\\:=+-]*")
+_PS_KEYWORDS = frozenset("""begin break catch class configuration continue data define do dynamicparam else elseif end
+    enum exit filter finally for foreach from function hidden if in inlinescript parallel param process return
+    sequence static switch throw trap try until using var while workflow""".split())
+_PS_QUOTES = re.compile("['‘’‚‛]")
+
+
+_MSYS_SPECIAL = re.compile(r"[\r\n*?\[\]{}]")
+
+
+def _argv_msys_text(argv):
+    """The list as an MSYS program (Git's rm, cp, mv) re-reads its own Windows command line, or None when no element
+    has a character that re-reading changes. Re-review of e6ef451b (MEASURED with ls.exe started directly): such a
+    program splits an argument at CR/LF and expands `* ? [ ]` and `{a,b}` itself, so `<ref>` + LF + `x` reaches
+    rm as `<ref>` and `x`. Here each element is split at CR/LF, and glob and brace characters (with the commas of
+    an element that has braces) stay unquoted; everything else is single-quoted. An extra reading only: the
+    quoted one stays, and the strictest verdict wins. NOT modelled: an `@file` argument, which such a program
+    replaces with the file's contents (ledger row; it reaches the Bash tool through `cmd /c` too)."""
+    import shlex
+    if not any(_MSYS_SPECIAL.search(a) for a in argv):
+        return None
+    words = []
+    for a in argv:
+        pieces = [p for p in re.split(r"[\r\n]+", a)] if re.search(r"[\r\n]", a) else [a]
+        for piece in pieces:
+            if piece == "" and len(pieces) > 1:
+                continue
+            bare = "*?[]{}" + ("," if "{" in piece and "}" in piece else "")
+            out, buf = [], ""
+            for ch in piece:
+                if ch in bare:
+                    if buf:
+                        out.append(shlex.quote(buf))
+                        buf = ""
+                    out.append(ch)
+                else:
+                    buf += ch
+            if buf or not out:
+                out.append(shlex.quote(buf))
+            words.append("".join(out))
+    return " ".join(words)
+
+
+def _command_list(payload: dict):
+    """The command when it was given as a list of strings (already validated by classify), else None."""
+    ti = payload.get("tool_input") if isinstance(payload.get("tool_input"), dict) else {}
+    keys = [k for k in COMMAND_KEYS if k in ti and k != "chars"]
+    value = ti[keys[0]] if len(keys) == 1 else None
+    return value if _argv_text(value, "bash") is not None else None
+
+
+def classify(payload: dict, shell: str) -> tuple:
+    """('shell', command) | ('stdin', chars) | ('patch', text) | ('other', None). ONE reader for the
+    pre, detached and backup paths (the R2-F9 lesson: separate readers drift). Raises UnreadableCall
+    for two command fields, or a command that is neither a string nor a list of strings."""
+    tool = payload.get("tool_name")
+    name = tool if isinstance(tool, str) else ""
+    ti = payload.get("tool_input") if isinstance(payload.get("tool_input"), dict) else {}
+    if name.lower() in ("apply_patch", "applypatch"):
+        return "patch", _patch_text(ti)
+    if name.startswith("mcp__"):
+        return "other", None        # an MCP tool's arguments go to its server, not a shell (as in Skyrim)
+    keys = [k for k in COMMAND_KEYS if k in ti]
+    if len(keys) > 1:
+        raise UnreadableCall("more than one command field (" + ", ".join(keys) + "): one would run unread")
+    if not keys:
+        if name in SHELL_TOOLS:
+            raise UnreadableCall("Bash payload carries no command string")
+        body = next((v for v in ti.values() if isinstance(v, str) and _PATCH_BODY.search(v)), None)
+        return ("patch", body) if body is not None else ("other", None)
+    value = ti[keys[0]]
+    if isinstance(value, list):
+        value = _argv_text(value, shell)
+        if value is None:
+            raise UnreadableCall("a command given as a list that is not all strings")
+    if not isinstance(value, str):
+        raise UnreadableCall("a command that is not a string or a list of strings")
+    return ("stdin" if keys[0] == "chars" else "shell"), value
+
+
+def _stdin_lines(chars: str) -> list[str]:
+    """Only SUBMITTED lines (text before a newline) run; the rest is still being typed."""
+    if "\n" not in chars.replace("\r", "\n"):
+        return []
+    lines = chars.replace("\r\n", "\n").replace("\r", "\n").split("\n")[:-1]
+    return [ln for ln in lines if ln.strip()]
 RANK = {"allow": 0, "advise": 1, "ask": 2, "deny": 3}
 ASK_PREFIX = "NEEDS YOUR APPROVAL: "
 ASK_SUFFIX = " Ask the user; do not retry until they agree."
@@ -153,28 +277,34 @@ def translate(payload: dict, event: str, *, shell: str) -> list[tuple]:
     """[(kind, shell, command, path, label)] -- the guard calls this PreToolUse needs. Raises
     patch_paths.PatchParseError when a patch cannot be read (the caller refuses)."""
     tool = payload.get("tool_name")
-    ti = payload.get("tool_input") if isinstance(payload.get("tool_input"), dict) else {}
     cwd = os.getcwd()
-    if tool in SHELL_TOOLS:
-        cmd = ti.get("command")
-        if not isinstance(cmd, str):
-            raise patch_paths.PatchParseError("Bash payload carries no command string")
+    role, text = classify(payload, shell)
+    if role == "shell":
         # Native Codex labels exec_command as Bash and may omit its yield options.
         # Preserve the host contract, not a fabricated Claude background flag.
-        calls = [("shell", shell, cmd, None, "shell command", {"execution_host": "codex"})]
-        found = patch_paths.shell_patch(cmd)
+        calls = [("shell", shell, text, None, "shell command", {"execution_host": "codex"})]
+        argv = _command_list(payload)
+        if argv is not None and shell != "bash":
+            # ADDED, never swapped (re-review of bded0537): Codex runs a list as the program itself, not through
+            # PowerShell, whose `rm`/`cp` aliases refuse shapes like `rm -r -- <dir>` that rm.exe runs. So the list
+            # is also judged as bash would run it directly, and the strictest verdict wins.
+            calls.append(("shell", "bash", _argv_text(argv, "bash"), None, "argument list, run directly",
+                          {"execution_host": "codex"}))
+        # On EVERY host, the bash one too (re-review of 839dcd77, MEASURED: X4_CODEX_SHELL=bash only advised on
+        # `<dir>` LF `x`): the program that runs a list is still Git's MSYS rm/cp/mv, which re-reads its arguments.
+        msys = _argv_msys_text(argv) if argv is not None else None
+        if msys is not None:
+            calls.append(("shell", "bash", msys, None, "argument list, as an MSYS program re-reads it",
+                          {"execution_host": "codex"}))
+        found = patch_paths.shell_patch(text)
         if found is not None:
             body, cd = found
             calls += _patch_calls(body, _abspath(cd, cwd) if cd else cwd)
         return calls
-    if tool in PATCH_TOOLS:
-        return _patch_calls(_patch_text(ti), cwd)
-    if tool in STDIN_TOOLS:
-        chars = ti.get("chars")
-        if not isinstance(chars, str) or "\n" not in chars.replace("\r", "\n"):
-            return []
-        lines = chars.replace("\r\n", "\n").replace("\r", "\n").split("\n")[:-1]   # submitted lines only
-        return [("shell", shell, ln, None, "stdin line") for ln in lines if ln.strip()]
+    if role == "patch":
+        return _patch_calls(text, cwd)
+    if role == "stdin":
+        return [("shell", shell, ln, None, "stdin line") for ln in _stdin_lines(text)]
     record_unknown(tool)
     return []
 
@@ -285,28 +415,23 @@ def detached_items(payload: dict, shell: str) -> list[tuple]:
     """What the detector reads for one Codex call: ("shell", shell, command, cwd), ("patch", text, cwd) or
     ("file", tool, tool_input, cwd). Called only once the funnel allows the call, so translate() has already
     read the same text; an error here still fails open, visibly (detached_verdict)."""
-    tool = payload.get("tool_name")
-    ti = payload.get("tool_input") if isinstance(payload.get("tool_input"), dict) else {}
     cwd = os.getcwd()
     items: list[tuple] = []
-    if tool in SHELL_TOOLS:
-        cmd = ti.get("command")
-        if isinstance(cmd, str):
-            items.append(("shell", shell, cmd, cwd))
-            found = patch_paths.shell_patch(cmd)
-            if found is not None:
-                body, cd = found
-                items.append(("patch", body, _abspath(cd, cwd) if cd else cwd))
-    elif tool in PATCH_TOOLS:
-        text = _patch_text(ti)
+    try:
+        role, text = classify(payload, shell)
+    except patch_paths.PatchParseError:
+        return items                 # translate() already refused this call; never reached on an allow
+    if role == "shell":
+        items.append(("shell", shell, text, cwd))
+        found = patch_paths.shell_patch(text)
+        if found is not None:
+            body, cd = found
+            items.append(("patch", body, _abspath(cd, cwd) if cd else cwd))
+    elif role == "patch":
         if isinstance(text, str):
             items.append(("patch", text, cwd))
-    elif tool in STDIN_TOOLS:
-        chars = ti.get("chars")
-        if isinstance(chars, str) and "\n" in chars.replace("\r", "\n"):
-            for ln in chars.replace("\r\n", "\n").replace("\r", "\n").split("\n")[:-1]:
-                if ln.strip():
-                    items.append(("shell", shell, ln, cwd))
+    elif role == "stdin":
+        items += [("shell", shell, ln, cwd) for ln in _stdin_lines(text)]
     return items
 
 
@@ -522,6 +647,8 @@ def pre_tool_use(payload: dict, shell: str, deadline: float) -> dict:
     save_policy.LAST_ROOTS = None          # the detector reuses only the roots THIS call's funnel reads
     try:
         calls = translate(payload, "pre_tool_use", shell=shell)
+    except UnreadableCall as e:
+        return aggregate([inert(f"the call could not be read as one command ({e}), so no rule was evaluated")])
     except patch_paths.PatchParseError as e:
         return aggregate([inert(f"the patch could not be read ({e}), so its paths were never checked")])
     verdict = save_policy.batch(payload, calls,
@@ -545,10 +672,12 @@ def pre_tool_use(payload: dict, shell: str, deadline: float) -> dict:
 def _ops_for_backup(payload: dict, strict=False):
     ti = payload.get("tool_input") if isinstance(payload.get("tool_input"), dict) else {}
     try:
-        if payload.get("tool_name") in PATCH_TOOLS:
-            return patch_paths.parse_patch(_patch_text(ti)), os.getcwd()
-        if payload.get("tool_name") in SHELL_TOOLS and isinstance(ti.get("command"), str):
-            found = patch_paths.shell_patch(ti["command"])
+        # The same shell the pre-check judged with (X4_CODEX_SHELL), or an argv list renders differently.
+        role, text = classify(payload, os.environ.get("X4_CODEX_SHELL") or SHELL)
+        if role == "patch":
+            return patch_paths.parse_patch(text), os.getcwd()
+        if role == "shell":
+            found = patch_paths.shell_patch(text)
             if found:
                 body, cd = found
                 return patch_paths.parse_patch(body), (_abspath(cd, os.getcwd()) if cd else os.getcwd())

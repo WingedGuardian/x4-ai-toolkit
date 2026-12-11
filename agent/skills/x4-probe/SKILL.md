@@ -29,7 +29,7 @@ mod work.
 
 ## 1. Route before building
 
-Before each game launch or restart, obtain fresh approval for that specific next launch. This includes menu-only, headless and private/background tests. State the game, desktop and test profile/save. General approval to prepare or run tests, previous sessions and "continue" do not satisfy this launch gate. Wait for the answer; do not hide a launch or automatic retry in a helper.
+Before each game launch or restart, obtain fresh approval for that specific next launch. This includes menu-only, headless and private/background tests. State the game, desktop and test profile/save. General approval to prepare or run tests, previous sessions and "continue" do not satisfy this launch gate. Wait for the answer; do not hide a launch or automatic retry in a helper. Exception, a safe retry: rerun an approved run at once and report afterwards when it failed fast with no collateral damage (nothing left running, saves verified unchanged, swapped files restored, claims released), its cause is found and fixed, due diligence shows the rerun is safe, and it is the same run (game, mode, desktop, profile/save). One retry per diagnosed cause; ask again if the cause or state is unclear or anything material changed.
 
 If preparation or other work delays an approved launch, ask again immediately before starting it. Approval is time-sensitive.
 

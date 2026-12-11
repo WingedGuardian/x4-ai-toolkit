@@ -315,6 +315,10 @@ if printf '%s' "$TAG" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$'; then
     "## $TAG"|"## $TAG "*) ;;
     *) die "$REF: CHANGELOG.md at the ref opens with '${_top:-no ## heading}', not '## $TAG'. Rename the Unreleased section to the release heading, commit, and re-tag." ;;
   esac
+  # The heading ships in the zip's CHANGELOG and the release notes, so it carries the release DATE
+  # (#60: v4.3.2 shipped '## v4.3.2' undated; Skyrim's check_changelog_release.py refuses the same).
+  printf '%s' "$_top" | grep -Eq '^## v[0-9.]+ +(—|–|-) +[0-9]{4}-[0-9]{2}-[0-9]{2}( |$)' \
+    || die "$REF: the CHANGELOG heading '$_top' carries no date. Write it as '## $TAG — YYYY-MM-DD', commit, and re-tag."
   _pv="$(git show "$REF:tools/x4validate/pyproject.toml" 2>/dev/null | tr -d '\r' \
         | sed -n 's/^version[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' | head -n 1)"
   [ "$_pv" = "$_ver" ] || die "$REF: tools/x4validate/pyproject.toml at the ref says version '${_pv:-none}', not '$_ver'."

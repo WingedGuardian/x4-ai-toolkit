@@ -65,6 +65,10 @@ Run `x4live <command> --help` for the full arguments; the
   Details and limits: [the equipment reference](live-equipment.md).
 - `pausestate` reads whether the game is paused and whether this channel made the pause.
   It changes nothing.
+- `query gametime` reads the engine's game time and the helper's real time in one reply
+  (`game=` `real=`), so two readings show whether game time is advancing. Real time keeps
+  running while paused; that game time stops then is expected but NOT yet measured in game.
+  Needs helper build 59e5b06f or newer.
 - `harvest` and `groundtruth` ask many questions in one connection and write the answers
   to a `.tsv` file (`--out`; by default under `$X4_MODS/_reports`); `ramp` measures how
   large one reply may be.
@@ -192,7 +196,8 @@ save/load. Usage: [the automation reference](live-automation-cli.md).
 **The helper as shipped does not load it.** These commands are refused ("automation bundle
 not loaded") until a helper composed with `scripts/prepare_live_helper.py` is installed.
 That script only returns the files; the toolkit has no command that writes or installs a
-composed helper. Nothing about it has been qualified in game.
+composed helper. In game, so far, only two parts have run: the start-menu save load, and `time.start` /
+`time.stop` (SETA) through `x4run --seta` (2026-12-05, one run); everything else in it is unqualified.
 
 Before you compose one, know its limits:
 

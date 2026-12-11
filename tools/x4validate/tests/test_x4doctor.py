@@ -1065,7 +1065,7 @@ def test_TWIN_the_shipped_claude_wiring_is_OK(sandbox):
 def test_a_missing_PowerShell_matcher_is_FAIL(sandbox):
     p = sandbox.root / ".claude" / "settings.json"
     s = json.loads(p.read_text(encoding="utf-8"))
-    s["hooks"]["PreToolUse"] = [g for g in s["hooks"]["PreToolUse"] if g.get("matcher") != "PowerShell"]
+    s["hooks"]["PreToolUse"] = [g for g in s["hooks"]["PreToolUse"] if g.get("matcher") != "PowerShell|Monitor"]
     p.write_text(json.dumps(s), encoding="utf-8")
     r = {r.id: r for r in doc.check_claude(sandbox.ctx())}["claude.wiring"]
     assert r.status == doc.FAIL and "PowerShell" in r.detail, r

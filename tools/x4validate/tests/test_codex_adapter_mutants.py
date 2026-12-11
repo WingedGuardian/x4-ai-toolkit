@@ -191,8 +191,8 @@ MUTANTS = [
     ("deadline-ignored", "codex_adapter.py", "x4guard.verdict_for(kind, sh, cmd, path, deadline=deadline, **options)",
      "x4guard.verdict_for(kind, sh, cmd, path, **options)",
      p_hung_guard, "inert/adapter-bounded"),
-    ("write-stdin-unguarded", "codex_adapter.py", "    if tool in STDIN_TOOLS:\n",
-     "    if tool in STDIN_TOOLS:\n        return []\n", p_write_stdin, "deny"),
+    ("write-stdin-unguarded", "codex_adapter.py", '    if role == "stdin":\n',
+     '    if role == "stdin":\n        return []\n', p_write_stdin, "deny"),
     # no-detached-launch (4.3.1): one row per clause of the in-process check
     ("detached-check-dropped", "codex_adapter.py",
      "    verdict = detached_verdict(verdict, lambda: detached_items(payload, shell), deadline)\n",

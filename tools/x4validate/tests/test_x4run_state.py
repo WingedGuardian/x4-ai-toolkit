@@ -285,6 +285,15 @@ def _good_dict(store) -> dict:
     return json.loads(store.path.read_text(encoding="utf-8"))
 
 
+def test_read_legacy_record_has_no_save_receipt(tmp_path):
+    store = _store(tmp_path)
+    data = _good_dict(store)
+    del data["save_receipt"]
+    store.path.write_text(json.dumps(data), encoding="utf-8")
+    state = store.read()
+    assert state.process is not None and state.save_receipt is False
+
+
 @pytest.mark.parametrize("mutate", [
     lambda d: d.update(phase="exploding"),
     lambda d: d.update(run_id=7),
@@ -384,6 +393,6 @@ def test_dataclasses_are_the_documented_shapes():
     assert [f.name for f in dataclasses.fields(X.Approval)] == [
         "approved_by", "mode", "target", "desktop", "recorded_at", "exclusive_launch"]
     assert [f.name for f in dataclasses.fields(X.RunState)] == [
-        "run_id", "approval", "phase", "process", "started_at"]
+        "run_id", "approval", "phase", "process", "started_at", "save_receipt"]
     with pytest.raises(dataclasses.FrozenInstanceError):
         _approval().mode = "x"  # type: ignore[misc]

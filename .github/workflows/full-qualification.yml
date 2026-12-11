@@ -892,7 +892,8 @@ jobs:
   cold-clone:
     name: cold-clone verification (ubuntu-latest)
     runs-on: ubuntu-latest
-    timeout-minutes: 120
+    # Raised from 120 with cold-archive (same verify-cold.sh suite, same growth); see there.
+    timeout-minutes: 240
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -936,7 +937,9 @@ jobs:
     runs-on: ubuntu-latest
     # 84-98 min on 3 green runs, then cancelled at 120 (93% done) on run 44205209817. The comment sits
     # on its own line: the shared CI policy reads the value literally (ci/contracts.py field()).
-    timeout-minutes: 180
+    # 113 min at 4.3.2, 150 on 2026-12-06, then cancelled at 180 (89%): 300 lets it finish so
+    # verify-cold.sh's --durations names the slow tests; bring it back down once they are fixed.
+    timeout-minutes: 300
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:

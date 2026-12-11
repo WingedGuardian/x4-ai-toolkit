@@ -7,11 +7,11 @@
     },
     "opencode_adapter.py": {
       "source": ".opencode/hooks/opencode_adapter.py",
-      "sha256": "94073255982866d4b59609ab73d8c5002604702883c31b9a0e35d2681c46dbaa"
+      "sha256": "6f173e7dadca85feb5a80d4cf35ea5a7bd0bc0b26c38e935140b49fb94f971d8"
     },
     "codex_adapter.py": {
       "source": ".opencode/hooks/codex_adapter.py",
-      "sha256": "17c7d10ce5593a6f0ab70292247baa48cf405e5de12799157e8936f9585fc568"
+      "sha256": "0bc49e62d0db98b17945dca21b41f21a8798e944fdb2825b7d95dc6ec243a8f8"
     },
     "patch_paths.py": {
       "source": ".opencode/hooks/patch_paths.py",

@@ -1,4 +1,4 @@
-"""UI-only native new-game client; never launches a process or invents a world session.
+"""UI-only native startup client for ordinary scenarios and manual save slots.
 
 Conversation authorization is policy evidence supplied by the trusted agent
 dispatcher, not cryptographic human attestation. Packet booleans/CLI flags cannot
@@ -23,6 +23,9 @@ from ._livetrees import journal_refusal
 
 PROVIDER="x4-ui-startmenu-v1"
 SCOPE="UI_ONLY_NO_WORLD"
+MANUAL_SAVE_SLOT = r"save_(?:00[1-9]|010)"
+NEW_WORLD_SCOPE="NEW_WORLD_IN_APPROVED_RUNNING_DISPOSABLE_CAMPAIGN"
+SAVE_LOAD_SCOPE="LOAD_EXISTING_SAVE_IN_APPROVED_RUN"
 
 def require(ok,why):
     if not ok:raise SessionUnavailable(why)
@@ -110,7 +113,7 @@ class ConversationAuthority:
         decision=self.decide(copy.deepcopy(context))
         require(isinstance(decision,dict) and set(decision)=={"source","reference","scope","context_sha256"} and
                 decision["source"]=="AGENT_RECORDED_CONVERSATION" and
-                decision["scope"]=="NEW_WORLD_IN_APPROVED_RUNNING_DISPOSABLE_CAMPAIGN" and
+                decision["scope"]==context.get("scope") and decision["scope"] in (NEW_WORLD_SCOPE,SAVE_LOAD_SCOPE) and
                 decision["context_sha256"]==wanted and isinstance(decision["reference"],str) and
                 1<=len(decision["reference"])<=4096,"applicable conversation authorization unavailable")
         nonce=secrets.token_hex(16)
@@ -188,6 +191,8 @@ class StartClient:
             return value["result"]
         except Exception as exc:
             self.failed=True;self.ready=None
+            # Name the exchange that failed: the outer message alone cannot tell a stalled UI from a refusal.
+            exc.add_note(f"during UI action {action!r}")
             if isinstance(exc,SessionUnavailable):raise
             raise SessionUnavailable("UI request uncertain; preserve journal, do not resend") from exc
 
@@ -238,6 +243,35 @@ class StartClient:
     def observe(self):
         return self._send("observe",{})
 
+    def dialogs(self):
+        """What blocks the start menu (R2): the helper's read-only list of open dialogs, menus and transitions."""
+        return self._send("dialogs",{})
+
+    def load_candidate(self, slot):
+        require(re.fullmatch(MANUAL_SAVE_SLOT, slot) is not None, "manual save slot required")
+        result = self._send("load_candidate", {"slot": slot})
+        require(result.get("slot") == slot and result.get("status") in ("SAVE_AVAILABLE", "SAVE_LIST_PENDING"),
+                f"native save candidate unavailable: {result.get('reason', result.get('status'))}")
+        return result["status"] == "SAVE_AVAILABLE"
+
+    def request_save_load(self, slot, evidence):
+        require(re.fullmatch(MANUAL_SAVE_SLOT, slot) is not None, "manual save slot required")
+        request_id = secrets.token_hex(16)
+        context = {"scope": SAVE_LOAD_SCOPE, "identity": self.identity(), "request_id": request_id,
+                   "slot": slot, "evidence": evidence, "desktop": self.desktop, "focus_impact": self.focus}
+        opaque = self.authority.issue(context)
+        require(self.identity() == context["identity"], "UI identity changed during load authorization")
+        authorization = self.authority.consume(opaque, context)
+        _write_new(self.requests / (request_id + "-load-dispatch.json"),
+                   {"context": context, "authorization": authorization, "status": "DISPATCH_RESERVED_OUTCOME_UNKNOWN"})
+        arguments = {"slot": slot, "capability": authorization["capability"], "context_sha256": digest(context)}
+        result = self._send("load_save", arguments)
+        _write_new(self.requests / (request_id + "-load-reply.json"),
+                   {"result": result, "envelope": self.last_envelope})
+        require(result == {"status": "LOAD_SCHEDULED", "world_started": False, **arguments},
+                "native save load was not acknowledged; do not retry")
+        return request_id
+
     def prepare(self,action,option=None,*,request_id=None):
         require(action in ("open_new","select","start"),"unknown UI action")
         require((action=="open_new" and option is None) or
@@ -270,7 +304,7 @@ class StartClient:
     def execute(self,rid):
         request,prepared=self._request(rid)
         require(not (self.requests/(rid+"-dispatch.json")).exists(),"already dispatched; use status")
-        context={"scope":"NEW_WORLD_IN_APPROVED_RUNNING_DISPOSABLE_CAMPAIGN","identity":self.identity(),
+        context={"scope":NEW_WORLD_SCOPE,"identity":self.identity(),
                  "request_sha256":digest(request),"request_id":rid,"gamestart":request["option"],
                  "desktop":self.desktop,"focus_impact":self.focus,
                  "desktop_evidence":"AGENT_DECLARED_POLICY_CONTEXT"}

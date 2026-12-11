@@ -164,19 +164,19 @@ usage: x4live query [-h] [--pipe PIPE] [--timeout TIMEOUT] verb ...
 positional arguments:
   verb               ping | probe | containerprobe | censusprobe | galaxyprobe | echo | errors |
                      ext | macro | globals | player | component | objects | stations | ships |
-                     compare | recon | pausestate | ffisyms. `pause`, `unpause` and `save` are
-                     WRITES and are refused here: use `x4live pause` / `x4live unpause` / `x4live
-                     save`. START WITH `probe`: it reports build= (is the game running the file on
-                     disk) and loaded_at= (when this chunk last ran -- a UI reload empties the id
-                     allowlist, and both alt-enter and loading a save cause one, while the build
-                     stays the same). TWO TOKEN KINDS, never interconverted: an OBJECT id looks
-                     like `33556742ULL`, a SECTOR token looks like `ID: 7479` (quote it -- it
-                     contains a space) and comes from `player`. Sector tokens are NOT stable
-                     across launches; never save one. `objects <sector|-> [ship|station|all]
-                     [faction] [--hidden] [--wide]` is the enumeration core; `stations`/`ships
-                     <faction> [sector]` are wrappers over it. Rows are
-                     id|class|name|owner|sector|x,y,z|flags where flags is k=known d=docked
-                     m=masstraffic u=unit w=wreck e=enemy and a trailing v for vanilla's
+                     compare | recon | representative | equipment-page | pausestate | gametime |
+                     ffisyms. `pause`, `unpause` and `save` are WRITES and are refused here: use
+                     `x4live pause` / `x4live unpause` / `x4live save`. START WITH `probe`: it
+                     reports build= (is the game running the file on disk) and loaded_at= (when
+                     this chunk last ran -- a UI reload empties the id allowlist, and both alt-
+                     enter and loading a save cause one, while the build stays the same). TWO
+                     TOKEN KINDS, never interconverted: an OBJECT id looks like `33556742ULL`, a
+                     SECTOR token looks like `ID: 7479` (quote it -- it contains a space) and
+                     comes from `player`. Sector tokens are NOT stable across launches; never save
+                     one. `objects <sector|-> [ship|station|all] [faction] [--hidden] [--wide]` is
+                     the enumeration core; `stations`/`ships <faction> [sector]` are wrappers over
+                     it. Rows are id|class|name|owner|sector|x,y,z|flags where flags is k=known
+                     d=docked m=masstraffic u=unit w=wreck e=enemy and a trailing v for vanilla's
                      isObjectValid verdict (? = undecidable). NOT A CENSUS: ownerless objects are
                      invisible to any owner query, hidden factions need --hidden, and ~93% of rows
                      are Unknown because names are player-knowledge -- ids, positions and flags
@@ -186,7 +186,11 @@ positional arguments:
                      <librarytype> <macro> [<property>] [--contents]`: a table-valued field reads
                      `<table>` unless --contents renders it two levels deep (bounded; a cut says
                      +N-more). `recon <id> [<id>] [<faction>] [--contents [--deep]]`: --contents
-                     renders one level of each table a probe returns, --deep one more
+                     renders one level of each table a probe returns, --deep one more.
+                     `representative <faction>` returns the faction's representative NPC id (0ULL
+                     = none) and issues it so an automation action may name it. `equipment-page
+                     <token> <page>` is the paging step of `x4live equipment`: use that command,
+                     it holds the token
   args               arguments for the verb, passed through verbatim (including game-side flags
                      like --wide and --hidden). Put --pipe and --timeout BEFORE the verb
 

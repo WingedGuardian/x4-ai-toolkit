@@ -142,6 +142,12 @@ def _cmd(root, agents):
             'set "_MAH_CODEPAGE="',
             """for /f "tokens=2 delims=:" %%C in ('chcp') do set "_MAH_CODEPAGE=%%C" """.rstrip(),
             'if not defined _MAH_CODEPAGE exit /b 2',
+            # Some localized Windows end the line with a period ("Aktive Codepage: 850."), which chcp rejects
+            # ("Parameter format not correct - 850.", MEASURED 2026-12-03); keep the number only.
+            'set "_MAH_CODEPAGE=%_MAH_CODEPAGE:.=%"',
+            'if not defined _MAH_CODEPAGE exit /b 2',
+            'set "_MAH_CODEPAGE=%_MAH_CODEPAGE: =%"',
+            'if not defined _MAH_CODEPAGE exit /b 2',
             'chcp 65001 >nul || exit /b 2',
             root_line,
             'chcp %_MAH_CODEPAGE% >nul || exit /b 2',

@@ -3971,3 +3971,47 @@ def test_the_wrap_never_SPLITS_a_multibyte_character():
     a = adv(r)
     assert r.status == "ERR" and a["reason"] == "unwrapped"
     assert "bytes cut" in r.payload
+
+
+# ----------------------------------------------------------------------------- R1: `gametime` (2026-12-05 spec)
+# x4run tells a running game from a paused or held one by whether GAME time advances. The helper's own clock
+# (GetCurRealTime) keeps running while paused, so it cannot answer that; `gametime` returns both in ONE frame.
+
+
+def test_gametime_returns_game_and_real_time_from_one_frame():
+    rt = live()
+    rt.execute("_G.fake_C.GetCurrentGameTime = function() return 4800.25 end; _G.real_now = 812.5")
+    r = ask(rt, 1, "gametime")
+    assert r.status == "OK", r.payload
+    assert not r.fields[0].startswith("write=")
+    h = hdr(r)
+    assert (h["game"], h["real"]) == ("4800.250", "812.500"), r.fields
+    assert "build" in h
+
+
+def test_gametime_follows_the_engine_clock_not_the_helper_clock():
+    """TWIN: real time moves and game time does not (the paused/held shape) -- the reply must show exactly that."""
+    rt = live()
+    rt.execute("_G.fake_C.GetCurrentGameTime = function() return 4800.02 end; _G.real_now = 10")
+    first = hdr(ask(rt, 1, "gametime"))
+    rt.execute("_G.real_now = 222")
+    second = hdr(ask(rt, 2, "gametime"))
+    assert first["game"] == second["game"] == "4800.020"
+    assert (first["real"], second["real"]) == ("10.000", "222.000")
+
+
+@pytest.mark.parametrize("setup, said", [
+    ("_G.fake_C.GetCurrentGameTime = nil", "GetCurrentGameTime"),
+    ("_G.fake_C.GetCurrentGameTime = function() return 'x' end", "not a number"),
+])
+def test_gametime_is_ERR_not_a_guess_when_game_time_cannot_be_read(setup, said):
+    rt = live()
+    rt.execute(setup)
+    r = ask(rt, 1, "gametime")
+    assert r.status == "ERR", r.payload
+    assert said in r.payload, r.payload        # names what it could not read; an unknown verb is ERR too
+
+
+def test_gametime_is_a_read_and_never_a_write():
+    rt = _build(extra="_G.__r = verbs.gametime ~= nil; _G.__w = WRITE_VERBS.gametime ~= nil")
+    assert (g(rt, "__r"), g(rt, "__w")) == (True, False)

@@ -50,7 +50,7 @@ import sys
 import uuid
 from pathlib import Path
 
-from . import __version__, _livedump, _paths, _registry
+from . import _closedpipe, __version__, _livedump, _paths, _registry
 
 
 def _fmt_rc(msg: str, rc: int) -> int:
@@ -2664,6 +2664,7 @@ def cmd_harvest(pipe: str | None, timeout: float, out_file: str | None = None,
 
 
 @_paths.refuses_unconfigured
+@_closedpipe.quiet_exit(finish=True)
 def main(argv: list[str] | None = None) -> int:
     import argparse
 
@@ -2737,7 +2738,8 @@ def main(argv: list[str] | None = None) -> int:
         "verb",
         help="ping | probe | containerprobe | censusprobe | galaxyprobe | echo | "
              "errors | ext | macro | globals | player | component | objects | "
-             "stations | ships | compare | recon | pausestate | ffisyms. "
+             "stations | ships | compare | recon | representative | equipment-page | "
+             "pausestate | gametime | ffisyms. "
              "`pause`, `unpause` and `save` are WRITES and are refused here: use "
              "`x4live pause` / `x4live unpause` / `x4live save`. "
              "START WITH `probe`: it reports build= (is the game running the file on "
@@ -2763,7 +2765,10 @@ def main(argv: list[str] | None = None) -> int:
              "field reads `<table>` unless --contents renders it two levels deep "
              "(bounded; a cut says +N-more). `recon <id> [<id>] [<faction>] "
              "[--contents [--deep]]`: --contents renders one level of each table a probe "
-             "returns, --deep one more")
+             "returns, --deep one more. `representative <faction>` returns the "
+             "faction's representative NPC id (0ULL = none) and issues it so an "
+             "automation action may name it. `equipment-page <token> <page>` is the "
+             "paging step of `x4live equipment`: use that command, it holds the token")
     # REMAINDER, not "*": the game-side vocabulary has its own flags (--wide, --hidden)
     # and argparse would claim them as unknown OPTIONS, failing the command before it
     # ever reached the pipe. MEASURED 2026-08-30: `objects ... --wide` died at the CLI
