@@ -37,6 +37,10 @@
 
 - **A report that left files out exits 3, not 0.** `x4similar` and a two-way `x4diff` printed a NOT COMPARED list and still exited 0, so a script, gate or agent reading the exit code took a partial answer for a complete one. They now exit 3 ("answered, but part of the input was not examined"), the code `x4fresh` and `x4similar --geometry` already use; an unreadable `content.xml` counts for `x4diff`. Each tool's `--help` now lists its exit codes. `gates/similar_audit.py` reads 3 as a partial report and says so.
   - Upgrade: a script that treats any non-zero exit from these two tools as a failure should accept 3 and read the NOT COMPARED list.
+- Housekeep checks archive restore destinations before extraction and limits recycle batches to the remaining time
+  in the background apply budget. Archive review distinguishes recorded retirements from paths on unavailable shares.
+- Housekeep can set an interrupted retirement marker aside through the existing prune plan after verifying that
+  its archive is intact and the obsolete declaration was withdrawn.
 
 ## v4.3.2
 

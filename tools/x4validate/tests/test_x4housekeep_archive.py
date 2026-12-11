@@ -201,7 +201,7 @@ class ArchiveFolder(Base):
         t = self.task()
         rec = ha.archive_folder(t, self.nas, lambda ps: {str(p): "in use" for p in ps})
         self.assertTrue(rec["recycle_failed"])
-        self.assertIn("Still here", (t / ha.STUB).read_text(encoding="utf-8"))
+        self.assertIn("Recycle incomplete", (t / ha.STUB).read_text(encoding="utf-8"))
 
 
 class DoneTest(Base):

@@ -98,4 +98,11 @@ configuration, archive bytes or references invalidates the approval. An archive
 shared by another retained restore point is kept. Small retirement receipts
 remain to explain the disposition. No blanket age expiry applies to this vault.
 
+If a prune stops before moving an archive and its obsolete declaration is
+withdrawn, the next prune plan can include a `clear_pending` entry. It names
+the intact, verified archive and the exact interrupted marker. Applying that
+plan sets only the marker aside as preserved evidence. It leaves the archive
+and its restore receipts available. Use a current toolkit for each writer to
+the same vault so prune and recovery share the vault's process lock.
+
 Ordinary cleanup follows the same certainty rule; see the retention policy's explicit obsolete decisions. Archive age never authorizes deletion.

@@ -1218,7 +1218,7 @@ def print_rows(rows: dict, title: str):
 
 # --------------------------------------------------------------------------- applying
 
-def recycle(paths) -> dict:
+def recycle(paths, *, deadline=None) -> dict:
     """Send eligible paths directly to Windows recycling and verify each destination."""
     paths = [str(p) for p in paths]
     if not paths:
@@ -1230,7 +1230,8 @@ def recycle(paths) -> dict:
     if eligible:
         from modding_harness.windows_recycle import recycle as recycle_items
 
-        refused.update(recycle_items(eligible))
+        options = {} if deadline is None else {"deadline": deadline}
+        refused.update(recycle_items(eligible, **options))
     # None is the only success. An empty or non-string error (an exception whose str() is "") must never read as
     # recycled to a caller that tests truthiness (review of core #26, 2026-11-29).
     return {p: (e if e is None or (isinstance(e, str) and e) else
@@ -1417,6 +1418,15 @@ def apply(plan_doc: dict, cfg, only=None, recycler=None, now: float | None = Non
     counted as deferred for the next run. summary=True returns {"gib", "failed", "deferred"} instead of an exit code.
     Archive payloads go to the bin in batches at the end of the class, not one shell call per folder."""
     recycler = recycle if recycler is None else recycler
+    recycle_deadline = None if deadline is None else time.monotonic() + (deadline - time.time())
+
+    def recycle_batch(batch):
+        if recycle_deadline is not None and time.monotonic() >= recycle_deadline:
+            return dict.fromkeys(batch, "left in place: not attempted because the recycle deadline passed")
+        if recycler is recycle and recycle_deadline is not None:
+            return recycle(batch, deadline=recycle_deadline)
+        return recycler(batch)
+
     if any(a['class'] in {'archive','expire'} and (not only or a['class'] in only) for a in plan_doc['actions']):
         if cfg.get('approved_sha256') != cleanup_code_sha256():
             print('REFUSED: archive cleanup version has not been approved after first-output review: '+cleanup_code_sha256())
@@ -1489,7 +1499,7 @@ def apply(plan_doc: dict, cfg, only=None, recycler=None, now: float | None = Non
             victims = [str(v) for _, rec in archived for v in rec["victims"]]
             res = {}
             for i in range(0, len(victims), RECYCLE_BATCH):
-                res.update(recycler(victims[i:i + RECYCLE_BATCH]))
+                res.update(recycle_batch(victims[i:i + RECYCLE_BATCH]))
             for a, rec in archived:
                 left = {v: res.get(str(v), "no result reported") for v in rec["victims"]}
                 left = {str(v): e for v, e in left.items() if e}
@@ -1530,7 +1540,7 @@ def apply(plan_doc: dict, cfg, only=None, recycler=None, now: float | None = Non
             paths = [a["path"] for a in to_recycle]
             res = {}
             for i in range(0, len(paths), RECYCLE_BATCH):
-                res.update(recycler(paths[i:i + RECYCLE_BATCH]))
+                res.update(recycle_batch(paths[i:i + RECYCLE_BATCH]))
             for a in to_recycle:
                 err = res.get(a["path"], "no result reported")
                 if err:
