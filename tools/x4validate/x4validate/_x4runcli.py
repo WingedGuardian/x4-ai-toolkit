@@ -26,10 +26,12 @@ Every flag has `--help` text; the whole parser is built by `build_parser`.
 from __future__ import annotations
 
 import argparse
+import os
 import subprocess
 import sys
 import time
 from datetime import datetime, timezone
+from pathlib import Path
 
 from . import _closedpipe, _paths, _x4runload, _x4runqueue, _x4runsaves, _x4runshot
 from . import __version__
@@ -50,6 +52,7 @@ from ._x4run import (
     RUN_MODES,
     COMMAND_TAIL_BYTES,
     FORGET_MIN_AGE_S,
+    _settle_play_record,
     forget,
     play,
     read_processes,
@@ -161,6 +164,8 @@ def build_parser() -> argparse.ArgumentParser:
                     help="treat the game as ready the moment its process appears: the real "
                          "readiness probe is not wired yet (step 3), so without this flag `run` "
                          "refuses and starts nothing")
+    pr.add_argument("--test-context", type=Path, metavar="MANIFEST",
+                    help="stage and restore a planned source-backed temporary deployment")
     pr.add_argument("--ready-timeout", type=_seconds, default=300.0, metavar="SECONDS",
                     help="how long to wait for the game to become ready (default 300)")
     pr.add_argument("--command-timeout", type=_seconds, default=3600.0, metavar="SECONDS",
@@ -227,6 +232,10 @@ def build_parser() -> argparse.ArgumentParser:
                     "shows no X4.exe running. A young record, a failed read or a running X4.exe "
                     "refuses (exit 2) and keeps the record. With no record it reads the X4.exe "
                     "list like `stop`.")
+    pc = sub.add_parser("context", help="inspect or recover a temporary deployment")
+    context_commands = pc.add_subparsers(dest="context_command", required=True)
+    context_commands.add_parser("status", help="report the active deployment marker")
+    context_commands.add_parser("recover", help="finish the recorded rollback through the machine queue")
     return p
 
 
@@ -370,7 +379,7 @@ def _cmd_status(store: StateStore, run, sleep, io: _Io) -> int:
     return rc
 
 
-def _cmd_run(args, command, *, run, sleep, clock, game_root, store, ready_probe, io: _Io) -> int:
+def _cmd_run(args, command, *, run, sleep, clock, game_root, store, ready_probe, test_context, io: _Io) -> int:
     io.say(BANNER)
     approval = Approval(approved_by=args.approved_by, mode=args.mode, target=args.target,
                         desktop=args.desktop,
@@ -413,6 +422,15 @@ def _cmd_run(args, command, *, run, sleep, clock, game_root, store, ready_probe,
     if getattr(args, "seta", False) and not automatic_load:
         io.err("x4run: refused: --seta needs --mode load-save (a loaded world); nothing was started")
         return 2
+    if test_context is not None:
+        # env-ok: the owner the outer queue holder handed to this process, not configuration
+        if test_context.owner != os.getenv(_x4runqueue.OWNER_ENV):
+            io.err("x4run: refused: prepared context must match the outer launch queue owner")
+            return 2
+        if _paths.profile() != test_context.profile:
+            io.err("x4run: refused: prepared context must match the selected X4 profile")
+            return 2
+    plan = getattr(args, "test_context", None)
     world_loader = None
     if automatic_load:
         try:
@@ -424,13 +442,49 @@ def _cmd_run(args, command, *, run, sleep, clock, game_root, store, ready_probe,
     io.say(f"approval: by {approval.approved_by}; mode {approval.mode}; target "
            f"{approval.target}; desktop {approval.desktop}; recorded_at {approval.recorded_at}")
     io.say(f"launch window: exclusive by agreement. Game folder: {root}")
-    try:
-        with _x4runqueue.shared_turn(approval, store.path, say=io.say, sleep=sleep):
-            report = run_cycle(root, approval, store, list(command), ready_probe=probe,
+    def cycle(context, loader):
+        return run_cycle(root, approval, store, list(command), ready_probe=probe,
                                run=run, sleep=sleep, clock=clock,
                                ready_timeout_s=args.ready_timeout,
                                command_timeout_s=args.command_timeout, hold_s=args.hold,
-                               protect_saves=True, world_loader=world_loader)
+                               protect_saves=True, world_loader=loader, test_context=context)
+
+    try:
+        if test_context is not None and plan is None:
+            with _x4runqueue.shared_turn(approval, store.path, say=io.say, sleep=sleep):
+                report = cycle(test_context, world_loader)
+        else:
+            from ._x4testdeploy import Deployment
+
+            if test_context is not None:
+                raise ValueError("a manifest and a supplied outer test context cannot be combined")
+            if store.path.exists():
+                previous = store.read()
+                if (previous is not None and (previous.approval.mode != "play"
+                        or previous.phase != "running" or previous.process is None)):
+                    hint = _STARTING_HINT if _starting_record(store) else "use x4run stop or x4run forget"
+                    raise UnfinishedRun(f"a run record already exists at {store.path}; {hint}")
+            deployment = (Deployment.from_file(plan, root, store.folder) if plan is not None
+                          else Deployment.observation(root, store.folder))
+            try:
+                _x4runsaves.resolve(root, store.folder)
+            except (OSError, ValueError) as exc:
+                raise ValueError(f"save backup could not be verified: {exc}") from exc
+            with _x4runqueue.shared_turn(approval, store.path, say=io.say, sleep=sleep,
+                                         deployment=deployment) as (owner, verify_turn):
+                if store.path.exists():
+                    with store._locked():
+                        verify_turn()
+                        _settle_play_record(store, run, sleep, io.say)
+                    if store.path.exists():
+                        raise UnfinishedRun(f"the earlier run at {store.path} still needs x4run stop or forget")
+                deployment.use_turn(owner, verify_turn)
+                try:
+                    deployment.stage()
+                    report = cycle(deployment, world_loader)
+                finally:
+                    if deployment.active and not store.path.exists():
+                        deployment.restore()
     except (Exception, KeyboardInterrupt) as exc:  # every outcome becomes a message and a code
         return _failure(exc, io)
     text = _format_cycle(report, ready_checked=not args.no_ready_check)
@@ -458,6 +512,42 @@ def _cmd_run(args, command, *, run, sleep, clock, game_root, store, ready_probe,
     if report.close.save_check in ("changed", "unknown") or not report.ready or report.command_rc is None:
         return 1
     return 0
+
+
+def _cmd_context(args, root, store, sleep, io):
+    import json
+    from . import _x4testcontext
+
+    marker = store.folder / _x4testcontext.MARKER
+    if not marker.exists():
+        io.say("x4run: no active test context")
+        return 0
+    try:
+        evidence = _x4testcontext._json(marker)
+        if args.context_command == "status":
+            io.say(json.dumps(evidence, indent=2))
+            return 0
+        if store.path.exists():
+            raise ValueError("close the recorded game and verify its state before context recovery")
+        from ._x4testdeploy import Deployment
+
+        root = root or _paths.game_root()
+        if root is None:
+            raise ValueError("set the configured X4 game before recovering its deployment")
+        folder = Path(evidence["journal"])
+        deployment = Deployment.from_file(folder / "deployment-plan.json", root, store.folder, check_live=False)
+        if folder != deployment.folder:
+            raise ValueError("the marker points outside the recorded deployment journal")
+        approval = Approval("recorded test-context recovery", "menu-only", "context recovery", DESKTOP_MAIN,
+                            datetime.now(timezone.utc).isoformat(), True)
+        with _x4runqueue.shared_turn(approval, store.path, say=io.say, sleep=sleep,
+                                     deployment=deployment, recovery=True) as (owner, verify_turn):
+            deployment.use_turn(owner, verify_turn, existing=evidence["owner"])
+            deployment.restore()
+        io.say(f"x4run: restored the temporary deployment in {folder}")
+        return 0
+    except (Exception, KeyboardInterrupt) as exc:
+        return _failure(exc, io)
 
 
 def _cmd_play(args, *, run, sleep, clock, game_root, store, io: _Io) -> int:
@@ -570,8 +660,9 @@ def _cmd_forget(*, run, sleep, store, io: _Io) -> int:
 @_paths.refuses_unconfigured
 @_closedpipe.quiet_exit(finish=True)
 def main(argv: list[str] | None = None, *, run=subprocess.run, sleep=time.sleep,
-         clock=time.monotonic, game_root=None, store=None, ready_probe=None, out=None, capture=None) -> int:
-    """The `x4run` entry point. The keyword seams are for tests; the defaults are the real ones."""
+         clock=time.monotonic, game_root=None, store=None, ready_probe=None, out=None, capture=None,
+         test_context=None) -> int:
+    """The CLI entry point. Queue-owning Python runners can pass their prepared test context."""
     raw = list(sys.argv[1:] if argv is None else argv)
     # The command is everything after the first `--`, split off BEFORE argparse sees it: an
     # `nargs="*"` positional would be matched empty ahead of the options that follow it.
@@ -588,9 +679,11 @@ def main(argv: list[str] | None = None, *, run=subprocess.run, sleep=time.sleep,
             return _failure(exc, io)
     if args.cmd == "status":
         return _cmd_status(store, run, sleep, io)
+    if args.cmd == "context":
+        return _cmd_context(args, game_root, store, sleep, io)
     if args.cmd == "run":
         return _cmd_run(args, command, run=run, sleep=sleep, clock=clock, game_root=game_root,
-                        store=store, ready_probe=ready_probe, io=io)
+                        store=store, ready_probe=ready_probe, test_context=test_context, io=io)
     if args.cmd == "play":
         return _cmd_play(args, run=run, sleep=sleep, clock=clock, game_root=game_root, store=store, io=io)
     if args.cmd == "stop":

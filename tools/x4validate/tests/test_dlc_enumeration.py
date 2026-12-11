@@ -172,7 +172,9 @@ def test_no_module_hardcodes_a_dlc_NAME_LIST_without_consulting_config():
     # `scan_installed` EXCLUDES ego_dlc_* from the MOD list -- the opposite
     # operation, and correct: a new DLC must not become a mod. Named here for the
     # same reason the walk-guard names it, rather than weakening the check.
-    allowed_funcs = {("_registry.py", "scan_installed")}
+    # `validate_deployment` REFUSES a temporary test deployment into any ego_dlc_* folder: an
+    # exclusion too, which must also cover a DLC added later.
+    allowed_funcs = {("_registry.py", "scan_installed"), ("_x4testplan.py", "validate_deployment")}
     offenders = []
     for pkg in roots:
         if not pkg.is_dir():

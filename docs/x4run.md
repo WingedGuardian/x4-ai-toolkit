@@ -125,11 +125,9 @@ agreement protects against recording a game launched by someone else from the sa
 
 ## Shared launch queue
 
-For agent-run tests, set `X4RUN_SHARED_CLAIMS` to the absolute path of the
-trusted shared `shared_claims.py` provider with X4 process detection. Use the
-same ledger and lock as the other launcher. The provider resolves its installed
-configuration by default, or accepts its existing `SHARED_CLAIMS_LEDGER` and
-`SHARED_CLAIMS_LOCK` environment settings.
+Managed tests require the machine-pinned shared `shared_claims.py` provider
+with X4 process detection. Use the same ledger and lock as the other launcher.
+If you set `X4RUN_SHARED_CLAIMS`, it must name the pinned provider.
 
 The queue records the approved mode, target, time and desktop. x4run waits for
 its turn, both ownership slots and a clear game-process check before handing off
@@ -145,8 +143,10 @@ joins that queue even without `X4RUN_SHARED_CLAIMS`. It refuses before any launc
 when the file is unreadable, when `X4RUN_SHARED_CLAIMS` names a different
 provider, when the provider resolves to a different ledger (for example through
 `SHARED_CLAIMS_LEDGER`: a private queue is not the queue), or when a copy in the
-default state folder disagrees with one in a moved `$X4RUN_STATE_DIR`. Without
-the file, x4run behaves as before.
+default state folder disagrees with one in a moved `$X4RUN_STATE_DIR`.
+Managed `x4run run` requires a separate toolkit installation, the machine
+pin, and the default state folder. Its journal lives outside the game and
+profile directories.
 
 A test that changes something before the launch and must undo it afterwards
 (for example a temporary live helper) takes its own turn in the same queue first
@@ -159,6 +159,54 @@ restored what it changed. x4run refuses before any launch if the owner holds
 the slots through a direct `claim` instead of a queue turn (a direct claim
 checks neither the queue nor running games), holds fewer than both, or a game
 is running.
+
+### Temporary X4 settings and fixtures
+
+Every managed `x4run run` prepares a test context at the head of the machine
+launch queue and checks it just before forwarding the Steam request. A run
+without a temporary deployment records the selected profile's identity and
+configuration inputs and leaves any changes to those inputs live. Select
+the numeric test profile before starting a test. Ordinary player launches
+through `x4run play` still refuse while any test context is active.
+
+For source-backed temporary deployments on Windows NTFS, use the installed
+toolkit's deploy planner before asking for the launch. For example, a
+request can name a separate test profile and an exact set of loose files.
+
+```json
+{
+  "profile": "123456",
+  "autosave_off": true,
+  "mods": [
+    {"name": "my-fixture", "source": "dev", "files": ["content.xml", "md/my-fixture.xml"]}
+  ]
+}
+```
+
+Run `uv run python scripts/deploy-mod.py --test-plan request.json` from
+`tools/x4validate` with the ordinary profile configured. Save the emitted
+manifest: it lists every file the run will publish, with the digests of the
+ordinary and test copies. With the user's approval of the launch and the test
+profile selected, pass the manifest to `x4run run --test-context MANIFEST` alongside the usual launch
+arguments. The driver stages after taking its machine queue turn.
+
+Use `x4run context status` to inspect an interrupted deployment.
+`x4run context recover` takes a machine queue turn and restores the
+recorded publications after confirmed closure. An overlapping edit stays live
+and keeps the recovery marker so it can be reconciled.
+
+Restoration runs on the shared core's test journal. A file the test changed
+goes back to its ordinary version, and edits another session made to the same
+file while the test ran are kept: their lines are merged back in. Only a
+change to the same lines the test changed (or an insertion at the edge of
+them) is refused, as is any other change to a binary file such as a
+catalog; that file stays as it is, with the journal and recovery
+marker, for reconciliation. A live context marker also blocks an ordinary
+launch, including from another state folder that shares the machine default.
+A verified restore is never replayed on retry.
+
+Save backup receipts, explicit historical restores and BaseX rebuild or
+disposal procedures retain their own contracts.
 
 ## Starting the game for the user to play (`x4run play`)
 

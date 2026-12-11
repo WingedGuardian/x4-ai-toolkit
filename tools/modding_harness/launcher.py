@@ -135,11 +135,29 @@ def _cmd(root, agents):
     # (`x4 claude --flag`), so the {name: command} table only supplies the usage text. The path is a set "ROOT=..."
     # literal with % doubled and delayed expansion off, and is always shown inside double quotes.
     commands = " ".join(dict.fromkeys(agents.values()))
+    root_line = 'set "ROOT=%s"' % quote_path(root, "cmd")
+    root_setup = (root_line,)
+    if not root_line.isascii():
+        root_setup = (
+            'set "_MAH_CODEPAGE="',
+            """for /f "tokens=2 delims=:" %%C in ('chcp') do set "_MAH_CODEPAGE=%%C" """.rstrip(),
+            'if not defined _MAH_CODEPAGE exit /b 2',
+            # Some localized Windows end the line with a period ("Aktive Codepage: 850."), which chcp rejects
+            # ("Parameter format not correct - 850.", MEASURED 2026-12-03); keep the number only.
+            'set "_MAH_CODEPAGE=%_MAH_CODEPAGE:.=%"',
+            'if not defined _MAH_CODEPAGE exit /b 2',
+            'set "_MAH_CODEPAGE=%_MAH_CODEPAGE: =%"',
+            'if not defined _MAH_CODEPAGE exit /b 2',
+            'chcp 65001 >nul || exit /b 2',
+            root_line,
+            'chcp %_MAH_CODEPAGE% >nul || exit /b 2',
+            'set "_MAH_CODEPAGE="',
+        )
     return "\r\n".join((
         "@echo off",
         "REM %s. Starts a coding agent from the install folder. Edits no PATH, no profile, no agent configuration." % MARKER,
         "setlocal DisableDelayedExpansion",
-        'set "ROOT=%s"' % quote_path(root, "cmd"),
+        *root_setup,
         'if not exist "%ROOT%\\" goto :missing',
         'cd /d "%ROOT%" || exit /b 2',
         'if "%~1"=="" goto :usage',
@@ -200,7 +218,9 @@ def write(workspace, out_dir, agents, *, name="agent", shells=SHELLS):
     written = []
     for shell, target in targets.items():
         temporary = target.with_name(target.name + "." + uuid.uuid4().hex[:8] + ".tmp")
-        payload = texts[shell].encode("utf-8")                    # bytes, so Windows never translates the line endings
+        # Windows PowerShell 5.1 needs the BOM to recognize UTF-8; cmd changes code page just for the path line.
+        encoding = "utf-8-sig" if shell == "powershell" else "utf-8"
+        payload = texts[shell].encode(encoding)
         try:
             with open(temporary, "wb") as stream:
                 stream.write(payload)

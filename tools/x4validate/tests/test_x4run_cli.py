@@ -11,6 +11,7 @@ import os
 import subprocess
 import time
 from datetime import datetime
+from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
@@ -18,6 +19,7 @@ from _x4run_fake import FAKE_GAME_ROOT, FakeSystem, make_proc
 
 from x4validate import _x4run as X
 from x4validate import _x4runcli as cli
+from x4validate import _x4testdeploy as deployments
 
 GAME_ROOT = FAKE_GAME_ROOT
 STEAM = make_proc(900, name="steam.exe", path="S:/steam/steam.exe")
@@ -45,6 +47,46 @@ def _machine_state_in_tmp(tmp_path, monkeypatch):
     monkeypatch.setattr(cli._paths, "profile", lambda: profile)
     monkeypatch.setattr(cli._paths, "savegames", lambda: profile / "save")
     monkeypatch.setattr(cli._x4runsaves, "_workspace", lambda: workspace)
+    queue = cli._x4runqueue
+    actual = queue.shared_turn
+
+    class Observation:
+        def __init__(self, folder):
+            selected = cli._paths.profile()
+            self.profile = selected if selected and selected.name.isdigit() else profile.with_name("123")
+            self.marker = folder / "test-context.json"
+
+        def use_turn(self, *_):
+            pass
+
+        def stage(self):
+            self.marker.parent.mkdir(parents=True, exist_ok=True)
+            self.marker.touch(exist_ok=False)
+
+        def verify_launch(self, _):
+            assert self.active
+
+        @property
+        def active(self):
+            return self.marker.exists()
+
+        def restore(self):
+            self.marker.unlink()
+
+    @contextmanager
+    def shared_turn(approval, state_file, *, deployment=None, **kwargs):
+        if isinstance(deployment, Observation):
+            if os.getenv(queue.PROVIDER_ENV) or os.getenv(queue.OWNER_ENV):
+                with actual(approval, state_file, **kwargs):
+                    yield "simulated queued test", lambda: None
+            else:
+                yield "simulated queued test", lambda: None
+        else:
+            with actual(approval, state_file, deployment=deployment, **kwargs) as result:
+                yield result
+
+    monkeypatch.setattr(deployments.Deployment, "observation", staticmethod(lambda _root, folder: Observation(folder)))
+    monkeypatch.setattr(queue, "shared_turn", shared_turn)
 
 
 def _world(tmp_path, *, steam=True, **command_kw):
@@ -149,7 +191,7 @@ def test_unclosed_exits_1(tmp_path, capsys):
 def test_help_names_every_flag(capsys):
     parser = cli.build_parser()
     subs = next(a for a in parser._actions if isinstance(a, argparse._SubParsersAction))
-    assert set(subs.choices) == {"status", "run", "play", "stop", "forget", "screenshot"}
+    assert set(subs.choices) == {"status", "run", "play", "stop", "forget", "screenshot", "context"}
     seen = 0
     for name, sp in subs.choices.items():
         with pytest.raises(SystemExit) as ei:
@@ -158,6 +200,10 @@ def test_help_names_every_flag(capsys):
         text = capsys.readouterr().out
         for act in sp._actions:
             if isinstance(act, argparse._HelpAction):
+                continue
+            if isinstance(act, argparse._SubParsersAction):
+                assert set(act.choices) == {"status", "recover"}
+                assert all(choice in text for choice in act.choices)
                 continue
             assert act.help and act.help.strip(), f"{name}: {act.option_strings or act.dest} has no help"
             for opt in act.option_strings or [act.dest]:
@@ -301,6 +347,17 @@ def test_an_unfinished_run_exits_2_and_names_the_recovery(tmp_path, capsys):
     assert "record already exists" in cap.err and "x4run stop" in cap.err
     assert "Traceback" not in cap.err
     assert {fake._classify(c.argv) for c in fake.calls} <= {"read"}   # nothing launched, nothing closed
+
+
+def test_a_managed_test_settles_a_finished_play_session_before_staging(tmp_path, capsys):
+    fake, store = _world(tmp_path)
+    store.begin(X.RunState(
+        run_id="past-player", approval=X.Approval("user", "play", "play", "main",
+                                                  "2026-11-24T10:00:00Z", True),
+        phase="running", process=make_proc(777), started_at="2026-11-24T10:00:01+00:00"))
+    assert _main(fake, store, _run_argv("--no-ready-check")) == 0
+    assert "record of the finished play session" in capsys.readouterr().out
+    assert not store.path.exists()
 
 
 @pytest.mark.parametrize("exc, text", [
@@ -850,7 +907,7 @@ def test_a_preflight_refusal_with_an_earlier_record_present_is_still_exit_2_with
     fake.table.append(make_proc(77))                 # an X4 at preflight: refused before any launch
     assert _main(fake, store, _run_argv("--no-ready-check")) == 2
     err = capsys.readouterr().err
-    assert "already running" in err and "x4run forget" in err
+    assert "record already exists" in err and "x4run forget" in err
 
 
 # ----------------------------------------------------------------------------- fix wave: the command's output (Ruling 17)
@@ -1142,7 +1199,12 @@ def _load_args():
 def test_load_save_owns_backup_launch_readiness_command_and_close(
         tmp_path, monkeypatch, capsys, world_reached):
     fake, store = _world(tmp_path)
-    (tmp_path / "profile" / "save" / "save_010.xml.gz").write_bytes(b"test save")
+    profile = tmp_path / "9000000"
+    save_dir = profile / "save"
+    save_dir.mkdir(parents=True)
+    (save_dir / "save_010.xml.gz").write_bytes(b"test save")
+    monkeypatch.setattr(cli._paths, "profile", lambda: profile)
+    monkeypatch.setattr(cli._paths, "savegames", lambda: save_dir)
     events = []
 
     class Loader:

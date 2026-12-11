@@ -1,0 +1,167 @@
+"""Exercise source-backed deployment against isolated NTFS fixtures, without a game."""
+import json
+import os
+import runpy
+from contextlib import contextmanager
+
+import pytest
+
+from x4validate import _paths, _x4runcli, _x4runqueue, _x4testdeploy, _x4testplan
+from x4validate._x4run import CycleReport, StateStore
+
+
+def write(path, data):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(data)
+    return path
+
+
+@pytest.fixture
+def demo(tmp_path, monkeypatch, capsys):
+    if os.name != "nt":
+        pytest.skip("Windows NTFS publication")
+    try:
+        _x4testdeploy.core()
+    except ValueError:
+        pytest.skip("requires the qualified shared-core pin")
+    root = tmp_path / "toolkit"
+    game = tmp_path / "game"
+    normal = tmp_path / "profiles/1"
+    profile = tmp_path / "profiles/2"
+    state = tmp_path / "state"
+    mods = root / "dev"
+    config = write(profile / "config.xml", _x4testdeploy.OLD)
+    write(normal / "config.xml", _x4testdeploy.OLD)
+    write(game / "01.cat", b"offline fixture")
+    write(game / "extensions/present/content.xml", b'<content id="present" save="0"/>')
+    current = write(game / "extensions/present/input.bin", b"ordinary")
+    peer = write(game / "extensions/present/peer.bin", b"independent")
+    write(mods / "present/content.xml", b'<content id="present" save="0"/>')
+    write(mods / "present/input.bin", b"temporary")
+    write(root / "mods/fixture/content.xml", b'<content id="fixture" save="0"/>')
+    write(root / "mods/fixture/nested/input.bin", b"new publication")
+    source_script = _x4testdeploy.ROOT / "tools/x4validate/scripts/deploy-mod.py"
+    request = {"profile": "2", "autosave_off": True, "mods": [
+        {"name": "present", "source": "dev", "files": ["input.bin"]},
+        {"name": "fixture", "source": "shipped", "files": ["content.xml", "nested/input.bin"]},
+    ]}
+    request_file = write(root / "request.json", json.dumps(request).encode())
+    monkeypatch.setattr(_x4testdeploy, "ROOT", root)
+    monkeypatch.setattr(_paths, "game_root", lambda: game)
+    monkeypatch.setattr(_paths, "game_extensions", lambda: game / "extensions")
+    monkeypatch.setattr(_paths, "mods", lambda: mods)
+    monkeypatch.setattr(_paths, "profile", lambda: normal)
+    monkeypatch.setattr(_x4runqueue, "_default_dir", lambda: state)
+    monkeypatch.setattr(_x4runcli._x4runsaves, "resolve", lambda *_: None)
+    script = runpy.run_path(str(source_script))
+    assert script["main"](["--test-plan", str(request_file)]) == 0
+    plan = json.loads(capsys.readouterr().out)
+    monkeypatch.setattr(_paths, "profile", lambda: profile)
+    plan_file = write(root / "manifest.json", json.dumps(plan).encode())
+    assert "session" not in plan    # a plan binds files and digests, never an agent session
+    journal = _x4testplan.journal_path(plan, root)
+    calls = []
+
+    @contextmanager
+    def shared_turn(approval, state_file, *, deployment, recovery=False, **kwargs):
+        owner = "recovering-owner" if recovery else "test-owner"
+        if not recovery:
+            deployment.reserve(owner)
+        yield owner, lambda: calls.append("verify turn")
+        assert not deployment.active
+
+    monkeypatch.setattr(_x4runqueue, "shared_turn", shared_turn)
+    run_args = ["run", "--approved-by", "synthetic", "--mode", "menu-only", "--target", "menu",
+                "--desktop", "main", "--exclusive-launch", "--no-ready-check",
+                "--test-context", str(plan_file), "--", "offline-command"]
+    return game, StateStore(state), run_args, journal, config, current, peer, calls
+
+
+def test_cli_refusal_restores_planned_paths_and_preserves_peer(demo, monkeypatch):
+    game, store, args, journal, config, current, peer, calls = demo
+    fixture = game / "extensions/fixture/nested/input.bin"
+
+    def cycle(*args, test_context, **kwargs):
+        test_context.verify_launch(game)
+        assert fixture.read_bytes() == b"new publication"
+        assert config.read_bytes() == _x4testdeploy.TEMP
+        assert current.read_bytes() == b"temporary"
+        peer.write_bytes(b"outside edit")
+        with pytest.raises(ValueError, match="prepared test input changed"):
+            test_context.verify_launch(game)
+        return CycleReport(False, False, None, None, ("synthetic pre-launch refusal",), False)
+
+    monkeypatch.setattr(_x4runcli, "run_cycle", cycle)
+    assert _x4runcli.main(args, store=store, game_root=game) == 2
+    assert config.read_bytes() == _x4testdeploy.OLD
+    assert current.read_bytes() == b"ordinary"
+    assert peer.read_bytes() == b"outside edit"
+    assert not (game / "extensions/fixture").exists()
+    assert (journal / "0003.removed").read_bytes() == b"new publication"
+    assert (journal / "deployment-finished.json").is_file()
+    assert not (store.folder / "test-context.json").exists()
+    assert calls
+
+
+def test_recovery_finishes_an_interrupted_cleanable_deployment(demo, monkeypatch):
+    game, store, args, journal, _, current, _, _ = demo
+    _, front, manifest, *_ = args[-5:]
+    assert front == "--test-context"
+    deployment = _x4testdeploy.Deployment.from_file(manifest, game, store.folder)
+    deployment.reserve("previous-owner")
+    deployment.use_turn("previous-owner", lambda: None)
+    deployment.stage()
+    assert current.read_bytes() == b"temporary"
+    assert _x4runcli.main(["context", "status"], store=store, game_root=game) == 0
+    assert _x4runcli.main(["context", "recover"], store=store, game_root=game) == 0
+    assert current.read_bytes() == b"ordinary"
+    assert (journal / "restored.json").is_file()
+
+
+def test_run_without_a_deployment_still_fences_the_selected_profile(demo, monkeypatch):
+    game, store, args, _, config, _, _, _ = demo
+    cut = args.index("--test-context")
+    args = args[:cut] + args[cut + 2:]
+
+    def cycle(*args, test_context, **kwargs):
+        assert test_context.observing
+        assert test_context.journal.rows == {}
+        test_context.verify_launch(game)
+        config.write_bytes(b"independent edit")
+        with pytest.raises(ValueError, match="prepared test input changed"):
+            test_context.verify_launch(game)
+        return CycleReport(False, False, None, None, ("synthetic pre-launch refusal",), False)
+
+    monkeypatch.setattr(_x4runcli, "run_cycle", cycle)
+    assert _x4runcli.main(args, store=store, game_root=game) == 2
+    assert config.read_bytes() == b"independent edit"
+    assert not (store.folder / "test-context.json").exists()
+
+
+def test_only_planned_file_operations_are_allowed(tmp_path):
+    """The plan bounds what x4run may touch, including rollback; nothing else is permitted."""
+    target = tmp_path / "game/extensions/fixture/new.xml"
+    kept = tmp_path / "game/extensions/present/input.bin"
+    folder = tmp_path / "game/extensions/fixture"
+    journal = tmp_path / "journal"
+    plan = {"version": 2, "directories": [str(folder)], "entries": [
+        {"target": str(target), "ordinary": None, "temporary": "0" * 64},
+        {"target": str(kept), "ordinary": "1" * 64, "temporary": "2" * 64},
+    ]}
+    check = _x4testplan.check_operation
+    check(plan, journal, target, "write")
+    check(plan, journal, target, "move", journal / "0000.removed")
+    check(plan, journal, folder, "mkdir")
+    check(plan, journal, kept, "write")
+    refusals = [
+        (target.with_name("other.xml"), "write", None),        # an unplanned file
+        (target, "move", tmp_path / "elsewhere"),               # a new file archived outside its journal slot
+        (target, "move", journal / "0001.removed"),             # another entry's slot
+        (kept, "move", journal / "0001.removed"),               # an ordinary file is restored, never archived
+        (folder.parent, "mkdir", None),                         # an unplanned directory
+    ]
+    for path, operation, destination in refusals:
+        with pytest.raises(ValueError, match="outside the deployment plan"):
+            check(plan, journal, path, operation, destination)
+    with pytest.raises(ValueError, match="version 2"):
+        check({**plan, "version": 3}, journal, target, "write")

@@ -104,6 +104,20 @@ def _machine_setting(state_dir):
     return first
 
 
+def _declared(provider, approval):
+    """What the queue needs to know about this launch's files (user ruling 2026-12-08: a test lists the files it
+    changes so the queue backs them up). x4run's own journal covers everything it stages, so a test lists none;
+    a play session is marked as one. An older provider without the parameters gets neither."""
+    import inspect
+    try:
+        accepted = inspect.signature(provider.enqueue).parameters
+    except (TypeError, ValueError):
+        return {}  # silent-ok: an unreadable signature is treated as an older provider (docstring)
+    if "files" not in accepted or "kind" not in accepted:
+        return {}
+    return {"kind": "play"} if approval.mode == "play" else {"kind": "test", "files": []}
+
+
 def configured_provider(state_dir):
     """(provider path, required ledger or None), or (None, None) when this machine has no shared queue.
 
@@ -179,8 +193,10 @@ def _release_stale_turns(provider, owner, ledger, say):
 
 
 @contextmanager
-def shared_turn(approval, state_file, *, say, sleep):
+def shared_turn(approval, state_file, *, say, sleep, deployment=None, recovery=False):
     configured, required_ledger = configured_provider(Path(state_file).parent)
+    if deployment is not None and required_ledger is None:
+        raise ValueError("temporary deployment requires the pinned machine launch queue")
     if configured is None:
         yield _no_play_binding(say, "no launch queue is configured")
         return
@@ -201,6 +217,8 @@ def shared_turn(approval, state_file, *, say, sleep):
     # env-ok: a per-run handoff from the outer queue holder that started this process, not configuration
     outer = os.getenv(OWNER_ENV)
     if outer:
+        if deployment is not None and not deployment.observing:
+            raise ValueError("the temporary deployment must acquire its own queue turn")
         # An outer holder (for example a test that swaps the helper and must restore it before anyone else
         # launches) already owns both slots: run under its claim, renew it, never queue and never release it.
         held = _outer_holdings(provider, ledger, outer)
@@ -217,7 +235,28 @@ def shared_turn(approval, state_file, *, say, sleep):
         provider.touch(outer, path=ledger)
         say(f"running under the shared ownership of {outer}; it keeps both slots after this run")
         try:
-            yield _no_play_binding(say, f"the outer holder {outer} keeps its own claim")
+            if deployment is None:
+                yield _no_play_binding(say, f"the outer holder {outer} keeps its own claim")
+            else:
+                def fingerprint():
+                    book = provider.Ledger(ledger)
+                    if not book.trusted():
+                        raise ValueError("the outer queue turn cannot be verified")
+                    keys = ("owner", "kind", "pid", "pid_start", "claimed_at", "reason")
+                    return tuple(tuple((book.details(slot) or {}).get(key) for key in keys) for slot in SLOTS)
+
+                pinned = fingerprint()
+                if pinned[0] != pinned[1] or pinned[0][:2] != (outer, "process"):
+                    raise ValueError("the outer slots do not identify the same queued turn")
+
+                def assert_turn():
+                    if provider.running_games() or fingerprint() != pinned:
+                        raise ValueError("the observed test's outer queue turn changed or a game is running")
+                    for slot in SLOTS:
+                        provider.check(slot, outer, path=ledger)
+
+                assert_turn()
+                yield outer, assert_turn
         finally:
             try:
                 provider.touch(outer, path=ledger)
@@ -225,10 +264,13 @@ def shared_turn(approval, state_file, *, say, sleep):
                 say(f"could not record activity for {outer}: {exc}")
         return
     owner = f"x4run-{os.getpid()}-{secrets.token_hex(8)}"
+    if deployment is not None and not recovery:
+        deployment.reserve(owner)
     claimed = False
     try:
-        ticket = provider.enqueue(owner, f"X4 {approval.mode} {approval.target}",
-                                  os.getpid(), approval.desktop, approved_at=approval.recorded_at, path=ledger)
+        reason = "X4 temporary context recovery" if recovery else f"X4 {approval.mode} {approval.target}"
+        ticket = provider.enqueue(owner, reason, os.getpid(), approval.desktop, approved_at=approval.recorded_at,
+                                  path=ledger, **_declared(provider, approval))
         say(f"queued X4 launch {ticket['ticket']} (position {ticket['position']})")
         previous = None
         waits = 0
@@ -248,7 +290,27 @@ def shared_turn(approval, state_file, *, say, sleep):
                 _release_stale_turns(provider, owner, ledger, say)
             waits += 1
             sleep(2)
-        yield _play_binding(provider, owner, ledger, say)
+        if deployment is None:
+            yield _play_binding(provider, owner, ledger, say)
+        else:
+            book = provider.Ledger(ledger)
+            keys = ("owner", "kind", "pid", "pid_start", "claimed_at", "reason")
+            pinned = tuple(tuple((book.details(slot) or {}).get(key) for key in keys) for slot in SLOTS)
+            if pinned[0] != pinned[1] or pinned[0][:2] != (owner, "process"):
+                raise ValueError("the two slots do not identify the same queued turn")
+
+            def assert_turn():
+                if provider.running_games():
+                    raise ValueError("temporary deployment requires a cold game and VR state")
+                current = provider.Ledger(ledger)
+                if not current.trusted() or pinned != tuple(
+                        tuple((current.details(slot) or {}).get(key) for key in keys) for slot in SLOTS):
+                    raise ValueError("the temporary deployment's verified queue turn changed")
+                for slot in SLOTS:
+                    provider.check(slot, owner, path=ledger)
+
+            assert_turn()
+            yield owner, assert_turn
     finally:
         if not claimed:
             # A provider can commit the claims before its audit write raises.
@@ -258,7 +320,7 @@ def shared_turn(approval, state_file, *, say, sleep):
             except Exception as exc:
                 say(f"could not verify cancelled X4 turn ownership for {owner}: {exc}")
             provider.dequeue(owner, path=ledger)
-        if claimed and not state_file.exists():
+        if claimed and not state_file.exists() and not (deployment is not None and deployment.active):
             for slot in reversed(SLOTS):
                 provider.release(slot, owner, path=ledger)
         elif claimed:

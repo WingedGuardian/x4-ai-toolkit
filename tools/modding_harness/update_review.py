@@ -233,7 +233,20 @@ def render_review(*, bundle, installed_root, source, policy, review_sha256):
                         ["    " + line for line in _diff_lines(name, old, new, "installed", "merged")])
 
     requires_accept = bool(sections or settings)
-    text = ["Update review (sha256 {})".format(review_sha256), "bundle: {}".format(bundle), ""]
+    text = ["Update review (sha256 {})".format(review_sha256), "bundle: {}".format(bundle)]
+    provenance = review.get("release_provenance")
+    if provenance is not None:
+        if not isinstance(provenance, str) or not provenance.isprintable() or len(provenance) > 200:
+            raise ValueError("invalid release provenance in the review")
+        text.append("Release verification: " + provenance)
+    text.append("")
+    excluded = review.get("excluded_candidate_files", [])
+    if excluded:
+        if not isinstance(excluded, list) or any(not isinstance(name, str) for name in excluded):
+            raise ValueError("invalid excluded candidate file list")
+        upgrade.inventory({"v": 1, "files": dict.fromkeys(excluded, "0" * 64)})
+        text += ["Candidate paths omitted by this install's configuration:",
+                 *("  " + name for name in excluded), ""]
     if requires_accept:
         text.append("GUARD CHANGES ({}): hooks, settings or policy files change. They need a separate go from the "
                     "user.".format(len(sections) + len(settings)))

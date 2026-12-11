@@ -36,7 +36,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from threading import local
 
-from . import _harness, _paths, _x4runload, _x4runsaves
+from . import _harness, _paths, _x4runload, _x4runqueue, _x4runsaves, _x4testcontext
 
 #: Flag every child process is started with. 0 where the platform has no such flag, so the
 #: module still imports on a non-Windows host (the logic is tested there through the fake).
@@ -688,7 +688,7 @@ def _forward_steam(argv, *, timeout, **options):
 def start(game_root: Path, approval: Approval | None, store: StateStore, *,
           run=subprocess.run, sleep=time.sleep, clock=time.monotonic,
           timeout_s: float = START_TIMEOUT_S, protect_saves: bool = False, profile_id: str | None = None,
-          say=None) -> RunState:
+          say=None, test_context=None) -> RunState:
     """Start X4 through Steam ONCE, wait for its process, record it. Never retries.
 
     Order: approval (before any call at all) -> the launch argv (a game root too shallow to
@@ -791,6 +791,16 @@ def start(game_root: Path, approval: Approval | None, store: StateStore, *,
         raise before_launch(
             f"the Steam client changed before the launch request or could not be verified ({problem}); "
             f"nothing was started and {_clear_note(store, state.run_id)}.")
+    try:
+        _x4testcontext.check_launch(store.folder, game_root, test_context,
+                                    default_folder=_x4runqueue._default_dir())
+        if protect_saves and test_context is None:
+            raise ValueError("a managed X4 test needs a prepared test context")
+        if test_context is not None and store.read() != state:
+            raise ValueError("the starting run record changed during the final context check")
+    except Exception as exc:  # Outcome is definite here. Steam has not been called.
+        raise before_launch(f"X4 test context check failed: {exc}; nothing was started and "
+                            f"{_clear_note(store, state.run_id)}.") from exc
 
     # Steps below deliberately have no blanket cleanup handler: every path that started
     # NOTHING clears the record explicitly, and every other exit (KeyboardInterrupt included)
@@ -1325,7 +1335,7 @@ def _cause_chain(exc: BaseException) -> str:
 def run_cycle(game_root: Path, approval: Approval | None, store: StateStore, command: list[str],
               *, ready_probe, run=subprocess.run, sleep=time.sleep, clock=time.monotonic,
               ready_timeout_s: float = 300.0, command_timeout_s: float = 3600.0,
-              protect_saves: bool = False, world_loader=None, **close_kw) -> CycleReport:
+              protect_saves: bool = False, world_loader=None, test_context=None, **close_kw) -> CycleReport:
     """Start the game, wait until it is ready, run `command`, ALWAYS close the game.
 
     `command` is an argv list, started hidden (`creationflags=NO_WINDOW`), never through a
@@ -1361,15 +1371,22 @@ def run_cycle(game_root: Path, approval: Approval | None, store: StateStore, com
             except _x4runload.SaveLoadUnavailable as exc:
                 raise StartRefused(str(exc), launch_attempted=False) from exc
         return _run_cycle_locked(game_root, approval, store, command, ready_probe, run, sleep,
-                                 clock, ready_timeout_s, command_timeout_s, close_kw, protect_saves, world_loader)
+                                 clock, ready_timeout_s, command_timeout_s, close_kw, protect_saves, world_loader,
+                                 test_context)
 
 
 def _run_cycle_locked(game_root, approval, store, command, ready_probe, run, sleep,
-                      clock, ready_timeout_s, command_timeout_s, close_kw, protect_saves, world_loader):
+                      clock, ready_timeout_s, command_timeout_s, close_kw, protect_saves, world_loader,
+                      test_context):
+    profile_id = None
+    if test_context is not None:
+        profile_id = test_context.profile.name
+    elif world_loader is not None:
+        profile_id = world_loader.profile_id
     try:
         state = start(game_root, approval, store, run=run, sleep=sleep, clock=clock,
-                      protect_saves=protect_saves,
-                      profile_id=world_loader.profile_id if world_loader is not None else None)
+                      protect_saves=protect_saves, profile_id=profile_id,
+                      test_context=test_context)
     except StartRefused as exc:
         notes = [str(exc)]
         if store.path.exists():

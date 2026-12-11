@@ -11,7 +11,7 @@ notes remain evidence to review; do not turn unclassified notes into standing or
 
 ## Game launch approval
 
-Before every game launch or restart you start (normal, menu-only, headless, background, probe, smoke, E2E), ask approval for that specific launch and wait. Name the game, mode, desktop/focus impact and test profile/save; for each headless session ask which desktop, never reusing a prior choice. Approval of development, deployment, test plans or batches, resource exemptions, earlier launches and "continue" do not count; no launches inside test scripts. If work delays an approved launch, reconfirm just before it. Without approval, continue offline work. Exception: a safe retry of the same run (failed fast and harmlessly, cause fixed and verified; `x4-probe` skill).
+Before every game launch or restart you start (normal, menu-only, headless, background, probe, smoke, E2E), ask approval for that specific launch and wait. Name the game, mode, desktop/focus impact and test profile/save; for each headless session ask which desktop, never reusing a prior choice. Approval of development, deployment, test plans or batches, resource exemptions, earlier launches and "continue" do not count; no launches inside test scripts. If work delays an approved launch, reconfirm just before it. Without approval, continue offline work. Exception: a safe retry of the same run (failed fast and harmlessly, cause fixed and verified; `x4-probe` skill). Start X4 only with `x4run`.
 
 ## What This Is
 
@@ -387,7 +387,7 @@ skill.
 | who references / calls / listens to X? | **BaseX**, or **x4xref** for MD+aiscript cues | recursive grep |
 | the LIVE value, and which mod set it? | **x4effective** | `reference\` (vanilla only) |
 | are the derived stores current? | **x4fresh** (`status`, `rebuild`) | waiting for a STALE banner |
-| start X4 for a run, close it again? | **x4run** (`run`, `stop`, `forget`, `status`; each launch needs the user's approval) | improvised `Start-Process`/`taskkill` |
+| start X4 for a run, close it again? | **x4run** only (`run`, `stop`, `forget`, `status`; shared queue, test backups; each launch needs approval) | anything else that starts X4 |
 | do this mod's selectors resolve? | **x4validate** (`--tier b` for cross-mod or a staged mod; Tier A sees vanilla only) | eyeballing the diff |
 | **is my new MD/aiscript SCHEMA-valid?** | **`x4validate <mod> --update`**: the schema pass is GATED behind it (~102 s `md.xsd` compile); `--xsd-fast` skips it and loses element-ORDERING errors | a default run (it says `OK: no issues found` unchecked); hand-rolled lxml |
 | **what did the ENGINE complain about?** | **x4debug triage** | `grep \| sort \| uniq -c` (cannot see what it dropped) |
