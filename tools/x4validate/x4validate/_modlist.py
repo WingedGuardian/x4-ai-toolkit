@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import sys
 from datetime import date, datetime, timezone
@@ -259,6 +260,47 @@ def _resolve_identity(content_id: str, auto) -> tuple[int | None, str]:
     return None, "unmatched"
 
 
+#: The toolkit's shared shell environment, which holds THE ONE Steam-manifest reader
+#: (`x4_acf_buildid`; tests/test_acf_buildid_has_one_parser.py). Python asks it rather than
+#: parse the .acf a second way: a manifest carries one "buildid" per beta branch too.
+_X4_ENV_SH = Path(__file__).resolve().parents[3] / ".claude" / "hooks" / "_x4-env.sh"
+
+
+def installed_build() -> tuple[str | None, str]:
+    """MEASURE the installed game build: (build id, where it came from) or (None, why not).
+
+    Runs `x4_acf_buildid "$X4_APPMANIFEST"` in the toolkit's shell environment, which resolves the
+    manifest from the same config the guards read (X4_APPMANIFEST, else derived from X4_GAME)."""
+    import subprocess
+    from x4validate._freshcli import find_bash
+    if not _X4_ENV_SH.is_file():
+        return None, f"the shell helper {_X4_ENV_SH} is missing"
+    bash = find_bash()
+    if not bash:
+        return None, "no bash found to run x4_acf_buildid (set X4_BASH)"
+    # env-ok: an env dict handed to the shell helper, which resolves the config layers itself
+    env = dict(os.environ)
+    # HOOK_DIR: the helper derives the toolkit root from it exactly as a hook does, so a
+    # config's own X4_TOOLKIT still wins (an exported X4_TOOLKIT would override it).
+    env.setdefault("HOOK_DIR", _X4_ENV_SH.parent.as_posix())
+    script = ('source "$1" >/dev/null 2>&1; '
+              '[ -n "${X4_APPMANIFEST:-}" ] || { echo "NOMANIFEST"; exit 3; }; '
+              'printf "%s\\n" "$X4_APPMANIFEST"; x4_acf_buildid "$X4_APPMANIFEST"')
+    try:
+        r = subprocess.run([bash, "-c", script, "_", _X4_ENV_SH.as_posix()], env=env,
+                           capture_output=True, text=True, timeout=30)
+    except (OSError, subprocess.SubprocessError) as e:
+        return None, f"running x4_acf_buildid failed: {e}"
+    lines = [ln.strip() for ln in r.stdout.splitlines() if ln.strip()]
+    if r.returncode == 3:
+        return None, ("no Steam app manifest configured (set X4_APPMANIFEST, or an X4_GAME "
+                      "inside a Steam library)")
+    if r.returncode != 0 or len(lines) < 2 or not lines[-1].isdigit():
+        where = lines[0] if lines else "the configured manifest"
+        return None, f"no installed buildid could be read from {where}"
+    return lines[-1], f"read from {lines[0]}"
+
+
 def cmd_ingest(args) -> int:
     """Two passes: (1) the profile content.xml — SECONDARY, just backfills a
     registry row for any historically-tracked id so nothing is silently dropped;
@@ -331,7 +373,23 @@ def cmd_ingest(args) -> int:
         print(f"warning: NOT INGESTED — {d}", file=sys.stderr)
     new, matched, not_installed = _registry.merge_installed(reg, installed)
 
-    reg["meta"]["game_build"] = args.build
+    # The build is a MEASUREMENT or it is UNKNOWN: --build, else the installed Steam manifest.
+    # Never the previous registry value -- it may predate a game update (F123) -- but a value
+    # about to be erased is named, so losing it is never silent (2026-12-09: a bare ingest
+    # blanked a measured 27093066 without a word).
+    if args.build:
+        build, how = args.build, "given with --build"
+    else:
+        build, how = installed_build()
+    if build:
+        print(f"game build: {build} ({how})")
+    else:
+        old = reg["meta"].get("game_build")
+        print(f"warning: game build UNKNOWN: {how}", file=sys.stderr)
+        if old:
+            print(f"         the registry's previous build {old} is NOT kept (it may predate a "
+                  f"game update); pass --build <id> to record one", file=sys.stderr)
+    reg["meta"]["game_build"] = build
     reg["meta"]["generated"] = _now()
     _registry.save_registry(reg, reg_path)
     dash = _registry.write_dashboard(reg, _dash_path(reg_path))
@@ -1213,7 +1271,7 @@ def main(argv: list[str] | None = None) -> int:
     pi.add_argument("--installed-only", action="store_true", dest="installed_only",
                     help="skip the profile content.xml cross-check pass entirely")
     pi.add_argument("--build", default=None,
-                    help="current game build id. Default: UNKNOWN -- the registry records None and the dashboard prints '?'. It used to default to a build id pinned in the source, which wrote a GUESS into every user's registry in the slot a measurement belongs in; `x4_acf_buildid` in .claude/hooks/_x4-env.sh reads the installed build from the Steam manifest (F123)")
+                    help="current game build id. Default: MEASURED from the installed Steam manifest through `x4_acf_buildid` in .claude/hooks/_x4-env.sh; when that cannot be read the registry records None (UNKNOWN, dashboard '?') with a warning naming the value it replaces. Never a guess: it used to default to a build id pinned in the source (F123)")
     pi.add_argument("--all", action="store_true",
                     help="content.xml cross-check: include disabled extensions too")
     pi.set_defaults(func=cmd_ingest)
