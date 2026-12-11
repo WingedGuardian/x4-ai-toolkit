@@ -112,7 +112,7 @@ def _declared(provider, approval):
     try:
         accepted = inspect.signature(provider.enqueue).parameters
     except (TypeError, ValueError):
-        return {}
+        return {}  # silent-ok: an unreadable signature is treated as an older provider (docstring)
     if "files" not in accepted or "kind" not in accepted:
         return {}
     return {"kind": "play"} if approval.mode == "play" else {"kind": "test", "files": []}

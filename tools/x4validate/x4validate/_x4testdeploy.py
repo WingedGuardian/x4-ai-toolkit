@@ -153,7 +153,7 @@ class Deployment:
         try:
             info = path.lstat()
         except FileNotFoundError:
-            return
+            return  # silent-ok: an absent path has no rows to record
         attrs = getattr(info, "st_file_attributes", 0)
         if stat.S_ISLNK(info.st_mode) or attrs & 0x400:
             rows[str(path)] = {"linked": [info.st_dev, info.st_ino, info.st_mtime_ns, attrs]}
@@ -273,7 +273,7 @@ class Deployment:
             try:
                 self.common.absolute(directory)
             except (FileNotFoundError, self.common.ContextConflict):
-                continue  # The published folder is absent or a different writer owns this path.
+                continue  # silent-ok: the published folder is absent or a different writer owns this path.
             if not directory.is_dir() or any(directory.iterdir()):
                 continue
             if self.backend.directory_identity(directory) != identity:

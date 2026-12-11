@@ -423,6 +423,7 @@ def _cmd_run(args, command, *, run, sleep, clock, game_root, store, ready_probe,
         io.err("x4run: refused: --seta needs --mode load-save (a loaded world); nothing was started")
         return 2
     if test_context is not None:
+        # env-ok: the owner the outer queue holder handed to this process, not configuration
         if test_context.owner != os.getenv(_x4runqueue.OWNER_ENV):
             io.err("x4run: refused: prepared context must match the outer launch queue owner")
             return 2

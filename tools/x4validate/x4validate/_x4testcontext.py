@@ -21,7 +21,7 @@ def _exists(path):
     try:
         path.lstat()
     except FileNotFoundError:
-        return False
+        return False  # silent-ok: absence IS the answer this predicate gives
     return True
 
 
