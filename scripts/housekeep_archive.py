@@ -333,7 +333,7 @@ def reads_recorded(folder, cache):
                 volume = ctypes.create_unicode_buffer(32768)
                 if not kernel.GetVolumePathNameW(str(base), volume, len(volume)) or kernel.GetDriveTypeW(volume.value) != 3:
                     return False  # identify the mounted volume, and probe fixed local drives only
-            with tempfile.TemporaryDirectory(dir=base) as directory:
+            with tempfile.TemporaryDirectory(dir=base, prefix='.housekeep-read-probe-') as directory:
                 probe = Path(directory)/'access-probe'
                 probe.write_bytes(b'.')
                 old = time.time()-3*86400
