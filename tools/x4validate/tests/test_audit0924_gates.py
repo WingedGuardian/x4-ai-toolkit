@@ -560,6 +560,25 @@ def test_gt4_edge_sweep_does_not_pass_hostile_inputs_that_all_exit_0(monkeypatch
                      "answer the docstring promises to catch:\n" + capsys.readouterr().out[-800:])
 
 
+@pytest.mark.parametrize("argv, out, status", [
+    (["x4gone", "--x"], "error: Failed to spawn: `x4gone`\n  Caused by: program not found\n",
+     "FAIL"),
+    (["x4xref", "who-calls-renamed", ""],
+     "x4xref: error: argument cmd: invalid choice: 'who-calls-renamed' (choose from ...)\n",
+     "FAIL"),
+    (["x4xref", "who-calls", ""], "REFUSED: an empty name is not a question\n", "ok"),
+    (["x4compat", "nosuchcmd"],
+     "x4compat: error: argument cmd: invalid choice: 'nosuchcmd' (choose from ...)\n", "ok"),
+    (["x4validate", "mod", "--tier", "z"],
+     "x4validate: error: argument --tier: invalid choice: 'z' (choose from a, b)\n", "ok")])
+def test_edge_sweep_tells_a_refusal_from_a_command_that_does_not_exist(monkeypatch, argv, out,
+                                                                       status):
+    """All five exit 2; only a command that ran can have refused its input."""
+    es = import_gate("edge_sweep", module_level=False)
+    monkeypatch.setattr(es, "run", lambda *a, **k: (2, out))
+    assert es.check("cell", argv)[0] == status
+
+
 def test_gt4_stress_sweep_names_a_corpus_it_could_not_read(tmp_path, monkeypatch, capsys):
     ss = import_gate("stress_sweep", module_level=False)
     missing = tmp_path / "no_such_corpus"
