@@ -147,10 +147,12 @@ order walked in repeated dependency passes — BLIND-SPOTS F128). Same macro, tw
 true load order. Use `x4effective`, or build overlays via `ordered_overlays`.
 
 **#18 — `Collision.winner` from x4compat means a DIFFERENT thing per kind.** For
-FULL-OVERRIDE / HARD / UNION-KEY it names the mod whose value is **live**. For **SUBTREE it
-names the mod that did the WIPING**, which is not the owner of the final value — a third mod
-loading later can re-supply it. For **NAME-CLASH it is deliberately empty** (`index/macros.xml`
-decides, not load order). Never compare it blindly to `x4effective`'s `origin`. A wipe undone
+FULL-OVERRIDE / HARD / UNION-KEY it names the mod whose value is **live**, unless the row says
+`winner_qualified: false`: then no live winner is claimed. For **SUBTREE it is empty**: the mod
+that did the wiping is in `wiped_by`, and it need not own the final value — a third mod loading
+later can re-supply it. For **NAME-CLASH it is deliberately empty** (`index/macros.xml` decides,
+not load order). In Python, `Collision.live_value_owner()` applies these rules and returns None
+when the owner is unknowable. Never compare `winner` blindly to `x4effective`'s `origin`. A wipe undone
 by a later mod is 3 of 148 SUBTREE rows (2.0%), so the advisory is not noise.
 
 **#14 — A claim about VANILLA must be checked against vanilla, not the effective tree.** Same
