@@ -381,6 +381,11 @@ class CompatReport:
         """Skips that cost a whole file — the clean parts prove nothing about them."""
         return [s for s in self.skipped if s.degraded]
 
+    @property
+    def incomplete(self) -> bool:
+        """True when a file or an op took no part, so a clean result proves nothing."""
+        return bool(self.degraded or self.unresolvable)
+
     def skip(self, what: str, why: str, degraded: bool = False) -> None:
         self.skipped.append(Skipped(what, why, degraded))
 
@@ -647,7 +652,7 @@ def _analyze_vpath(
             if report is not None:
                 report.skip(f"{folder} at {mod_vpath}",
                             f"malformed XML, so this mod took no part in the "
-                            f"comparison: {exc}")
+                            f"comparison: {exc}", degraded=True)
             continue
         except (OSError, ValueError) as exc:
             # M-b (v4.0.0 delta review): the same channel for overlay_root's other refusals
@@ -657,14 +662,14 @@ def _analyze_vpath(
             if report is not None:
                 report.skip(f"{folder} at {mod_vpath}",
                             f"could not be read, so this mod took no part in the "
-                            f"comparison: {exc}")
+                            f"comparison: {exc}", degraded=True)
             continue
         if root is None:
             if report is not None:
                 report.skip(
                     f"{folder} at {mod_vpath}",
                     "the mod lists this file but it could not be read or parsed, so "
-                    "this mod took no part in the comparison")
+                    "this mod took no part in the comparison", degraded=True)
             continue
         read.append((folder, root))
 
@@ -2825,9 +2830,10 @@ def render(report: CompatReport, show_soft: bool = False) -> str:
                     if (k := sum(g.also_order_miss for g in report.guarded_off)) else "")
                  + "), "
                  f"{len(report.degraded)} file(s) not analysed.")
-    if report.degraded:
-        lines.append("DEGRADED: some files yielded no comparison — see NOT ANALYSED "
-                     "above. Exit 3.")
+    if report.incomplete:
+        lines.append("DEGRADED: some files or ops took no part in the comparison — see NOT "
+                     "ANALYSED / NOT CHECKED above. "
+                     + ("Exit 1 (collisions were found)." if report.hard else "Exit 3."))
     return "\n".join(lines)
 
 
@@ -3089,7 +3095,7 @@ def main(argv: list[str] | None = None) -> int:
             "candidate_path": report.candidate_path,
             "excluded_copies": report.excluded_copies,
             "scope_note": report.scope_note,
-            "degraded": bool(report.degraded),
+            "degraded": report.incomplete,
         }
         print(json.dumps(payload, indent=2))
     else:
@@ -3100,4 +3106,4 @@ def main(argv: list[str] | None = None) -> int:
     # Findings outrank degradation — you fix what is known broken first.
     if report.hard:
         return 1
-    return 3 if report.degraded else 0
+    return 3 if report.incomplete else 0

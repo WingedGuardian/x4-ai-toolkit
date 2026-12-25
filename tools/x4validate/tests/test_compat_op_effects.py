@@ -124,3 +124,33 @@ def test_a_clean_result_says_only_xml_was_compared(tmp_path):
     assert rc == 0
     assert "collisions found in the XML files" in out
     assert "Lua" in out and "never compared" in out
+
+
+# --- input that took no part in the comparison ------------------------------------
+
+def test_a_mod_file_that_does_not_parse_makes_the_run_incomplete(tmp_path):
+    world = _world(tmp_path, ("a", _set_attr("volume", 5)), ("b", "<diff><unclosed>"))
+    rc, out = _run(world)
+    assert rc == 3
+    assert "b at libraries/wares.xml" in out and "1 cost a whole file" in out
+    rc, payload = _json(world)
+    assert rc == 3 and payload["degraded"] is True
+
+
+def test_an_invalid_selector_makes_the_run_incomplete(tmp_path):
+    world = _world(tmp_path, ("a", _set_attr("volume", 5)),
+                   ("b", _diff('<remove sel="//ware["/>')))
+    rc, out = _run(world)
+    assert rc == 3 and "=== NOT CHECKED  (1)" in out and "DEGRADED" in out
+    rc, payload = _json(world)
+    assert rc == 3 and payload["degraded"] is True and len(payload["unresolvable"]) == 1
+
+
+def test_an_unreadable_file_the_candidate_does_not_share_does_not_concern_it(tmp_path):
+    world = _world(tmp_path, ("a", _set_attr("volume", 5)), ("b", "<diff/>"))
+    for mod in ("b", "c"):
+        _w(world / "ext" / mod / "content.xml", f'<content id="{mod}" version="1"/>')
+        _w(world / "ext" / mod / "libraries" / "jobs.xml", "<diff><unclosed>")
+    _w(world / "reference" / "libraries" / "jobs.xml", "<jobs/>")
+    assert _run(world, "a")[0] == 0
+    assert _run(world, "b")[0] == 3
