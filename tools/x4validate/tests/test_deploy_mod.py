@@ -206,6 +206,35 @@ def test_an_ORPHAN_is_deleted_one_named_FILE_at_a_time(tmp_path):
                for p in bin_dir.iterdir())
 
 
+@pytest.mark.parametrize("old,new", [("libraries/Wares.xml", "libraries/wares.xml"), ("MD/a.xml", "md/a.xml"),
+                                      ("MD/Sub/A.xml", "md/sub/a.xml")])
+@pytest.mark.parametrize("body", ["new\n", "old\n"], ids=["changed", "same-bytes"])
+def test_a_rename_that_only_changes_letter_case_keeps_the_file(tmp_path, monkeypatch, old, new, body):
+    """Windows has one file for both spellings: it was copied over as NEW and then recycled as an ORPHAN, so a
+    successful copy ended with the file gone."""
+    m = _mod()
+    root, ext = _shipped(tmp_path, files={new: body})
+    out = []
+    dst = ext / "helper"
+    (dst / old).parent.mkdir(parents=True)
+    (dst / old).write_bytes(b"old\n")
+    (dst / "gone.xml").write_bytes(b"x")
+    (dst / "content.xml").write_text(_manifest("helper_id"), encoding="utf-8")
+    one_file = (dst / new).exists()               # a case-insensitive folder; elsewhere these are two files
+    recycled = []
+
+    def recycle(paths):
+        for p in paths:
+            recycled.append(p.relative_to(dst).as_posix())
+            p.unlink()
+    monkeypatch.setattr(m, "recycle_or_raise", recycle)
+    assert m.deploy("helper", True, root, ext, out=out.append) is True, "\n".join(out)
+    assert (dst / new).read_text(encoding="utf-8") == body
+    assert m.files_of(dst) == {"content.xml", new}, "the folder keeps the old spelling"
+    assert recycled == (["gone.xml"] if one_file else sorted(["gone.xml", old]))
+    assert any("RENAMED" in line and line.endswith(" 1" if one_file else " 0") for line in out), "\n".join(out)
+
+
 def test_orphan_recycle_refusal_retains_it_and_fails_deploy(tmp_path, monkeypatch):
     d = _mod()
     src_root, ext = _shipped(tmp_path)

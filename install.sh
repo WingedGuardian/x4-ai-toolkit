@@ -414,6 +414,31 @@ precheck_build_info() {
   fi
 }
 
+#: A KNOWLEDGEBASE.md that may hold the user's notes: neither the source's nor one a release shipped.
+_kb_needs_preserving() {   # DEST
+  [ -f "$1/KNOWLEDGEBASE.md" ] && ! cmp -s "$1/KNOWLEDGEBASE.md" "$SRC/KNOWLEDGEBASE.md" \
+    && ! _h_is_shipped "$1" KNOWLEDGEBASE.md
+}
+
+#: Refuse for want of Python BEFORE the user's CLAUDE.md and AGENTS.md are moved aside. The copy
+#: refused after that, and left a folder in which no agent loads any instructions. The three
+#: conditions are the three places copy_toolkit runs Python: keep them in step.
+precheck_python_for_copy() {   # DEST TRACKED
+  local dest="$1" junk need=""
+  _kb_needs_preserving "$dest" && need="keep your KNOWLEDGEBASE.md"
+  if { [ ! -e "$SRC/BUILD-INFO" ] || [ "$2" = 1 ]; } && [ -e "$dest/BUILD-INFO" ] && [ ! -L "$dest/BUILD-INFO" ]; then
+    need="recycle old installer files"
+  fi
+  for junk in $X4_COPY_PRUNE; do
+    [ ! -e "$dest/$junk" ] && [ ! -L "$dest/$junk" ] || need="recycle old installer files"
+  done
+  [ -n "$need" ] || return 0
+  _oc_python && return 0
+  echo "REFUSING: this upgrade needs Python >= 3.10 to $need. Install it, or set X4_PYTHON to one, and" >&2
+  echo "  re-run. Nothing has been changed." >&2
+  exit 1
+}
+
 copy_toolkit() {
   refuse_if_dry_run "copying the toolkit into" "$1"  # copy_toolkit DEST  — copy tracked toolkit files (never game data / local config)
   local dest="$1" tracked=0
@@ -425,8 +450,7 @@ copy_toolkit() {
   # replace: preserving it saved a KNOWLEDGEBASE.pre-4.0-<sha>.md of the toolkit's own text on
   # every upgrade (release review H6). Only a KB that is neither the source's nor a shipped one
   # can hold the user's notes.
-  if [ -f "$dest/KNOWLEDGEBASE.md" ] && ! cmp -s "$dest/KNOWLEDGEBASE.md" "$SRC/KNOWLEDGEBASE.md" \
-     && ! _h_is_shipped "$dest" KNOWLEDGEBASE.md; then
+  if _kb_needs_preserving "$dest"; then
     if ! _oc_python; then
       echo "REFUSING: preserving the existing knowledgebase needs Python >= 3.10; no toolkit files were copied." >&2
       return 1
@@ -1841,6 +1865,21 @@ write_paths_env() {  # write_paths_env TOOLKIT_DIR
   return 0
 }
 
+#: The global settings.json must be one the X4_* env can be merged into, asked BEFORE any write.
+#: Found out at the merge, the skills were already copied and the config rewritten; and an EMPTY
+#: file cannot be told from a truncated one, so it is not overwritten on a guess.
+precheck_global_settings() {
+  local sj="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/settings.json"
+  [ -e "$sj" ] || return 0
+  # Slurped, so an empty file is an empty list and a refusal rather than "no result".
+  jq -es 'length == 1 and (.[0] | . == null or (type == "object" and (.env == null or (.env | type) == "object")))' \
+    "$sj" >/dev/null 2>&1 && return 0
+  echo "ERROR: $sj is empty, unreadable or not a JSON object (with an object as its \"env\")," >&2
+  echo "       so the X4_* env cannot be merged into it. Fix it, or move it aside, and re-run." >&2
+  echo "       Nothing has been changed." >&2
+  exit 1
+}
+
 require_jq_for_global() {
   command -v jq >/dev/null 2>&1 && return 0
   local home_claude="${CLAUDE_CONFIG_DIR:-$HOME/.claude}"
@@ -1886,6 +1925,10 @@ EOF
     [ -e "$_t" ] && [ ! -w "$_t" ] && blocked="$blocked$_t
 "
   done
+  # settings.json too: the merge replaces the file, which would drop its read-only flag in silence.
+  _t="$home_claude/settings.json"
+  [ -e "$_t" ] && [ ! -w "$_t" ] && blocked="$blocked$_t
+"
   if [ -n "$blocked" ]; then
     echo "REFUSING: file(s) in $home_claude are READ-ONLY and this would overwrite them." >&2
     printf '%s' "$blocked" | head -8 | sed 's/^/      /' >&2
@@ -2266,6 +2309,35 @@ strip_trailing_sep() {
   printf '%s' "$p"
 }
 
+#: PATH made absolute against the current folder. The written roots are compared as text by the
+#: guards and resolved from other folders by the tools, so `--game .` would protect nothing.
+#: An absolute path (either dialect) and a blank one come back exactly as given.
+abs_path() {
+  local p="$1" d tail=""
+  case "$p" in
+    ''|/*|[A-Za-z]:|[A-Za-z]:[/\\]*|\\\\*) printf '%s' "$p"; return 0 ;;
+  esac
+  if [ "$OS" = windows ] && command -v cygpath >/dev/null 2>&1; then
+    cygpath -am -- "$p" 2>/dev/null && return 0
+  fi
+  # The part that exists settles `.` and `..`; the rest may not exist yet.
+  d="$PWD/$p"
+  while [ ! -d "$d" ]; do tail="/${d##*/}$tail"; d="${d%/*}"; done
+  printf '%s%s' "$(cd "$d" && pwd)" "$tail"
+}
+
+#: Settle every path this run was given (trailing separators, relative paths), saying so when a
+#: relative one was turned into something the user did not type.
+settle_paths() {   # VARIABLE...
+  local v old new
+  for v in "$@"; do
+    old="$(strip_trailing_sep "${!v}")"
+    new="$(abs_path "$old")"
+    [ "$old" = "$new" ] || echo "  [note] relative path '$old' means $new"
+    printf -v "$v" '%s' "$new"
+  done
+}
+
 # --- X4_TOOLKIT in the user environment (lane H; user decision 1) ----------------------
 #: Set when unset; a DIFFERENT existing value is REPORTED and LEFT (never overwritten);
 #: --no-env touches nothing. "Same" is canonical: separators, case (Windows), trailing
@@ -2512,9 +2584,7 @@ ask XRCAT   "XRCatTool.exe path"              "$XRCAT"
 # Normalised HERE and again after the in-arm ask below, because a destination
 # can arrive either way and a single up-front pass would miss the interactive
 # one.
-GAME="$(strip_trailing_sep "$GAME")"
-PROFILE="$(strip_trailing_sep "$PROFILE")"
-TOOLKIT="$(strip_trailing_sep "$TOOLKIT")"
+settle_paths GAME PROFILE TOOLKIT MODS REFERENCE EXTENSIONS XRCAT
 
 case "$METHOD" in
   in-game)
@@ -2551,6 +2621,7 @@ case "$METHOD" in
       tracked_marker=0
       _tracked_copy_set && tracked_marker=1
       precheck_build_info "$TOOLKIT" "$tracked_marker" || exit 1
+      precheck_python_for_copy "$TOOLKIT" "$tracked_marker"
       announce_copy_plan "$TOOLKIT"
       preserve_user_agents_md "$TOOLKIT"   # after every precheck, before the copy
       preserve_user_claude_md "$TOOLKIT"   # 3.x -> 4.0: same position, same shape
@@ -2567,7 +2638,7 @@ case "$METHOD" in
   separate)
     [ -n "$TOOLKIT" ] || TOOLKIT="$SRC"
     ask TOOLKIT "Toolkit folder" "$TOOLKIT"
-    TOOLKIT="$(strip_trailing_sep "$TOOLKIT")"
+    settle_paths TOOLKIT
     announce_target "$TOOLKIT"
     resolve_auto_agents "$TOOLKIT"   # BEFORE anything reads X4_ITEMS
     require_codex_for_doc_cap
@@ -2599,6 +2670,7 @@ case "$METHOD" in
       tracked_marker=0
       _tracked_copy_set && tracked_marker=1
       precheck_build_info "$TOOLKIT" "$tracked_marker" || exit 1
+      precheck_python_for_copy "$TOOLKIT" "$tracked_marker"
       announce_copy_plan "$TOOLKIT"
       preserve_user_agents_md "$TOOLKIT"   # after every precheck, before the copy
       preserve_user_claude_md "$TOOLKIT"   # 3.x -> 4.0: same position, same shape
@@ -2706,6 +2778,7 @@ case "$METHOD" in
     # true of the function and false of the run.
     require_jq_for_global
     precheck_global_locked       # BEFORE the config write, not inside the copier
+    precheck_global_settings     # likewise
     precheck_config "$TOOLKIT"   # --method global writes the config and never copied
     write_paths_env "$TOOLKIT"
     install_global_claude
@@ -2763,6 +2836,17 @@ elif [ "$DO_UNPACK" = 1 ]; then
       && CLAUDE_PROJECT_DIR="$TOOLKIT" bash bin/unpack-reference.sh --toolkit "$TOOLKIT" \
            --reference "${REFERENCE:-$TOOLKIT/reference}" ) \
     || add_failed "bin/unpack-reference.sh"
+fi
+
+# No agent landed: no instructions and no guard, whatever else was copied. One missing agent out
+# of several stays a note (_agents_landed leaves it out of the summary).
+if [ "$METHOD" != global ] && [ -z "$(_agents_landed)" ]; then
+  _absent=""
+  for _i in $X4_ITEMS; do
+    case " $X4_COPY_ITEMS " in *" $_i "*) continue ;; esac
+    [ -e "$SRC/$_i" ] || _absent="$_absent $_i"
+  done
+  add_failed "no agent was installed, so no guard runs: the source $SRC_SHOW has no$_absent (a copy made with 'cp -r folder/*' leaves out names that start with a dot; copy the whole folder or extract the release again)"
 fi
 
 # The launcher: a WARNING on failure, so it sits outside the INCOMPLETE accounting below.

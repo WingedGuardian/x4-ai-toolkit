@@ -108,6 +108,16 @@ ACCOUNT_PATTERNS = [
     # identity, since the token scan catches the name itself in every other case.
     (re.compile(r"/home/+([A-Za-z0-9][A-Za-z0-9_.-]*)/+[A-Za-z0-9_.-]", re.I),
      "a POSIX home path"),
+    # A NEXUS API KEY given a value. Each user supplies their own; a published one is a leaked
+    # credential. This was a grep in ci.yml, which knew only the quoted `NAME="value"` form and
+    # printed the line it matched, key included, to a public log. Two patterns: that form with
+    # any value of 8 or more, and every other spelling (env file, JSON, YAML, setx, a call's
+    # second argument), where only a long value holding a digit counts, so prose and the
+    # invented keys in tests ("test-key-not-real") stay clean.
+    (re.compile(r"X4_NEXUS_KEY[^A-Za-z_]{0,4}=[^A-Za-z_]{0,4}[\"']([A-Za-z0-9]{8,})"),
+     "a Nexus API key"),
+    (re.compile(r"X4_NEXUS_KEY[^A-Za-z0-9_]{1,12}((?=[A-Za-z+/=_-]*[0-9])[A-Za-z0-9+/=_-]{16,})"),
+     "a Nexus API key"),
 ]
 
 #: Values that are obviously stand-ins. Without this the scan fires on the generic
@@ -418,6 +428,18 @@ def selftest() -> int:
          _account_hit("Egosoft/X4/12345678 vs Egosoft/X4/" + "8765" + "4321")),
         ("TWIN: two placeholders on one line are still NOT caught",
          not _account_hit("cp C:/Users/tester/a C:/Users/youruser/b")),
+        # --- a Nexus API key, in the forms config files and shells use (ASSEMBLED, see above) ---
+        ("a Nexus key in an env file, unquoted, is caught",
+         _account_hit("X4_NEXUS_" + "KEY=" + "aB3dE" + "fG7hJ" * 4)),
+        ("...as JSON, the shape of settings.json",
+         _account_hit('"X4_NEXUS_' + 'KEY": "' + "aB3dE" + "fG7hJ" * 4 + '"')),
+        ("...as YAML", _account_hit("X4_NEXUS_" + "KEY: " + "aB3dE" + "fG7hJ" * 4)),
+        ("...through setx", _account_hit("setx X4_NEXUS_" + "KEY " + "aB3dE" + "fG7hJ" * 4)),
+        ("...quoted after =, where 8 characters are enough",
+         _account_hit("X4_NEXUS_" + 'KEY="' + "abcd" + 'efgh"')),
+        ("a sentence that names the variable is NOT caught",
+         not _account_hit("Set X4_NEXUS_KEY (environment or x4-paths.env), then re-run.")),
+        ("a placeholder value is NOT caught", not _account_hit('setx X4_NEXUS_KEY "<your-key>"')),
         # --- the BARE profile id: only a DERIVED value, never the 8-digit shape -------
         # Synthetic and ASSEMBLED (see above); derived through the same pure function the
         # scan uses, from a profile PATH, as on a real machine.

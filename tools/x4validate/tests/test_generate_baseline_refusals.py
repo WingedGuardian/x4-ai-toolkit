@@ -25,7 +25,9 @@ it, and asserts that isolation first.
 
 from __future__ import annotations
 
+import contextlib
 import importlib.util
+import os
 import shutil
 import subprocess
 from pathlib import Path
@@ -299,3 +301,43 @@ def test_the_script_reads_the_ROOT_config_through_the_shared_loader(tmp_path, ca
     r = _run(tmp_path / "scripts" / SCRIPT.name, "", "")
     assert r.returncode == 2, (r.returncode, r.stdout, r.stderr)
     assert "GAME_DIR" not in r.stderr and "PROFILE_DIR" in r.stderr, r.stderr
+
+
+@contextlib.contextmanager
+def _unreadable(path):
+    """Another program holding the file (Windows) or no read permission (elsewhere)."""
+    if os.name == "nt":
+        import ctypes
+        from ctypes import wintypes
+        create = ctypes.WinDLL("kernel32", use_last_error=True).CreateFileW
+        create.restype = wintypes.HANDLE
+        handle = create(str(path), 0x80000000, 0, None, 3, 0, None)   # GENERIC_READ, no sharing, OPEN_EXISTING
+        assert handle != wintypes.HANDLE(-1).value, ctypes.get_last_error()
+        try:
+            yield
+        finally:
+            ctypes.WinDLL("kernel32").CloseHandle(wintypes.HANDLE(handle))
+    else:
+        path.chmod(0)
+        try:
+            if os.access(path, os.R_OK):
+                pytest.skip("this account (root) reads every file")
+            yield
+        finally:
+            path.chmod(0o600)
+
+
+@pytest.mark.parametrize("which", ["a.xml", "b.xml", "c.xml"])
+def test_a_mod_file_that_cannot_be_read_refuses_and_is_named(isolated, tmp_path, which):
+    """Only a failure on the LAST file was noticed. For any other one the mod was recorded with too few bytes and
+    another hash, exit 0, so a later comparison calls an unchanged mod changed."""
+    game, prof = _tree(tmp_path, mods=("one_mod",))
+    mod = game / "extensions" / "one_mod"
+    for name in ("a.xml", "b.xml", "c.xml"):
+        (mod / name).write_text("<x>%s</x>" % name, encoding="utf-8")
+    with _unreadable(mod / which):
+        r = _run(isolated, str(game), str(prof))
+    assert r.returncode == 2, r.stdout + r.stderr
+    assert "one_mod" in r.stderr and which in r.stderr, r.stderr
+    assert "Baseline written" not in r.stdout
+    assert "one_mod\t" not in (_out(game) / "installed-mods.tsv").read_text(encoding="utf-8")

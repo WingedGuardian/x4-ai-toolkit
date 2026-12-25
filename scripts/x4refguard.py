@@ -838,6 +838,8 @@ def _posix_report(root: Path, full: bool) -> dict:
     except OSError as exc:
         r.update(state="error", detail="could not enumerate reference tree; protection coverage is incomplete: %s" % exc)
         return r
+    # A symlink carries neither mark: chattr skips it and its own mode never says read-only.
+    objs = [p for p in objs if not os.path.islink(p)]
     r["enumeration_complete"] = True
     r["owner_is_user"] = _owner_is_user(root)
     mark = _posix_mark(root)
@@ -880,24 +882,34 @@ def _chmod_tree(root: Path, writable: bool) -> int:
     return failed
 
 
+def _still_immutable(root: Path) -> list:
+    """Every object under *root* still immutable, or whose flag could not be read. Symlinks have none."""
+    flags = _flags([p for p in _walk(root) if not os.path.islink(p)])
+    return [p for p, immutable in flags.items() if immutable is not False]
+
+
 def _posix_apply(root: Path, yes: bool = False) -> int:
     before = _posix_report(root, False)
     if not _owner_is_user(root):
         print("REFUSED: %s is not owned by you; not applying." % root, file=sys.stderr)
         return 2
     if before["state"] == "protected":
-        print("already protected: %s (%s)" % (root, before["detail"]))
-        return 0
+        # The sample says this about a tree an interrupted run left partly protected: only a full walk ends it here.
+        whole = _with_heartbeat("checking every object", lambda: _posix_report(root, True))
+        if whole["state"] == "protected":
+            print("already protected: %s (%s)" % (root, whole["detail"]))
+            return 0
+        print("the sample read protected but the full walk does not: %s. Repairing." % whole["detail"])
     rc = _confirm(root, "apply", yes)
     if rc is not None:
         return rc
-    plat, note = _platform(), ""
+    plat, note, failed_run = _platform(), "", False
     if plat == "linux" and _geteuid() == 0 and _which("chattr"):
         res = _with_heartbeat("applying", lambda: _mutate_run([_which("chattr"), "-R", "+i", root], root))
-        note = "chattr rc %d %s" % (res.returncode, res.stderr.strip()[:200])
+        note, failed_run = "chattr rc %d %s" % (res.returncode, res.stderr.strip()[:200]), res.returncode != 0
     elif plat == "darwin" and _which("chflags"):
         res = _with_heartbeat("applying", lambda: _mutate_run([_which("chflags"), "-R", "uchg", root], root))
-        note = "chflags rc %d %s" % (res.returncode, res.stderr.strip()[:200])
+        note, failed_run = "chflags rc %d %s" % (res.returncode, res.stderr.strip()[:200]), res.returncode != 0
     else:
         failed = _chmod_tree(root, writable=False)
         note = "chmod a-w: %d object(s) could not be changed" % failed
@@ -907,18 +919,28 @@ def _posix_apply(root: Path, yes: bool = False) -> int:
             return 1
         if plat == "linux":
             note += " (chattr +i needs root; using the chmod fallback)"
-    after = _posix_report(root, False)
-    if after["state"] == "protected":
+    after = _with_heartbeat("verifying every object", lambda: _posix_report(root, True))
+    if after["state"] == "protected" and not failed_run:
         print("Layer 2 applied (best effort, not device-tested): %s -- %s" % (
             root, after["detail"]))
         return 0
-    print("FAILED VERIFICATION: the re-read says %s: %s. The tree may be PARTIALLY "
-          "protected. (%s)" % (after["state"], after["detail"], note), file=sys.stderr)
+    print("FAILED VERIFICATION: the full walk says %s: %s. The tree may be PARTIALLY "
+          "protected; running apply again finishes an interrupted one. (%s)" % (
+              after["state"], after["detail"], note), file=sys.stderr)
     return 1
 
 
 def _posix_remove(root: Path, yes: bool = False) -> int:
     mark = _posix_mark(root)
+    if mark is None:
+        # An interrupted remove clears the root first, so objects below it can still be immutable.
+        try:
+            flags = _with_heartbeat("checking every object", lambda: _flags(list(_walk(root))))
+        except OSError as exc:
+            print("REFUSED: could not check every object: %s. Nothing was changed." % exc, file=sys.stderr)
+            return 2
+        if any(flags.values()):
+            mark = "immutable"
     if mark is None:
         print("nothing to remove: %s carries no protection this tool recognises" % root)
         return 0
@@ -932,13 +954,23 @@ def _posix_remove(root: Path, yes: bool = False) -> int:
                 print("REFUSED: %s is immutable (chattr +i) and only root can clear that: "
                       "sudo chattr -R -i \"%s\"" % (root, root), file=sys.stderr)
                 return 2
-            _mutate_run([_which("chattr"), "-R", "-i", root], root)
+            res = _with_heartbeat("removing", lambda: _mutate_run([_which("chattr"), "-R", "-i", root], root))
         elif _which("chflags"):
-            _mutate_run([_which("chflags"), "-R", "nouchg", root], root)
+            res = _with_heartbeat("removing", lambda: _mutate_run([_which("chflags"), "-R", "nouchg", root], root))
         else:
             print("REFUSED: %s is immutable and chflags is not available" % root,
                   file=sys.stderr)
             return 2
+        try:
+            left = _with_heartbeat("verifying every object", lambda: _still_immutable(root))
+        except OSError as exc:
+            left = ["(not every object could be listed: %s)" % exc]
+        if left or res.returncode:
+            print("FAILED VERIFICATION: %d object(s) under %s are still immutable or could not be read, e.g. %s. "
+                  "Run remove again to finish. (rc %d %s)" % (
+                      len(left), root, left[0] if left else "none", res.returncode, res.stderr.strip()[:200]),
+                  file=sys.stderr)
+            return 1
     if _readonly(root) or mark == "readonly":
         if _chmod_tree(root, writable=True):
             print("FAILED: chmod was incomplete; protection may remain on unverified objects.", file=sys.stderr)

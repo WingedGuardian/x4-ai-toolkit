@@ -106,6 +106,15 @@ def _profile_shaped(path: Path) -> bool:
                for i in range(len(parts) - 2))
 
 
+def respell(root: Path, rel: str) -> None:
+    """Give an existing file, and each folder above it up to *root*, the letter case *rel* has."""
+    at = root
+    for part in rel.split("/"):
+        if part not in (names := [p.name for p in at.iterdir()]):
+            (at / next(n for n in names if n.casefold() == part.casefold())).rename(at / part)
+        at = at / part
+
+
 def deploy(name: str, apply: bool, src_root: Path = MODS, ext_root: Path | None = None,
            out=print) -> bool:
     """Deploy one shipped mod. Raises `Refused`; returns whether the result VERIFIED."""
@@ -160,17 +169,24 @@ def deploy(name: str, apply: bool, src_root: Path = MODS, ext_root: Path | None 
 
     srcf = files_of(src)
     dstf = files_of(dst) if dst.exists() else set()
-    new = sorted(srcf - dstf)
-    orphan = sorted(dstf - srcf)
-    changed = sorted(f for f in (srcf & dstf) if sha(src / f) != sha(dst / f))
-    same = sorted(f for f in (srcf & dstf) if sha(src / f) == sha(dst / f))
-    for label, items in (("NEW", new), ("CHANGED", changed),
+    # {new spelling: old spelling} of files that differ in letter case only AND are one file on this
+    # disk (Windows). As a NEW and an ORPHAN, the copy would write the file and the recycle remove it.
+    spelled = {f.casefold(): f for f in dstf - srcf}
+    renamed = {f: spelled[f.casefold()] for f in sorted(srcf - dstf)
+               if f.casefold() in spelled and (dst / f).exists()
+               and (dst / f).samefile(dst / spelled[f.casefold()])}
+    new = sorted(srcf - dstf - set(renamed))
+    orphan = sorted(dstf - srcf - set(renamed.values()))
+    both = (srcf & dstf) | set(renamed)
+    changed = sorted(f for f in both if sha(src / f) != sha(dst / f))
+    same = sorted(both - set(changed))
+    for label, items in (("NEW", new), ("CHANGED", changed), ("RENAMED (letter case)", sorted(renamed)),
                          ("UNCHANGED", same), ("ORPHAN (to delete)", orphan)):
         out(f"  {label:20s} {len(items)}")
         if label != "UNCHANGED":
             for f in items:
                 out(f"      {f}")
-    for f in new + changed:
+    for f in new + changed + sorted(renamed):
         t = dst / f
         if t.is_symlink() or (dst.exists() and not _inside(t.parent, dst)) or (
                 t.exists() and not _inside(t, dst)):
@@ -185,6 +201,8 @@ def deploy(name: str, apply: bool, src_root: Path = MODS, ext_root: Path | None 
         return True
 
     dst.mkdir(parents=True, exist_ok=True)
+    for f in renamed:
+        respell(dst, f)
     for f in new + changed:
         (dst / f).parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(src / f, dst / f)

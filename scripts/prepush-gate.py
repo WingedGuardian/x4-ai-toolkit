@@ -20,8 +20,10 @@ Steps, each red on its own:
      run here, and CI's mutation step refuses outright on one stale anchor);
   3. collection: `pytest --collect-only` of tools/x4validate/tests imports every module;
   4. the tests for the files this push changes (`git diff --name-only BASE...HEAD`): a changed test file runs itself;
-     a changed module under tools/x4validate/x4validate/ or scripts/ runs every tests/test_*<its stem>*.py; and every
-     test file whose text names a changed file's basename runs, since that is the test that goes red on it.
+     a changed module under tools/x4validate/x4validate/ or scripts/ runs every tests/test_*<its stem>*.py (a
+     package module's leading underscore dropped; if none, the tests naming the module); and every test file whose
+     text names a changed file's basename runs, since that is the test that goes red on it. A changed module that
+     selects no test, and a test file skipped whole, are named as NOT CHECKED.
 
 PASS RECORDS (4.3). Every push since a release re-tested everything the branch changed since the base, so each
 round paid for the last one again. A run that passes writes `<git-common-dir>/prepush-gate/passes/<tree>.json`
@@ -43,7 +45,6 @@ branch's first push, a long batch) are all left to CI, and the run says so.
 from __future__ import annotations
 
 import argparse
-import glob
 import hashlib
 import json
 import os
@@ -53,6 +54,7 @@ import sys
 import tempfile
 import time
 from pathlib import Path
+from xml.etree import ElementTree
 
 REPO = Path(__file__).resolve().parent.parent
 PKG = REPO / "tools" / "x4validate"
@@ -96,10 +98,11 @@ def base_rev(explicit):
 
 
 def changed_files(base):
-    """The files the push changes. None when git could not answer: an empty list is the answer "nothing changed"."""
+    """The files the push changes. None when git could not answer: an empty list is the answer "nothing changed".
+    A rename lists both names (--no-renames): tests naming the old path go red on it, and it may be a guard path."""
     if not base:
         return []
-    r = _git_result("diff", "--name-only", base + "...HEAD")
+    r = _git_result("diff", "--name-only", "--no-renames", base + "...HEAD")
     if r.returncode:
         return None
     return [l.replace("\\", "/") for l in r.stdout.splitlines() if l.strip()]
@@ -161,17 +164,34 @@ NOT_A_REFERENCE = {
 }
 
 
+def _tests_named_after(path):
+    """Test files for one changed module. A package module's leading underscore is not part of its tests' names, so
+    `_debugcli` also matches test_debugcli.py, by whole words: `_cat` must not match test_application.py. A package
+    module no test is named after gets the tests whose text names the module."""
+    stem = Path(path).stem.replace("-", "_")
+    tests = sorted((PKG / "tests").glob("test_*.py"))
+    bare = stem.lstrip("_")
+    found = [f for f in tests if re.fullmatch("test_.*" + re.escape(stem) + ".*", f.stem)
+             or (bare != stem and re.fullmatch("test_(.*_)?" + re.escape(bare) + "(_.*)?", f.stem))]
+    if not found and bare != stem:
+        word = re.compile(r"(?<!\w)" + re.escape(stem) + r"(?!\w)")
+        found = [f for f in tests if word.search(f.read_text(encoding="utf-8", errors="replace"))]
+    return [f.relative_to(REPO).as_posix() for f in found]
+
+
 def tests_for(changed):
-    """Repo-relative test files for the changed paths (only files that exist)."""
-    want = []
+    """Repo-relative test files for the changed paths (only files that exist). A changed module that selects none is
+    named: a narrowing step says so."""
+    want, unnamed = [], []
     for p in changed:
         if re.fullmatch(r"tools/x4validate/tests/test_[^/]+\.py", p):
             want.append(p)
         elif p.endswith(".py") and (p.startswith("tools/x4validate/x4validate/") or p.startswith("scripts/")
                                     or p.startswith("tools/x4validate/scripts/")):
-            stem = Path(p).stem.replace("-", "_")
-            want.extend(Path(f).relative_to(REPO).as_posix()
-                        for f in glob.glob(str(PKG / "tests" / ("test_*" + stem + "*.py"))))
+            named = _tests_named_after(p)
+            want.extend(named)
+            if not named:
+                unnamed.append(p)
     left_out = []
     want.extend(referencing_tests(changed, left_out))
     out = []
@@ -181,6 +201,9 @@ def tests_for(changed):
     for rel, names in left_out:
         if rel not in out:              # selected another way (its own change, its stem): nothing was left out
             print(_left_out_line(rel, names))
+    for p in unnamed:
+        if not referencing_tests([p], []):
+            print("   NOT CHECKED here (no test names it): " + p)
     return out
 
 
@@ -269,6 +292,29 @@ def durations_check(r):
     return []
 
 
+def report_skips(report, rel):
+    """Print what the changed-file step skipped, from pytest's junit report, naming each file in `rel` that ran
+    nothing. pytest exits 0 when a whole file is skipped at import (an optional package this environment lacks), so
+    without this the step's pass covers tests that never ran."""
+    try:
+        cases = list(ElementTree.parse(report).getroot().iter("testcase"))
+    except (OSError, ElementTree.ParseError) as e:
+        print("   skips NOT known: no readable test report ({})".format(type(e).__name__))
+        return
+    skipped = [c for c in cases if c.find("skipped") is not None]
+    if skipped:
+        print("   {} test(s) or test file(s) skipped; a skip is not a pass".format(len(skipped)))
+    for f in rel:
+        module = f[:-len(".py")].replace("/", ".")
+        mine = [c for c in cases if (c.get("classname") or c.get("name", "")) == module
+                or (c.get("classname") or "").startswith(module + ".")]
+        reasons = [c.find("skipped") for c in mine if c.find("skipped") is not None]
+        if mine and len(reasons) == len(mine):
+            text = " ".join((reasons[0].text or reasons[0].get("message") or "no reason given").split())
+            print("   NOT CHECKED here (every test skipped): {} ({} skipped; first reason: {})".format(
+                f, len(mine), text[-200:]))
+
+
 #: Bump whenever WHICH tests a change selects changes in a way the gate's own bytes would not show (a NOT_A_REFERENCE
 #: or CI_ONLY row is in this file, so its hash covers it; a rule moved to another file would not be). A record made
 #: under another selection is not reused. 2 (4.3.1): the CI_ONLY list: a record made when those files ran must not
@@ -326,7 +372,7 @@ def is_clean():
 
 
 def tree_diff(old, new):
-    r = _git_result("diff", "--name-only", old, new)
+    r = _git_result("diff", "--name-only", "--no-renames", old, new)
     if r.returncode:
         return None
     return [l.replace("\\", "/") for l in r.stdout.splitlines() if l.strip()]
@@ -548,9 +594,13 @@ def main(argv=None) -> int:
     if rel:
         print("   tests for changed files: " + ", ".join(rel))
         # --durations=25: a 5,396 s run said only "trim this gate"; durations_check names the files that cost it.
-        g.step("changed-file tests ({} files)".format(len(rel)),
-               ["uv", "run", "--frozen", "python", "-m", "pytest", "-q", "-rfE", "-p", "no:cacheprovider",
-                "--durations=25", *deployed_state_args(rel), *rel], cwd=PKG, check=durations_check)
+        with tempfile.TemporaryDirectory(prefix="prepush-gate-") as tmp:
+            report = Path(tmp) / "tests.xml"
+            g.step("changed-file tests ({} files)".format(len(rel)),
+                   ["uv", "run", "--frozen", "python", "-m", "pytest", "-q", "-rfE", "-p", "no:cacheprovider",
+                    "--durations=25", "--junitxml=" + str(report), *deployed_state_args(rel), *rel],
+                   cwd=PKG, check=durations_check)
+            report_skips(report, rel)
     total = time.time() - g.t0
     if g.failed:
         print("prepush-gate: FAILED ({}) in {:.0f}s -- fix before pushing; CI would have gone red on it".format(

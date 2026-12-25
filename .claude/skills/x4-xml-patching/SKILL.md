@@ -25,7 +25,7 @@ Mods store only what changed.
 ```xml
 <?xml version="1.0" encoding="utf-8"?>
 <diff>
-  <replace sel="//ware[@id='ore']/@price_average">500</replace>
+  <replace sel="//ware[@id='ore']/price/@average">500</replace>
   <add sel="//wares">
     <ware id="my_new_ware" ... />
   </add>
@@ -36,7 +36,7 @@ Mods store only what changed.
 group for a new faction. Not "a file I am replacing wholesale".
 
 **File path mirroring is absolute (#1).** The path inside the mod must exactly mirror the base
-game path. Patching `assets/wares/wares.xml` means `dev\{mod}\assets\wares\wares.xml`. One
+game path. Patching `libraries/wares.xml` means `dev\{mod}\libraries\wares.xml`. One
 wrong folder name and the patch does nothing, with no error.
 
 ---
@@ -147,10 +147,12 @@ order walked in repeated dependency passes — BLIND-SPOTS F128). Same macro, tw
 true load order. Use `x4effective`, or build overlays via `ordered_overlays`.
 
 **#18 — `Collision.winner` from x4compat means a DIFFERENT thing per kind.** For
-FULL-OVERRIDE / HARD / UNION-KEY it names the mod whose value is **live**. For **SUBTREE it
-names the mod that did the WIPING**, which is not the owner of the final value — a third mod
-loading later can re-supply it. For **NAME-CLASH it is deliberately empty** (`index/macros.xml`
-decides, not load order). Never compare it blindly to `x4effective`'s `origin`. A wipe undone
+FULL-OVERRIDE / HARD / UNION-KEY it names the mod whose value is **live**, unless the row says
+`winner_qualified: false`: then no live winner is claimed. For **SUBTREE it is empty**: the mod
+that did the wiping is in `wiped_by`, and it need not own the final value — a third mod loading
+later can re-supply it. For **NAME-CLASH it is deliberately empty** (`index/macros.xml` decides,
+not load order). In Python, `Collision.live_value_owner()` applies these rules and returns None
+when the owner is unknowable. Never compare `winner` blindly to `x4effective`'s `origin`. A wipe undone
 by a later mod is 3 of 148 SUBTREE rows (2.0%), so the advisory is not noise.
 
 **#14 — A claim about VANILLA must be checked against vanilla, not the effective tree.** Same
@@ -180,7 +182,7 @@ POPULATION as the finding.
 | you want | use | not |
 |---|---|---|
 | every XML a mod owns | `_scan.iter_mod_xml` / `iter_mod_xml_bytes` (loose THEN packed) | `_cat.mod_vfs` — catalogs only, returns `{}` for a loose mod |
-| every base+DLC vpath | `_effective.base_vpaths` | `reference.rglob("*.xml")` — loose-only, so both mini-DLC are invisible |
+| every base+DLC vpath | `_effective.base_vpaths` | `reference.rglob("*.xml")` — loose-only, so a DLC your reference folder holds only packed, or not at all, is invisible |
 | scan EVERY installed mod | `_scan.iter_corpus_xml(ext, report)` + `CorpusScan.verdict()` | a hand-rolled `for mod in extensions.iterdir()` loop |
 | does this vpath exist LIVE, and who supplies it? | `x4effective dump --chain <vpath>` | `_effective.base_has` — base+DLC only, so a mod-supplied file reads as a confident *absent* |
 

@@ -6,7 +6,7 @@ Hooks in `.claude/settings.json` enforce the rules below.
 These are anchored on the project root (`$CLAUDE_PROJECT_DIR`); `.claude\`, `dev\`, `dist\`,
 and `tools\` under it are recognized as the editable workspace.
 
-Guarded: Bash, PowerShell (same rules), Edit, Write, NotebookEdit. A timed-out hook
+Guarded: Bash, PowerShell and Monitor (same rules), Edit, Write, NotebookEdit. A timed-out hook
 (30 s) does NOT block.
 
 - Existing Edit/Write/NotebookEdit targets get a uniquely named backup first

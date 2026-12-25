@@ -188,6 +188,9 @@ function Refuse-IfDryRun($what, $where) {
   exit 0
 }
 
+# READING needs -Encoding UTF8 on every Get-Content, for the same two hosts: without it 5.1 decodes a
+# file that has no BOM in the ANSI code page, and writing that text back corrupts every accented
+# letter in it (a skill, the user's settings.json, a carried path).
 # UTF-8 WITHOUT BOM, identical under Windows PowerShell 5.1 and pwsh 7. 5.1's
 # -Encoding UTF8 writes a BOM, which bash reads as a command when it sources
 # x4-paths.env - the whole bash half of the toolkit then fails on line 1.
@@ -233,7 +236,7 @@ function Detect-Game {
     if (Test-Path -LiteralPath $p) { return $p }
     $vdf = Join-Path $root 'steamapps\libraryfolders.vdf'
     if (Test-Path -LiteralPath $vdf) {
-      foreach ($m in [regex]::Matches((Get-Content -Raw -LiteralPath $vdf), '"path"\s*"([^"]+)"')) {
+      foreach ($m in [regex]::Matches((Get-Content -Encoding UTF8 -Raw -LiteralPath $vdf), '"path"\s*"([^"]+)"')) {
         $lib = $m.Groups[1].Value -replace '\\\\','\'
         $p = Join-Path $lib 'steamapps\common\X4 Foundations'
         if (Test-Path -LiteralPath $p) { return $p }
@@ -452,7 +455,7 @@ function Get-OwnedEnvLinesFromFile($f) {
     # Move-Item, one step earlier in the same flow. Cannot-read must never be
     # silently promoted to "differs".
     $lines0 = $null
-    try { $lines0 = Get-Content -LiteralPath $f -ErrorAction Stop } catch { return ,@('__X4_UNREADABLE__') }
+    try { $lines0 = Get-Content -Encoding UTF8 -LiteralPath $f -ErrorAction Stop } catch { return ,@('__X4_UNREADABLE__') }
     foreach ($line in $lines0) {
       if ($line -match '^\s*#' -or $line -notmatch '=') { continue }
       # TRIMMED, matching Write-PathsEnv below and install.sh. This one was not,
@@ -1598,19 +1601,42 @@ function Test-BuildInfoPrecheck($dest, $tracked) {
   }
 }
 
+#: A KNOWLEDGEBASE.md that may hold the user's notes: neither the source's nor one a release shipped.
+function Test-KbNeedsPreserving($dest) {
+  $notes = Join-Path $dest 'KNOWLEDGEBASE.md'
+  return ((Test-Path -LiteralPath $notes -PathType Leaf) -and
+          (Get-X4RawSha256 $notes) -ne (Get-X4RawSha256 (Join-Path $SRC 'KNOWLEDGEBASE.md')) -and
+          -not (Test-HIsShipped $dest 'KNOWLEDGEBASE.md'))
+}
+
+#: Refuse for want of Python BEFORE the user's CLAUDE.md and AGENTS.md are moved aside. The copy
+#: refused after that, and left a folder in which no agent loads any instructions. Mirror:
+#: precheck_python_for_copy in install.sh; the conditions are the places Copy-Toolkit runs Python.
+function Test-PythonForCopyPrecheck($dest, $tracked) {
+  $need = ''
+  if (Test-KbNeedsPreserving $dest) { $need = 'keep your KNOWLEDGEBASE.md' }
+  $marker = Get-Item -LiteralPath (Join-Path $dest 'BUILD-INFO') -Force -ErrorAction SilentlyContinue
+  if (($tracked -or -not (Test-Path -LiteralPath (Join-Path $SRC 'BUILD-INFO'))) -and $marker -and
+      -not ($marker.Attributes -band [System.IO.FileAttributes]::ReparsePoint)) { $need = 'recycle old installer files' }
+  foreach ($junk in $X4CopyPrune) {
+    if (Test-Path -LiteralPath (Join-Path $dest $junk)) { $need = 'recycle old installer files' }
+  }
+  if (-not $need -or (Find-OcPython)) { return }
+  Write-Host "REFUSING: this upgrade needs Python >= 3.10 to $need. Install it, or set X4_PYTHON to one, and" -ForegroundColor Red
+  Write-Host '  re-run. Nothing has been changed.' -ForegroundColor Red
+  exit 1
+}
+
 function Copy-Toolkit($dest) {
   Refuse-IfDryRun 'copying the toolkit into' $dest
   $tracked = Get-TrackedCopySet
   Test-BuildInfoPrecheck $dest $tracked
   Test-ProjectSettingsPrecheck $dest
   New-Item -ItemType Directory -Force -Path (Join-Path $dest '.claude') | Out-Null
-  $notes = Join-Path $dest 'KNOWLEDGEBASE.md'
   $reference = Join-Path $SRC 'KNOWLEDGEBASE.md'
   # An UNEDITED KB some release shipped is ours to replace (release review H6; install.sh's
   # copy_toolkit): only a KB that is neither the source's nor a shipped one can hold notes.
-  if ((Test-Path -LiteralPath $notes -PathType Leaf) -and
-      (Get-X4RawSha256 $notes) -ne (Get-X4RawSha256 $reference) -and
-      -not (Test-HIsShipped $dest 'KNOWLEDGEBASE.md')) {
+  if (Test-KbNeedsPreserving $dest) {
     $py = Find-OcPython
     if (-not $py) { throw 'Preserving the existing knowledgebase needs Python >= 3.10; no toolkit files were copied.' }
     $extra = @($py | Select-Object -Skip 1)
@@ -1739,6 +1765,24 @@ function Remove-TrailingSep([string]$p) {
   return $p
 }
 
+#: PATH made absolute against the current folder (install.sh's abs_path): the written roots are
+#: compared as text by the guards and resolved from other folders by the tools, so `-Game .`
+#: would protect nothing. An absolute path (Windows, UNC, or Git Bash's /c/... form) and a blank
+#: one come back exactly as given. The provider call resolves against PowerShell's own location,
+#: which [IO.Path]::GetFullPath does not know, and accepts a path that does not exist yet.
+function Get-AbsolutePath([string]$p) {
+  if (-not $p -or $p -match '^([A-Za-z]:([\\/]|$)|[\\/]{2}|/)') { return $p }
+  return $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($p)
+}
+
+#: One given path settled: trailing separators off, relative made absolute, said when it was.
+function Get-SettledPath([string]$p) {
+  $old = Remove-TrailingSep $p
+  $new = Get-AbsolutePath $old
+  if ($old -cne $new) { Write-Host "  [note] relative path '$old' means $new" }
+  return $new
+}
+
 function Find-GitBash {
   $cands = @()
   # `if ($base)` below skips a null base correctly -- but the ARRAY IS BUILT FIRST, so
@@ -1842,7 +1886,7 @@ function Write-PathsEnv($t) {
     # would carry over NOTHING and silently drop the user's secret from the file it
     # is about to rewrite. A raw error is bad; quietly losing a key is worse.
     $lines1 = $null
-    try { $lines1 = Get-Content -LiteralPath $f -ErrorAction Stop } catch {
+    try { $lines1 = Get-Content -Encoding UTF8 -LiteralPath $f -ErrorAction Stop } catch {
       Write-Host ("ERROR: cannot read " + $f + " to carry over your own settings: " + $_.Exception.Message) -ForegroundColor Red
       Write-Host "       Refusing rather than rewriting it without them. Nothing has been changed." -ForegroundColor Red
       exit 1
@@ -2169,7 +2213,7 @@ function Get-HManualEnvCmd($v) { return ('setx X4_TOOLKIT "' + $v + '"') }
 #: install.sh's _h_profile_value, for Git Bash's own files (v4.0.0 review R4-3).
 function Get-HProfileValue($f) {
   if (-not (Test-Path -LiteralPath $f -PathType Leaf)) { return $null }
-  $line = @(Get-Content -LiteralPath $f -ErrorAction SilentlyContinue |
+  $line = @(Get-Content -Encoding UTF8 -LiteralPath $f -ErrorAction SilentlyContinue |
             Where-Object { $_ -match '^\s*export\s+X4_TOOLKIT=' }) | Select-Object -Last 1
   if (-not $line) { return $null }
   $v = ($line -replace '^\s*export\s+X4_TOOLKIT=', '').TrimEnd([char]13)
@@ -2186,7 +2230,7 @@ function Get-HSettingsToolkit {
   $f = Join-Path (Get-GlobalClaudeDir) 'settings.json'
   if (-not (Test-Path -LiteralPath $f -PathType Leaf)) { return $null }
   try {
-    $j = Get-Content -Raw -LiteralPath $f | ConvertFrom-Json
+    $j = Get-Content -Encoding UTF8 -Raw -LiteralPath $f | ConvertFrom-Json
     if ($j.env -and $j.env.X4_TOOLKIT) { return [string]$j.env.X4_TOOLKIT }
   } catch { }
   return $null
@@ -2392,6 +2436,9 @@ function Assert-GlobalLockedTargets($t) {
         try { if ((Get-Item -LiteralPath $a0 -Force).IsReadOnly) { $blockedG += $a0 } } catch { }
       }
     }
+  # settings.json too: found out at the merge, the skills had already been copied.
+  $sj0 = Join-Path $hc 'settings.json'
+  if ((Test-Path -LiteralPath $sj0 -PathType Leaf) -and (Get-Item -LiteralPath $sj0 -Force).IsReadOnly) { $blockedG += $sj0 }
   if ($blockedG.Count -gt 0) {
     Write-Host ("REFUSING: " + $blockedG.Count + " file(s) in " + $hc + " are READ-ONLY and this would overwrite them.")
     foreach ($b in ($blockedG | Select-Object -First 8)) { Write-Host ("      " + $b) }
@@ -2399,6 +2446,46 @@ function Assert-GlobalLockedTargets($t) {
     Write-Host '      Unlock them, or move them aside, and re-run. Nothing has been changed.'
     exit 1
   }
+}
+
+#: The global settings.json, parsed, or a refusal when the X4_* env cannot be merged into it.
+#: Called once BEFORE any write (install.sh's precheck_global_settings) and again at the merge,
+#: which reads the file afresh; $state is what is true at that moment.
+function Read-GlobalSettings([string]$state) {
+  $sj = Join-Path (Get-GlobalClaudeDir) 'settings.json'
+  $cfg = [pscustomobject]@{}
+  if (Test-Path -LiteralPath $sj) {
+    $raw = $null
+    try { $raw = Get-Content -Encoding UTF8 -Raw -LiteralPath $sj -ErrorAction Stop } catch {
+      Write-Host ("ERROR: could not read " + $sj + ": " + $_.Exception.Message) -ForegroundColor Red
+      Write-Host "       $state" -ForegroundColor Red
+      exit 1
+    }
+    # EMPTY refuses too, deliberately: it is indistinguishable from a truncated file, and
+    # overwriting the user's GLOBAL config on that guess is the wrong call.
+    if ($null -eq $raw -or -not $raw.Trim()) {
+      Write-Host ("ERROR: " + $sj + " is EMPTY, so this run cannot tell an intentionally") -ForegroundColor Red
+      Write-Host "       blank file from a truncated one and will not overwrite your global" -ForegroundColor Red
+      Write-Host "       settings on that guess. Restore or delete it, then re-run." -ForegroundColor Red
+      Write-Host "       $state" -ForegroundColor Red
+      exit 1
+    }
+    try { $cfg = $raw | ConvertFrom-Json -ErrorAction Stop } catch {
+      Write-Host ("ERROR: " + $sj + " is not valid JSON, so the X4_* env cannot be merged") -ForegroundColor Red
+      Write-Host ("       into it: " + $_.Exception.Message) -ForegroundColor Red
+      Write-Host "       Fix or move that file, then re-run. $state" -ForegroundColor Red
+      exit 1
+    }
+    if ($null -eq $cfg) { $cfg = [pscustomobject]@{} }
+    if ($raw.Trim()[0] -ne '{' -and $raw.Trim() -ne 'null' -or
+        ($null -ne $cfg.env -and $cfg.env -isnot [System.Management.Automation.PSCustomObject])) {
+      Write-Host ("ERROR: " + $sj + ' is not a JSON object (with an object as its "env"), so the X4_*') -ForegroundColor Red
+      Write-Host "       env cannot be merged into it. Fix or move that file, then re-run." -ForegroundColor Red
+      Write-Host "       $state" -ForegroundColor Red
+      exit 1
+    }
+  }
+  return $cfg
 }
 
 function Install-Global($t) {
@@ -2446,7 +2533,7 @@ function Install-Global($t) {
     }
   # global skills/agents run from any repo -> resolve validator via $X4_TOOLKIT
   foreach ($file in $copied) {
-    $c = Get-Content -Raw -LiteralPath $file.FullName
+    $c = Get-Content -Encoding UTF8 -Raw -LiteralPath $file.FullName
     if ($c.Contains('$CLAUDE_PROJECT_DIR')) {
       Write-Utf8NoBom $file.FullName ($c.Replace('$CLAUDE_PROJECT_DIR','$X4_TOOLKIT'))
     }
@@ -2479,39 +2566,7 @@ function Install-Global($t) {
   Write-Host "        -Method separate in a mod repo to get them there."
   # merge env into settings.json
   $sj = Join-Path $hc 'settings.json'
-  # GUARDED, and it was the only unguarded operation left in this function while its
-  # other four writes all gained try/catch. An unparseable settings.json threw RAW --
-  # "Cannot index into a null array" on an empty file, an ArgumentException on a
-  # malformed one -- with a CategoryInfo dump, no crafted message, and no $failed
-  # accounting. install.sh degrades with a crafted ERROR on the same inputs.
-  #
-  # EMPTY refuses too, deliberately: an empty settings.json is indistinguishable from
-  # a truncated one, and overwriting the user's GLOBAL config on that guess is the
-  # wrong call. Nothing has been written at this point, so refusing here costs the
-  # user only a re-run.
-  $cfg = [pscustomobject]@{}
-  if (Test-Path -LiteralPath $sj) {
-    $raw = $null
-    try { $raw = Get-Content -Raw -LiteralPath $sj -ErrorAction Stop } catch {
-      Write-Host ("ERROR: could not read " + $sj + ": " + $_.Exception.Message) -ForegroundColor Red
-      Write-Host "       Nothing has been changed." -ForegroundColor Red
-      exit 1
-    }
-    if ($null -eq $raw -or -not $raw.Trim()) {
-      Write-Host ("ERROR: " + $sj + " is EMPTY, so this run cannot tell an intentionally") -ForegroundColor Red
-      Write-Host "       blank file from a truncated one and will not overwrite your global" -ForegroundColor Red
-      Write-Host "       settings on that guess. Restore or delete it, then re-run. Nothing" -ForegroundColor Red
-      Write-Host "       has been changed." -ForegroundColor Red
-      exit 1
-    }
-    try { $cfg = $raw | ConvertFrom-Json -ErrorAction Stop } catch {
-      Write-Host ("ERROR: " + $sj + " is not valid JSON, so the X4_* env cannot be merged") -ForegroundColor Red
-      Write-Host ("       into it: " + $_.Exception.Message) -ForegroundColor Red
-      Write-Host "       Fix or move that file, then re-run. Nothing has been changed." -ForegroundColor Red
-      exit 1
-    }
-    if ($null -eq $cfg) { $cfg = [pscustomobject]@{} }
-  }
+  $cfg = Read-GlobalSettings 'Your settings are unchanged; the skills, agents and x4-paths.env were already written.'
   if (-not $cfg.PSObject.Properties['env']) { $cfg | Add-Member -NotePropertyName env -NotePropertyValue ([pscustomobject]@{}) }
   $ref = if ($Reference) { $Reference } else { Join-DerivedPath $t 'reference' }
   $ext = if ($Extensions) { $Extensions } elseif ($Game) { Join-DerivedPath $Game 'extensions' } else { '' }
@@ -2529,7 +2584,8 @@ function Install-Global($t) {
       $bak = New-ConfigBackup $sj
     } catch {
       Write-Host ("ERROR: could not back up " + $sj + ": " + $_.Exception.Message) -ForegroundColor Red
-      Write-Host "       Refusing to merge into it unbacked. Nothing has been changed." -ForegroundColor Red
+      Write-Host "       Refusing to merge into it unbacked: your settings are unchanged, but the skills" -ForegroundColor Red
+      Write-Host "       and agents were already copied and x4-paths.env was written." -ForegroundColor Red
       exit 1
     }
     Write-Host "  backed up $sj -> $(Split-Path -Leaf $bak)"
@@ -2548,7 +2604,7 @@ function Install-Global($t) {
   # installer already applies to x4-paths.env, and install.sh applies to this very
   # file with `jq -e '.env.X4_TOOLKIT'` and exit 1.
   $back = $null
-  try { $back = Get-Content -Raw -LiteralPath $sj | ConvertFrom-Json } catch { }
+  try { $back = Get-Content -Encoding UTF8 -Raw -LiteralPath $sj | ConvertFrom-Json } catch { }
   if (-not $back -or -not $back.env -or -not $back.env.X4_TOOLKIT) {
     Write-Error "wrote $sj but reading it back does not show .env.X4_TOOLKIT -- the merge did not land."
     exit 1
@@ -2578,9 +2634,13 @@ $XRCatTool = Ask $XRCatTool 'XRCatTool.exe path'              $XRCatTool
 
 # Normalised here and again after the in-arm Ask below: a destination can arrive
 # either way, and a single up-front pass would miss the interactive one.
-$Game    = Remove-TrailingSep $Game
-$Profile = Remove-TrailingSep $Profile
-$Toolkit = Remove-TrailingSep $Toolkit
+$Game       = Get-SettledPath $Game
+$Profile    = Get-SettledPath $Profile
+$Toolkit    = Get-SettledPath $Toolkit
+$Mods       = Get-SettledPath $Mods
+$Reference  = Get-SettledPath $Reference
+$Extensions = Get-SettledPath $Extensions
+$XRCatTool  = Get-SettledPath $XRCatTool
 
 # B1 (install red-team 2026-10-04): Git Bash, resolved ONCE, BEFORE the dispatch. On a stock
 # Windows PATH `bash` is the WSL stub (Git for Windows adds only <Git>\cmd), so the OpenCode
@@ -2621,6 +2681,7 @@ switch ($Method) {
       Test-ProjectSettingsPrecheck $Toolkit
       Test-LockedTargetsPrecheck $Toolkit
       Test-BuildInfoPrecheck $Toolkit (Get-TrackedCopySet)
+      Test-PythonForCopyPrecheck $Toolkit (Get-TrackedCopySet)
       Show-CopyPlan $Toolkit
       Save-UserAgentsMd $Toolkit        # after every precheck, before the copy
       Save-HUserClaudeMd $Toolkit       # 3.x -> 4.0: same position, same shape
@@ -2637,7 +2698,7 @@ switch ($Method) {
   'separate' {
     if (-not $Toolkit) { $Toolkit = $SRC }
     $Toolkit = Ask $Toolkit 'Toolkit folder' $Toolkit
-    $Toolkit = Remove-TrailingSep $Toolkit
+    $Toolkit = Get-SettledPath $Toolkit
     Show-Target $Toolkit
     Resolve-HAutoAgents $Toolkit   # BEFORE anything reads $X4Items
     Assert-HCodexForDocCap
@@ -2658,6 +2719,7 @@ switch ($Method) {
       Test-ProjectSettingsPrecheck $Toolkit
       Test-LockedTargetsPrecheck $Toolkit
       Test-BuildInfoPrecheck $Toolkit (Get-TrackedCopySet)
+      Test-PythonForCopyPrecheck $Toolkit (Get-TrackedCopySet)
       Show-CopyPlan $Toolkit
       Save-UserAgentsMd $Toolkit        # after every precheck, before the copy
       Save-HUserClaudeMd $Toolkit       # 3.x -> 4.0: same position, same shape
@@ -2704,6 +2766,7 @@ switch ($Method) {
     # Ahead of every write, exactly where install.sh gates its own global arm.
     Assert-GlobalOverExisting $Toolkit
     Assert-GlobalLockedTargets $Toolkit   # BEFORE the config write, not inside the copier
+    [void](Read-GlobalSettings 'Nothing has been changed.')   # likewise
     Test-ConfigPrecheck $Toolkit   # -Method global writes the config and never copied
     Write-PathsEnv $Toolkit
     Install-Global $Toolkit
@@ -2790,6 +2853,13 @@ if ($bash) {
   Write-Host "         Point the toolkit at it, open a NEW PowerShell, and re-run this installer:"
   Write-Host '           setx X4_BASH "C:\Program Files\Git\bin\bash.exe"   (adjust if Git lives elsewhere)'
   $failed += 'Git Bash not found (x4validate not wired up): setx X4_BASH "C:\Program Files\Git\bin\bash.exe", then re-run'
+}
+
+# No agent landed: no instructions and no guard, whatever else was copied. One missing agent out
+# of several stays a note (Get-AgentsLanded leaves it out of the summary). Mirror: install.sh.
+if ($Method -ne 'global' -and -not (Get-AgentsLanded)) {
+  $absent = @($X4Items | Where-Object { ($X4CopyItems -notcontains $_) -and -not (Test-Path -LiteralPath (Join-Path $SRC $_)) })
+  $failed += "no agent was installed, so no guard runs: the source $SRC has no " + ($absent -join ' ') + " (a copy made with 'cp -r folder/*' leaves out names that start with a dot; copy the whole folder or extract the release again)"
 }
 
 # The launcher: a WARNING on failure, so it sits outside the INCOMPLETE accounting below.
