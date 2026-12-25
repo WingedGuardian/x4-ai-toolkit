@@ -37,8 +37,9 @@ x4run screenshot                  a PNG of the recorded game's window; no focus 
   may still appear or be running: read the output and check by hand), a game not confirmed
   closed, an `X4.exe` still running after the recorded game closed (the preflight proved none
   ran when the run began, so it appeared during the run) or a last read that failed so this
-  could not be checked, a game that never became ready, and a command that timed out or could
-  not be started (the game is still closed first).
+  could not be checked, a game that never became ready, a command that timed out or could
+  not be started (the game is still closed first), and temporary test files that could not be
+  restored (the run's report is still printed; see `x4run context recover`).
 
 A nonzero exit code of YOUR command is reported but is not a driver error.
 
