@@ -203,3 +203,43 @@ def test_steam_valid_named_item_keeps_its_title_and_creator(monkeypatch):
     payload = {"response": {"publishedfiledetails": [{"result": 1, "title": "A real title", "creator": "123"}]}}
     monkeypatch.setattr(_nexus.urllib.request, "urlopen", lambda *a, **k: _Resp(json.dumps(payload).encode()))
     assert _nexus.steam_title("ws_1") == ("A real title", "123")
+
+
+# --- a damaged key is never shown or stored -------------------------------------------------
+
+@pytest.mark.parametrize("key", ["FAKEKEY123\r", "FAKEKEY123\n", "FAKEKEY123\r\nmore"])
+@pytest.mark.parametrize("command", [["refresh", "--force"], ["resolve", "m1", "7"], ["tracked"]])
+def test_a_key_with_a_stray_line_break_never_reaches_the_output_or_the_registry(
+        tmp_path, monkeypatch, capsys, key, command):
+    """The HTTP client quotes a header it refuses, and the key is a header."""
+    from x4validate import _modlist, _registry
+    monkeypatch.setenv("X4_NEXUS_KEY", key)
+
+    def no_network(self):
+        raise ConnectionRefusedError("no network in tests")
+    monkeypatch.setattr(http.client.HTTPSConnection, "connect", no_network)
+    regp = tmp_path / "modlist.yaml"
+    reg = _registry._new_registry()
+    e = _registry._new_entry("m1", True)
+    e["auto"].update(installed=True, nexus_id=7, id_state="exact")
+    reg["mods"].append(e)
+    _registry.save_registry(reg, regp)
+
+    assert _modlist.main(["--registry", str(regp), *command]) != 0
+    said = capsys.readouterr()
+    assert "FAKEKEY123" not in said.out + said.err
+    assert "FAKEKEY123" not in regp.read_text(encoding="utf-8")
+
+
+def test_a_key_that_only_has_a_trailing_line_ending_still_works(monkeypatch):
+    monkeypatch.setenv("X4_NEXUS_KEY", "FAKEKEY123\r\n")
+    assert _nexus.nexus_key() == "FAKEKEY123"
+
+
+def test_a_ValueError_raised_before_any_response_is_not_quoted(monkeypatch):
+    def refuse(url, headers):
+        raise ValueError(f"Invalid header value {headers['apikey']!r}")
+    monkeypatch.setattr(_nexus, "_get_json", refuse)
+    with pytest.raises(_nexus.NexusError) as exc:
+        _nexus.fetch_mod(1)
+    assert "test-key-not-real" not in str(exc.value)
