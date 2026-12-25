@@ -1,0 +1,114 @@
+"""x4compat rows must follow what each op actually did to the merged tree.
+
+Every case runs the real CLI over a small reference tree and synthetic mods, and checks the
+report against the merged document where the two could disagree.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import io
+import json
+
+from x4validate import _compat, _merge
+
+WARES = "libraries/wares.xml"
+_WARES = ('<wares><ware id="ore" volume="1"><price average="100"/></ware>'
+          '<ware id="ice"><price average="50"/></ware></wares>')
+
+
+def _w(path, text):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+
+
+def _world(tmp_path, *mods, vpath=WARES, base=_WARES, deps=None):
+    """(folder, body) pairs; a body starting with `<` + an op is wrapped in a <diff>."""
+    _w(tmp_path / "reference" / vpath, base)
+    if vpath != WARES:
+        _w(tmp_path / "reference" / WARES, _WARES)
+    for folder, body in mods:
+        dep = "".join(f'<dependency id="{d}"/>' for d in (deps or {}).get(folder, ()))
+        _w(tmp_path / "ext" / folder / "content.xml",
+           f'<content id="{folder}" name="{folder}" version="1">{dep}</content>')
+        _w(tmp_path / "ext" / folder / vpath, body)
+    return tmp_path
+
+
+def _diff(*ops):
+    return "<diff>" + "".join(ops) + "</diff>"
+
+
+def _run(world, *extra):
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out):
+        rc = _compat.main(["check", *extra, "--ext-dir", str(world / "ext"),
+                           "--reference", str(world / "reference")])
+    return rc, out.getvalue()
+
+
+def _json(world, *extra):
+    rc, out = _run(world, "--json", *extra)
+    return rc, json.loads(out)
+
+
+def _rows(payload, kind):
+    return [c for c in payload["collisions"] if c["kind"] == kind]
+
+
+def _live(world, *folders, vpath=WARES):
+    cfg = _merge.Config(reference=world / "reference",
+                        overlays=tuple(world / "ext" / f for f in folders))
+    return _merge.build_effective(vpath, cfg).tree
+
+
+# --- two mods setting one attribute with <add type="@x"> --------------------------
+
+def _set_attr(name, value, sel="//ware[@id='ice']"):
+    return _diff(f'<add sel="{sel}" type="@{name}">{value}</add>')
+
+
+def test_two_attribute_adds_of_one_attribute_are_a_hard_row(tmp_path):
+    world = _world(tmp_path, ("a", _set_attr("volume", 5)), ("b", _set_attr("volume", 9)))
+    assert _live(world, "a", "b").xpath("//ware[@id='ice']/@volume") == ["9"]
+    rc, payload = _json(world)
+    hard = _rows(payload, "HARD")
+    assert rc == 1 and len(hard) == 1, payload["collisions"]
+    assert hard[0]["mods"] == ["a", "b"] and hard[0]["winner"] == "b"
+    assert hard[0]["target_path"].endswith("/@volume")
+
+
+def test_attribute_adds_of_different_attributes_still_coexist(tmp_path):
+    world = _world(tmp_path, ("a", _set_attr("volume", 5)), ("b", _set_attr("mass", 9)))
+    rc, payload = _json(world)
+    assert rc == 0 and not _rows(payload, "HARD") and _rows(payload, "SOFT")
+
+
+def test_an_attribute_add_over_a_declared_dependencys_attribute_is_advisory(tmp_path):
+    world = _world(tmp_path, ("a", _set_attr("volume", 5)), ("b", _set_attr("volume", 9)),
+                   deps={"b": ["a"]})
+    rc, payload = _json(world)
+    assert rc == 0 and not _rows(payload, "HARD")
+    assert [d["mod"] for d in payload["dependent_overwrites"]] == ["b"]
+
+
+def test_a_dependency_does_not_excuse_two_writes_of_a_game_attribute(tmp_path):
+    """Neither mod added ore/@volume, so this is the plain later-wins row a pair of
+    <replace> ops on it gives, whatever the mods declare."""
+    ore = "//ware[@id='ore']"
+    world = _world(tmp_path, ("a", _set_attr("volume", 5, ore)),
+                   ("b", _set_attr("volume", 9, ore)), deps={"b": ["a"]})
+    rc, payload = _json(world)
+    hard = _rows(payload, "HARD")
+    assert rc == 1 and len(hard) == 1
+    assert "added by" not in hard[0]["detail"]
+
+
+def test_an_attribute_add_after_a_whole_replacement_adds_no_second_row(tmp_path):
+    """The replaced element already has its own HARD row naming both mods."""
+    world = _world(
+        tmp_path,
+        ("a", _diff('<replace sel="//ware[@id=\'ice\']"><ware id="ice" volume="3"/></replace>')),
+        ("b", _set_attr("volume", 9)))
+    rc, payload = _json(world)
+    assert rc == 1 and len(_rows(payload, "HARD")) == 1, payload["collisions"]

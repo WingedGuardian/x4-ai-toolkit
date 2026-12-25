@@ -1040,6 +1040,23 @@ def _analyze_vpath(
             + (f"; NOT CHECKED: wildcard expansion of {'; '.join(unchecked_wild)}"
                if unchecked_wild else "") + extra + gnote((f, cid) for f in fs)))
 
+    def attribute_writes(cid: str, per_mod: dict[str, list[str]]) -> dict[str, list[str]] | None:
+        """*per_mod* with each `<add type="@x">` that overwrites a value tagged "set", or
+        None when the mods only supplied this node without overwriting each other.
+
+        Such an add records its attribute as supplied, like an inserted child, but an
+        attribute holds one value: a second one replaces it (as `_merge._do_add` models it)."""
+        element, sep, _attr = cid.rpartition("/@")
+        if not sep or any(t in ("replace", "remove") for nmap in diff_targets.values()
+                          for t in nmap.get(element, ())):
+            return None  # not an attribute, or its element has a row of its own already
+        fs = sorted(per_mod, key=lambda f: rank[f])
+        # The first value is an addition only where the game's file has no such attribute.
+        first_adds = not _resolve_op_targets(base_tree, cid)
+        setters = [f for f in (fs[1:] if first_adds else fs)
+                   if any((op.get("type") or "").startswith("@") for op in ops_at[f][cid])]
+        return {f: ["set"] if f in setters else per_mod[f] for f in fs} if setters else None
+
     # 1. diff-target node collisions
     node_to_mods: dict[str, dict[str, list[str]]] = defaultdict(dict)
     for folder, nmap in diff_targets.items():
@@ -1049,7 +1066,9 @@ def _analyze_vpath(
         if len(per_mod) < 2:
             continue
         if all(tags == ["supply"] for tags in per_mod.values()):
-            continue  # descendant bookkeeping of an already contested replacement
+            per_mod = attribute_writes(cid, per_mod)
+            if per_mod is None:
+                continue  # descendant bookkeeping of an already contested replacement
         fs = sorted(per_mod, key=lambda f: rank[f])
         # "supply" = this mod ADDED the node (an add, or a replace's new content); it
         # is not an op ON the node. The ops that land on it are the others.
