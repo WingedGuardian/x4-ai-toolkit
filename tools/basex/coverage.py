@@ -124,6 +124,10 @@ NEWLINE = chr(10)
 #: the real function's output, so a change of wording there fails here.
 _UNREADABLE_CATALOG = re.compile(r"[^/:]+: catalog unreadable \(")
 
+#: The one builder failure that is a legitimate absence: the engine has no document there
+#: either. A crash, a failed write or a failed copy lost a document the engine does have.
+_NO_EFFECTIVE_TREE = re.compile(r"[^:]+: no effective tree \(")
+
 
 def coverage_effective(db: str, eff_manifest: Path, out_path: Path) -> int:
     """Reconcile the x4eff DB against what build-effective.py said it produced.
@@ -153,8 +157,12 @@ def coverage_effective(db: str, eff_manifest: Path, out_path: Path) -> int:
     # status complete, supports_negative_claim true, "NEGATIVE CONFIRMED over 10000 of
     # 10000". It is F35's shape (a source the enumeration never reached), so F35's verdict.
     catalogs = [f for f in failures if _UNREADABLE_CATALOG.match(f)]
-    unbuilt = [f for f in failures if f not in catalogs]
+    unbuilt = [f for f in failures if _NO_EFFECTIVE_TREE.match(f)]
+    lost = [f for f in failures if f not in catalogs and f not in unbuilt]
     merge_skips = man.get("merge_skips", [])
+    # The manifest's own count: manifests written before the list was kept whole hold only
+    # its first 500 entries.
+    merge_skip_total = max(counts.get("merge_skips", 0), len(merge_skips))
     deficit = expected_total - indexed_total
     status = "complete" if deficit == 0 else "unexplained"
 
@@ -183,6 +191,12 @@ def coverage_effective(db: str, eff_manifest: Path, out_path: Path) -> int:
             f"{len(catalogs)} overlay catalog(s) could not be read, so their packed "
             "members were never enumerated and no count of them exists: "
             + "; ".join(catalogs))
+    if lost:
+        status = "unexplained"
+        enum_note = ((enum_note + "; ") if enum_note else "") + (
+            f"{len(lost)} document(s) the builder failed to produce are missing from the "
+            "index: " + "; ".join(lost[:10])
+            + (f"; ... and {len(lost) - 10} more, all in failed_documents" if len(lost) > 10 else ""))
 
     print(f"  {'root':<8}  {'produced':>9}  {'indexed':>9}  {'delta':>7}")
     print(f"  {'x4eff':<8}  {expected_total:>9}  {indexed_total:>9}  {indexed_total-expected_total:>+7}"
@@ -198,7 +212,9 @@ def coverage_effective(db: str, eff_manifest: Path, out_path: Path) -> int:
         print()
         print(f"  ** {enum_note} **")
     print(f"\n  {len(unbuilt)} vpath(s) have NO effective tree and were never produced;")
-    print(f"  {len(merge_skips)} overlay(s) were malformed and are absent from the trees.")
+    print(f"  {merge_skip_total} overlay(s) were malformed and are absent from the trees.")
+    if merge_skip_total > len(merge_skips):
+        print(f"  (the manifest names only {len(merge_skips)} of them)")
     print("  Both are enumerated in effective-manifest.json — a negative over x4eff is")
     print("  a claim about the tree MINUS those, so check them when the answer matters.")
     # A COMPLETE OVER ZERO IS NOT A LICENCE. main() grew two producing-side refusals
@@ -233,17 +249,19 @@ def coverage_effective(db: str, eff_manifest: Path, out_path: Path) -> int:
         "indexed": {"total": indexed_total},
         "deficit": deficit,
         "status": status,
-        "unparseable": merge_skips[:50],
+        "unparseable": merge_skips,
+        "unparseable_not_named": merge_skip_total - len(merge_skips),
         "vpaths_without_effective_tree": len(unbuilt),
         # Named in full: a count of the members they hold does not exist.
         "unreadable_catalogs": catalogs,
+        "failed_documents": lost,
         # Carried through so a caller can RENDER the caveat instead of reading a
         # bare boolean: a negative over x4eff is a claim about the tree MINUS
         # these. The human output always said so; nothing machine-readable did.
         "enumeration": enum,
         "negative_claim_excludes": {
             "vpaths_without_effective_tree": len(unbuilt),
-            "unparseable_overlays": len(merge_skips),
+            "unparseable_overlays": merge_skip_total,
         },
         "supports_negative_claim": status == "complete",
     }, indent=2), encoding="utf-8")

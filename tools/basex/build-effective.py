@@ -251,7 +251,7 @@ def main(argv=None) -> int:
         "failures": failures,
         # Overlays _merge itself could not parse — they are absent from the
         # effective tree, so any query over it is that much less complete.
-        "merge_skips": merge_skips[:500],
+        "merge_skips": merge_skips,
         # "<vpath>: <mod>:<kind>(unopened:index)" -- shipped by an active mod, in no document.
         "never_opened": never_opened,
         "unmeasured": unmeasured,
