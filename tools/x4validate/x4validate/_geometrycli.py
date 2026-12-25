@@ -203,7 +203,8 @@ def run(args, reference, ext):
             cov = report["coverage"]
             print(f"MOSTLY UNRESOLVED: {cov['scored'] + cov['partial']} of {cov['total']} pair(s) got an answer: "
                   "this does not cover the candidates asked about.", file=sys.stderr)
-        return code
+        # A macro file nobody could read was a candidate too, as in the stats mode.
+        return code or (3 if unreadable else 0)
     except (GeometryError, OSError, ValueError) as exc:
         print(f"geometry unresolved: {exc}", file=sys.stderr)
         return 2
