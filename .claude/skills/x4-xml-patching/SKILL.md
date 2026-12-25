@@ -25,7 +25,7 @@ Mods store only what changed.
 ```xml
 <?xml version="1.0" encoding="utf-8"?>
 <diff>
-  <replace sel="//ware[@id='ore']/@price_average">500</replace>
+  <replace sel="//ware[@id='ore']/price/@average">500</replace>
   <add sel="//wares">
     <ware id="my_new_ware" ... />
   </add>
@@ -36,7 +36,7 @@ Mods store only what changed.
 group for a new faction. Not "a file I am replacing wholesale".
 
 **File path mirroring is absolute (#1).** The path inside the mod must exactly mirror the base
-game path. Patching `assets/wares/wares.xml` means `dev\{mod}\assets\wares\wares.xml`. One
+game path. Patching `libraries/wares.xml` means `dev\{mod}\libraries\wares.xml`. One
 wrong folder name and the patch does nothing, with no error.
 
 ---
