@@ -329,6 +329,8 @@ def test_F139_gate_load_order_oracle_discloses(gate_env, monkeypatch, capsys):
 
 def test_F139_gate_oracle_index_discloses(gate_env, monkeypatch, capsys):
     g = _load_gate("oracle_index", monkeypatch)
+    # The log's age is not under test, and that check builds a Config of its own.
+    monkeypatch.setattr(g._env, "modlist_staleness", lambda log: g._env.Staleness())
     monkeypatch.setattr(g._merge, "Config", _stop)
     with pytest.raises(_Stop):
         g.main()
