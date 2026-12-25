@@ -578,12 +578,17 @@ def _updated_install(tmp_path, left=("agent",), note_for=None):
     root = _installed(tmp_path)
     (root / "agent" / "rules").mkdir(parents=True)
     (root / "agent" / "rules" / "codex-rules.yaml").write_text("previous release", encoding="utf-8")
+    (root / "agent" / "guards" / "claude-hooks").mkdir(parents=True)
+    (root / "agent" / "targets" / "codex").mkdir(parents=True)
+    (root / "agent" / "targets" / "codex" / "hooks.json.tmpl").write_text("previous release", encoding="utf-8")
+    (root / "docs").mkdir()
     changelog = b"# Changelog\n\n## v4.4.0\n"
     (root / "CHANGELOG.md").write_bytes(changelog)
     digest = hashlib.sha256(changelog if note_for is None else note_for).hexdigest()
     (root / ".modding-agent-harness").mkdir()
-    (root / _layout.LEFT_BEHIND).write_text(
-        json.dumps({"v": 1, "left": list(left), "changelog_sha256": digest}), encoding="utf-8")
+    (root / _layout.LEFT_BEHIND).write_text(json.dumps({
+        "v": 1, "changelog_sha256": digest,
+        "left": {name: _layout._tree_fingerprint(root / name) for name in left}}), encoding="utf-8")
     return root
 
 
@@ -597,6 +602,15 @@ def test_content_an_update_left_at_the_previous_release_SKIPS_and_the_reason_nam
 def test_TWIN_a_note_written_for_ANOTHER_release_is_ignored(tmp_path):
     """A release extracted over the install, or a rollback, changes the CHANGELOG: the folders are current again."""
     root = _updated_install(tmp_path, note_for=b"# Changelog\n\n## v4.3.1\n")
+    _runs("agent/rules/codex-rules.yaml", root=root)
+    assert _layout.has_source("agent", root)
+
+
+def test_TWIN_a_folder_refreshed_since_the_update_is_current_again(tmp_path):
+    """Independent review of the #67 change: the note was keyed on the CHANGELOG alone, so extracting the SAME release
+    over the install (what the update report tells the user to do) left it standing and the tests kept skipping."""
+    root = _updated_install(tmp_path)
+    (root / "agent" / "rules" / "codex-rules.yaml").write_text("this release", encoding="utf-8")
     _runs("agent/rules/codex-rules.yaml", root=root)
     assert _layout.has_source("agent", root)
 
@@ -616,9 +630,6 @@ def test_TWIN_a_CHECKOUT_never_reads_the_note(tmp_path, monkeypatch):
 
 def test_an_updated_install_tests_its_RENDERED_hooks_and_template_not_the_stale_agent_copies(tmp_path):
     root = _updated_install(tmp_path)
-    (root / "agent" / "guards" / "claude-hooks").mkdir(parents=True)
-    (root / "agent" / "targets" / "codex").mkdir(parents=True)
-    (root / "agent" / "targets" / "codex" / "hooks.json.tmpl").write_text("old", encoding="utf-8")
     (root / ".claude" / "hooks").mkdir(parents=True)
     (root / "tools" / "x4_harness").mkdir(parents=True)
     (root / "tools" / "x4_harness" / "codex-hooks.json.tmpl").write_text("new", encoding="utf-8")
@@ -628,9 +639,6 @@ def test_an_updated_install_tests_its_RENDERED_hooks_and_template_not_the_stale_
 
 def test_TWIN_an_install_extracted_in_place_tests_its_agent_copies(tmp_path):
     root = _updated_install(tmp_path, note_for=b"another release\n")
-    (root / "agent" / "guards" / "claude-hooks").mkdir(parents=True)
-    (root / "agent" / "targets" / "codex").mkdir(parents=True)
-    (root / "agent" / "targets" / "codex" / "hooks.json.tmpl").write_text("current", encoding="utf-8")
     (root / ".claude" / "hooks").mkdir(parents=True)
     assert _layout.claude_hooks_source(root) == root / "agent" / "guards" / "claude-hooks"
     assert _layout.codex_hooks_template(root) == root / "agent" / "targets" / "codex" / "hooks.json.tmpl"

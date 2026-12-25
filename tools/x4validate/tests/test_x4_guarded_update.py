@@ -1419,8 +1419,9 @@ def test_an_update_names_and_notes_the_release_folders_it_did_not_write(world, m
     assert code == 0 and applied["ok"] is True, applied
     assert (root / "agent/guards/g.py").read_bytes() == b"g 4.3.1\n", "the update wrote a folder it must leave alone"
     assert x4u.LEFT_BEHIND_LINE.format("agent/, docs/") in applied["report"]
-    assert _note(root) == {"v": 1, "left": ["agent", "docs"],
-                           "changelog_sha256": hashlib.sha256((root / "CHANGELOG.md").read_bytes()).hexdigest()}
+    assert _note(root) == {"v": 1, "changelog_sha256": hashlib.sha256((root / "CHANGELOG.md").read_bytes()).hexdigest(),
+                           "left": {"agent": x4u.tree_fingerprint(root / "agent"),
+                                    "docs": x4u.tree_fingerprint(root / "docs")}}
 
 
 def test_TWIN_an_install_without_those_folders_gets_no_line_and_no_note(world, monkeypatch):
@@ -1432,20 +1433,63 @@ def test_TWIN_an_install_without_those_folders_gets_no_line_and_no_note(world, m
     assert "Not updated:" not in applied["report"] and _note(root) is None
 
 
-def test_a_folder_the_update_writes_into_is_not_called_left_behind(tmp_path):
+def _two_trees(tmp_path, folders):
     source, installed = tmp_path / "source", tmp_path / "installed"
     for base in (source, installed):
-        for name in ("agent", "docs", "tools/x4validate", "scripts", ".claude/hooks"):
+        for name in folders:
             (base / name).mkdir(parents=True)
+    (source / "install.sh").write_bytes(FAKE_INSTALL_SH)
+    return source, installed
+
+
+def test_only_release_folders_no_installer_list_names_are_called_left_behind(tmp_path):
+    """Independent review of the #67 change: `.codex/` and `.opencode/` exist in a Claude-only install because the user
+    runs those agents too (their own config lives there). The release has folders of those names, the install does
+    not want them, and the report called them stale release folders to extract a zip over."""
+    source, installed = _two_trees(tmp_path, ("agent", "docs", ".github", "tools/x4validate", "scripts",
+                                              ".claude/hooks", ".codex", ".opencode", ".agents", "partly"))
     (source / "only-in-the-release").mkdir()
     (source / "README.md").write_bytes(b"a file, never a folder\n")
-    wanted = ["tools", "scripts/x4doctor.py", ".claude", "README.md"]
-    assert x4u.left_behind(installed, source, wanted) == ["agent", "docs"]
+    # `partly/` holds one listed item, so an update does write into it: not left behind either.
+    (source / "install.sh").write_bytes(FAKE_INSTALL_SH.replace(b'"tools scripts ', b'"tools scripts partly/inner.txt '))
+    assert b"partly/inner.txt" in (source / "install.sh").read_bytes()
+    assert x4u.left_behind(installed, source) == [".github", "agent", "docs"]
+
+
+def test_a_linked_folder_is_not_called_left_behind(tmp_path):
+    """`agent/` as a junction to a live checkout holds current files; nothing was left there."""
+    if os.name != "nt":
+        pytest.skip("uses a directory junction, which needs no privilege on Windows")
+    import _winapi
+    source, installed = _two_trees(tmp_path, ("docs",))
+    (source / "agent").mkdir()
+    elsewhere = tmp_path / "checkout-agent"
+    elsewhere.mkdir()
+    _winapi.CreateJunction(str(elsewhere), str(installed / "agent"))
+    try:
+        assert x4u.left_behind(installed, source) == ["docs"]
+    finally:
+        os.rmdir(installed / "agent")
 
 
 def test_an_earlier_note_is_retired_when_nothing_is_left_behind(tmp_path):
     (tmp_path / "CHANGELOG.md").write_bytes(b"## v4.3.2\n")
+    (tmp_path / "agent").mkdir()
     x4u.record_left_behind(tmp_path, ["agent"])
-    assert _note(tmp_path)["left"] == ["agent"]
+    assert list(_note(tmp_path)["left"]) == ["agent"]
     x4u.record_left_behind(tmp_path, [])
     assert _note(tmp_path) is None
+
+
+def test_the_updater_and_the_tests_fingerprint_a_folder_the_same_way(tmp_path):
+    """Two copies of one small function (the tests cannot import the updater cheaply): they must agree, or the note
+    never matches and no folder is ever treated as left behind."""
+    import _layout
+    _write(tmp_path, {"agent/a.txt": b"one\n", "agent/sub/b.txt": b"two\n", "agent/sub/empty.txt": b""})
+    assert x4u.tree_fingerprint(tmp_path / "agent") == _layout._tree_fingerprint(tmp_path / "agent")
+    before = x4u.tree_fingerprint(tmp_path / "agent")
+    (tmp_path / "agent" / "sub" / "b.txt").write_bytes(b"TWO\n")
+    assert x4u.tree_fingerprint(tmp_path / "agent") != before
+    (tmp_path / "agent" / "sub" / "b.txt").write_bytes(b"two\n")
+    (tmp_path / "agent" / "sub" / "b.txt").rename(tmp_path / "agent" / "sub" / "c.txt")
+    assert x4u.tree_fingerprint(tmp_path / "agent") != before, "a renamed file is a different tree"

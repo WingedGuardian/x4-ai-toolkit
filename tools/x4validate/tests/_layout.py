@@ -58,15 +58,37 @@ def installed_layout(root: Path = ROOT) -> bool:
 LEFT_BEHIND = ".modding-agent-harness/update-left-behind.json"
 
 
+def _tree_fingerprint(folder: Path) -> str:
+    """sha256 over every file under `folder`: its path, then its bytes. MIRRORS `tree_fingerprint` in
+    agent/guards/adapters/x4_update.py, which writes the value this is compared with."""
+    base = Path(folder)
+    digest = hashlib.sha256()
+    for path in sorted(p for p in base.rglob("*") if p.is_file()):
+        digest.update(path.relative_to(base).as_posix().encode("utf-8") + b"\0")
+        digest.update(hashlib.sha256(path.read_bytes()).digest())
+    return digest.hexdigest()
+
+
 def left_behind(root: Path = ROOT) -> frozenset:
     """Top-level folders of an INSTALLED toolkit that the last update did not write, so they still hold
     the previous release: `agent/`, `docs/` and `.github/` in a release extracted in place (issue #67,
     MEASURED by the reporter: about 48 tests failed after an upgrade, all reading a stale `agent/`).
 
-    Empty unless the note names the release that is installed NOW: it carries the sha256 of the
-    CHANGELOG the update installed, so extracting a release over the install, or a rollback, retires
-    it. Empty in a checkout, whatever file lies there."""
+    A folder counts only while BOTH still hold: the CHANGELOG is the one that update installed (a
+    rollback or another release changes it) and the folder's files are as the update left them
+    (extracting a release over the install changes them, also when it is the same release). So the
+    note retires itself. Empty in a checkout, whatever file lies there."""
     root = Path(root)
+    return _left_behind_of_this_toolkit() if root == ROOT else _left_behind(root)
+
+
+@functools.lru_cache(maxsize=1)
+def _left_behind_of_this_toolkit() -> frozenset:
+    """`left_behind(ROOT)`, answered once: every test that asks would otherwise hash `agent/` again."""
+    return _left_behind(ROOT)
+
+
+def _left_behind(root: Path) -> frozenset:
     if not installed_layout(root):
         return frozenset()
     try:
@@ -77,7 +99,16 @@ def left_behind(root: Path = ROOT) -> frozenset:
     if not isinstance(note, dict) or note.get("changelog_sha256") != current:
         return frozenset()
     left = note.get("left")
-    return frozenset(name for name in left if isinstance(name, str)) if isinstance(left, list) else frozenset()
+    if not isinstance(left, dict):
+        return frozenset()
+    stale = set()
+    for name, recorded in left.items():
+        try:
+            if isinstance(name, str) and (root / name).is_dir() and _tree_fingerprint(root / name) == recorded:
+                stale.add(name)
+        except OSError:
+            continue            # silent-ok: a folder that cannot be read is not proven stale; its tests run
+    return frozenset(stale)
 
 
 def has_source(name: str = "agent", root: Path = ROOT) -> bool:
