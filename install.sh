@@ -414,21 +414,21 @@ precheck_build_info() {
   fi
 }
 
-#: What copy_toolkit needs Python for, asked by it and by the precheck below.
+#: A KNOWLEDGEBASE.md that may hold the user's notes: neither the source's nor one a release shipped.
 _kb_needs_preserving() {   # DEST
   [ -f "$1/KNOWLEDGEBASE.md" ] && ! cmp -s "$1/KNOWLEDGEBASE.md" "$SRC/KNOWLEDGEBASE.md" \
     && ! _h_is_shipped "$1" KNOWLEDGEBASE.md
 }
-_build_info_is_stale() {   # DEST TRACKED
-  { [ ! -e "$SRC/BUILD-INFO" ] || [ "$2" = 1 ]; } && { [ -e "$1/BUILD-INFO" ] || [ -L "$1/BUILD-INFO" ]; }
-}
 
 #: Refuse for want of Python BEFORE the user's CLAUDE.md and AGENTS.md are moved aside. The copy
-#: refused after that, and left a folder in which no agent loads any instructions.
+#: refused after that, and left a folder in which no agent loads any instructions. The three
+#: conditions are the three places copy_toolkit runs Python: keep them in step.
 precheck_python_for_copy() {   # DEST TRACKED
   local dest="$1" junk need=""
   _kb_needs_preserving "$dest" && need="keep your KNOWLEDGEBASE.md"
-  if _build_info_is_stale "$dest" "$2" && [ ! -L "$dest/BUILD-INFO" ]; then need="recycle old installer files"; fi
+  if { [ ! -e "$SRC/BUILD-INFO" ] || [ "$2" = 1 ]; } && [ -e "$dest/BUILD-INFO" ] && [ ! -L "$dest/BUILD-INFO" ]; then
+    need="recycle old installer files"
+  fi
   for junk in $X4_COPY_PRUNE; do
     [ ! -e "$dest/$junk" ] && [ ! -L "$dest/$junk" ] || need="recycle old installer files"
   done
@@ -491,7 +491,7 @@ copy_toolkit() {
   # Mirror: install.ps1.
   # A LINK of that name (even a dangling one) is removed itself, never followed and never handed to the recycler (which
   # refuses links): a link holds nothing to recover. Mirror: install.ps1 (reparse point).
-  if _build_info_is_stale "$dest" "$tracked"; then
+  if { [ ! -e "$SRC/BUILD-INFO" ] || [ "$tracked" = 1 ]; } && { [ -e "$dest/BUILD-INFO" ] || [ -L "$dest/BUILD-INFO" ]; }; then
     if [ -L "$dest/BUILD-INFO" ]; then
       rm -f -- "$dest/BUILD-INFO" || return 1
     else
@@ -1865,6 +1865,21 @@ write_paths_env() {  # write_paths_env TOOLKIT_DIR
   return 0
 }
 
+#: The global settings.json must be one the X4_* env can be merged into, asked BEFORE any write.
+#: Found out at the merge, the skills were already copied and the config rewritten; and an EMPTY
+#: file cannot be told from a truncated one, so it is not overwritten on a guess.
+precheck_global_settings() {
+  local sj="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/settings.json"
+  [ -e "$sj" ] || return 0
+  # Slurped, so an empty file is an empty list and a refusal rather than "no result".
+  jq -es 'length == 1 and (.[0] | . == null or (type == "object" and (.env == null or (.env | type) == "object")))' \
+    "$sj" >/dev/null 2>&1 && return 0
+  echo "ERROR: $sj is empty, unreadable or not a JSON object (with an object as its \"env\")," >&2
+  echo "       so the X4_* env cannot be merged into it. Fix it, or move it aside, and re-run." >&2
+  echo "       Nothing has been changed." >&2
+  exit 1
+}
+
 require_jq_for_global() {
   command -v jq >/dev/null 2>&1 && return 0
   local home_claude="${CLAUDE_CONFIG_DIR:-$HOME/.claude}"
@@ -1910,6 +1925,10 @@ EOF
     [ -e "$_t" ] && [ ! -w "$_t" ] && blocked="$blocked$_t
 "
   done
+  # settings.json too: the merge replaces the file, which would drop its read-only flag in silence.
+  _t="$home_claude/settings.json"
+  [ -e "$_t" ] && [ ! -w "$_t" ] && blocked="$blocked$_t
+"
   if [ -n "$blocked" ]; then
     echo "REFUSING: file(s) in $home_claude are READ-ONLY and this would overwrite them." >&2
     printf '%s' "$blocked" | head -8 | sed 's/^/      /' >&2
@@ -2759,6 +2778,7 @@ case "$METHOD" in
     # true of the function and false of the run.
     require_jq_for_global
     precheck_global_locked       # BEFORE the config write, not inside the copier
+    precheck_global_settings     # likewise
     precheck_config "$TOOLKIT"   # --method global writes the config and never copied
     write_paths_env "$TOOLKIT"
     install_global_claude

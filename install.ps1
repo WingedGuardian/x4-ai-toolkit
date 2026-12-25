@@ -1601,25 +1601,22 @@ function Test-BuildInfoPrecheck($dest, $tracked) {
   }
 }
 
-#: What Copy-Toolkit needs Python for, asked by it and by the precheck below.
+#: A KNOWLEDGEBASE.md that may hold the user's notes: neither the source's nor one a release shipped.
 function Test-KbNeedsPreserving($dest) {
   $notes = Join-Path $dest 'KNOWLEDGEBASE.md'
   return ((Test-Path -LiteralPath $notes -PathType Leaf) -and
           (Get-X4RawSha256 $notes) -ne (Get-X4RawSha256 (Join-Path $SRC 'KNOWLEDGEBASE.md')) -and
           -not (Test-HIsShipped $dest 'KNOWLEDGEBASE.md'))
 }
-function Test-BuildInfoStale($tracked) {
-  return ($tracked -or -not (Test-Path -LiteralPath (Join-Path $SRC 'BUILD-INFO')))
-}
 
 #: Refuse for want of Python BEFORE the user's CLAUDE.md and AGENTS.md are moved aside. The copy
 #: refused after that, and left a folder in which no agent loads any instructions. Mirror:
-#: precheck_python_for_copy in install.sh.
+#: precheck_python_for_copy in install.sh; the conditions are the places Copy-Toolkit runs Python.
 function Test-PythonForCopyPrecheck($dest, $tracked) {
   $need = ''
   if (Test-KbNeedsPreserving $dest) { $need = 'keep your KNOWLEDGEBASE.md' }
   $marker = Get-Item -LiteralPath (Join-Path $dest 'BUILD-INFO') -Force -ErrorAction SilentlyContinue
-  if ((Test-BuildInfoStale $tracked) -and $marker -and
+  if (($tracked -or -not (Test-Path -LiteralPath (Join-Path $SRC 'BUILD-INFO'))) -and $marker -and
       -not ($marker.Attributes -band [System.IO.FileAttributes]::ReparsePoint)) { $need = 'recycle old installer files' }
   foreach ($junk in $X4CopyPrune) {
     if (Test-Path -LiteralPath (Join-Path $dest $junk)) { $need = 'recycle old installer files' }
@@ -1685,7 +1682,7 @@ function Copy-Toolkit($dest) {
   # A STALE BUILD-INFO: see the mirror in install.sh (copy_toolkit). Recycled when the source has none, or when it is a
   # checkout (only git's tracked set is copied, which never holds BUILD-INFO); it is not in $X4CopyPrune, which would also
   # stop a release source's BUILD-INFO being copied.
-  if (Test-BuildInfoStale $tracked) {
+  if ($tracked -or -not (Test-Path -LiteralPath (Join-Path $SRC 'BUILD-INFO'))) {
     $stale = Join-Path $dest 'BUILD-INFO'
     # The attributes, not Test-Path: a dangling link reads as absent to Test-Path. A LINK of that name (a reparse point)
     # is removed itself, never followed and never handed to the recycler (which refuses links): it holds nothing to
@@ -2439,6 +2436,9 @@ function Assert-GlobalLockedTargets($t) {
         try { if ((Get-Item -LiteralPath $a0 -Force).IsReadOnly) { $blockedG += $a0 } } catch { }
       }
     }
+  # settings.json too: found out at the merge, the skills had already been copied.
+  $sj0 = Join-Path $hc 'settings.json'
+  if ((Test-Path -LiteralPath $sj0 -PathType Leaf) -and (Get-Item -LiteralPath $sj0 -Force).IsReadOnly) { $blockedG += $sj0 }
   if ($blockedG.Count -gt 0) {
     Write-Host ("REFUSING: " + $blockedG.Count + " file(s) in " + $hc + " are READ-ONLY and this would overwrite them.")
     foreach ($b in ($blockedG | Select-Object -First 8)) { Write-Host ("      " + $b) }
@@ -2446,6 +2446,46 @@ function Assert-GlobalLockedTargets($t) {
     Write-Host '      Unlock them, or move them aside, and re-run. Nothing has been changed.'
     exit 1
   }
+}
+
+#: The global settings.json, parsed, or a refusal when the X4_* env cannot be merged into it.
+#: Called once BEFORE any write (install.sh's precheck_global_settings) and again at the merge,
+#: which reads the file afresh; $state is what is true at that moment.
+function Read-GlobalSettings([string]$state) {
+  $sj = Join-Path (Get-GlobalClaudeDir) 'settings.json'
+  $cfg = [pscustomobject]@{}
+  if (Test-Path -LiteralPath $sj) {
+    $raw = $null
+    try { $raw = Get-Content -Encoding UTF8 -Raw -LiteralPath $sj -ErrorAction Stop } catch {
+      Write-Host ("ERROR: could not read " + $sj + ": " + $_.Exception.Message) -ForegroundColor Red
+      Write-Host "       $state" -ForegroundColor Red
+      exit 1
+    }
+    # EMPTY refuses too, deliberately: it is indistinguishable from a truncated file, and
+    # overwriting the user's GLOBAL config on that guess is the wrong call.
+    if ($null -eq $raw -or -not $raw.Trim()) {
+      Write-Host ("ERROR: " + $sj + " is EMPTY, so this run cannot tell an intentionally") -ForegroundColor Red
+      Write-Host "       blank file from a truncated one and will not overwrite your global" -ForegroundColor Red
+      Write-Host "       settings on that guess. Restore or delete it, then re-run." -ForegroundColor Red
+      Write-Host "       $state" -ForegroundColor Red
+      exit 1
+    }
+    try { $cfg = $raw | ConvertFrom-Json -ErrorAction Stop } catch {
+      Write-Host ("ERROR: " + $sj + " is not valid JSON, so the X4_* env cannot be merged") -ForegroundColor Red
+      Write-Host ("       into it: " + $_.Exception.Message) -ForegroundColor Red
+      Write-Host "       Fix or move that file, then re-run. $state" -ForegroundColor Red
+      exit 1
+    }
+    if ($null -eq $cfg) { $cfg = [pscustomobject]@{} }
+    if ($raw.Trim()[0] -ne '{' -and $raw.Trim() -ne 'null' -or
+        ($null -ne $cfg.env -and $cfg.env -isnot [System.Management.Automation.PSCustomObject])) {
+      Write-Host ("ERROR: " + $sj + ' is not a JSON object (with an object as its "env"), so the X4_*') -ForegroundColor Red
+      Write-Host "       env cannot be merged into it. Fix or move that file, then re-run." -ForegroundColor Red
+      Write-Host "       $state" -ForegroundColor Red
+      exit 1
+    }
+  }
+  return $cfg
 }
 
 function Install-Global($t) {
@@ -2526,39 +2566,7 @@ function Install-Global($t) {
   Write-Host "        -Method separate in a mod repo to get them there."
   # merge env into settings.json
   $sj = Join-Path $hc 'settings.json'
-  # GUARDED, and it was the only unguarded operation left in this function while its
-  # other four writes all gained try/catch. An unparseable settings.json threw RAW --
-  # "Cannot index into a null array" on an empty file, an ArgumentException on a
-  # malformed one -- with a CategoryInfo dump, no crafted message, and no $failed
-  # accounting. install.sh degrades with a crafted ERROR on the same inputs.
-  #
-  # EMPTY refuses too, deliberately: an empty settings.json is indistinguishable from
-  # a truncated one, and overwriting the user's GLOBAL config on that guess is the
-  # wrong call. Nothing has been written at this point, so refusing here costs the
-  # user only a re-run.
-  $cfg = [pscustomobject]@{}
-  if (Test-Path -LiteralPath $sj) {
-    $raw = $null
-    try { $raw = Get-Content -Encoding UTF8 -Raw -LiteralPath $sj -ErrorAction Stop } catch {
-      Write-Host ("ERROR: could not read " + $sj + ": " + $_.Exception.Message) -ForegroundColor Red
-      Write-Host "       Nothing has been changed." -ForegroundColor Red
-      exit 1
-    }
-    if ($null -eq $raw -or -not $raw.Trim()) {
-      Write-Host ("ERROR: " + $sj + " is EMPTY, so this run cannot tell an intentionally") -ForegroundColor Red
-      Write-Host "       blank file from a truncated one and will not overwrite your global" -ForegroundColor Red
-      Write-Host "       settings on that guess. Restore or delete it, then re-run. Nothing" -ForegroundColor Red
-      Write-Host "       has been changed." -ForegroundColor Red
-      exit 1
-    }
-    try { $cfg = $raw | ConvertFrom-Json -ErrorAction Stop } catch {
-      Write-Host ("ERROR: " + $sj + " is not valid JSON, so the X4_* env cannot be merged") -ForegroundColor Red
-      Write-Host ("       into it: " + $_.Exception.Message) -ForegroundColor Red
-      Write-Host "       Fix or move that file, then re-run. Nothing has been changed." -ForegroundColor Red
-      exit 1
-    }
-    if ($null -eq $cfg) { $cfg = [pscustomobject]@{} }
-  }
+  $cfg = Read-GlobalSettings 'Your settings are unchanged; the skills, agents and x4-paths.env were already written.'
   if (-not $cfg.PSObject.Properties['env']) { $cfg | Add-Member -NotePropertyName env -NotePropertyValue ([pscustomobject]@{}) }
   $ref = if ($Reference) { $Reference } else { Join-DerivedPath $t 'reference' }
   $ext = if ($Extensions) { $Extensions } elseif ($Game) { Join-DerivedPath $Game 'extensions' } else { '' }
@@ -2576,7 +2584,8 @@ function Install-Global($t) {
       $bak = New-ConfigBackup $sj
     } catch {
       Write-Host ("ERROR: could not back up " + $sj + ": " + $_.Exception.Message) -ForegroundColor Red
-      Write-Host "       Refusing to merge into it unbacked. Nothing has been changed." -ForegroundColor Red
+      Write-Host "       Refusing to merge into it unbacked: your settings are unchanged, but the skills" -ForegroundColor Red
+      Write-Host "       and agents were already copied and x4-paths.env was written." -ForegroundColor Red
       exit 1
     }
     Write-Host "  backed up $sj -> $(Split-Path -Leaf $bak)"
@@ -2757,6 +2766,7 @@ switch ($Method) {
     # Ahead of every write, exactly where install.sh gates its own global arm.
     Assert-GlobalOverExisting $Toolkit
     Assert-GlobalLockedTargets $Toolkit   # BEFORE the config write, not inside the copier
+    [void](Read-GlobalSettings 'Nothing has been changed.')   # likewise
     Test-ConfigPrecheck $Toolkit   # -Method global writes the config and never copied
     Write-PathsEnv $Toolkit
     Install-Global $Toolkit
