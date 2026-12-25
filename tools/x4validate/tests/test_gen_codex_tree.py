@@ -39,8 +39,10 @@ _NO_AGENT_SOURCE = {"test_hooks_json_is_not_a_generated_file"}
 def _source_checkout(request):
     if request.function.__name__ in _NO_AGENT_SOURCE:
         return
-    if not (REPO / "agent").is_dir():
-        pytest.skip("not a source checkout (no agent/) -- Codex generation NOT checked here")
+    from _layout import has_source
+    if not has_source("agent", REPO):
+        pytest.skip("no agent/ of this release (not a source checkout, or an update left it behind) "
+                    "-- Codex generation NOT checked here")
 
 
 def test_codex_hooks_template_is_frozen():
@@ -130,8 +132,8 @@ def test_hooks_json_is_not_a_generated_file(tmp_path):
     FX-H2 / I-1: three halves, each where it can be answered. Generation needs agent/; the
     SHIPPED rule is asked git-free in a scratch repo, so a release zip (no .git) still checks
     it; this tree's own repository is asked only when it IS this toolkit's checkout."""
-    from _layout import own_checkout, shipped_rules_repo
-    if (REPO / "agent").is_dir():
+    from _layout import has_source, own_checkout, shipped_rules_repo
+    if has_source("agent", REPO):
         assert ".codex/hooks.json" not in load().generate(REPO)
     rules = shipped_rules_repo(tmp_path, REPO)
     r = subprocess.run(["git", "-C", str(rules), "check-ignore", "-q", "--no-index", ".codex/hooks.json"])

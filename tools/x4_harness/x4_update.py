@@ -405,6 +405,46 @@ def selection(root, source):
     return wanted, skip, agents
 
 
+#: Where an update notes the release folders it did not write (issue #67); the toolkit's own tests read it
+#: (`tests/_layout.left_behind`). Beside the other per-install state, which no release and no installer touches.
+LEFT_BEHIND = ".modding-agent-harness/update-left-behind.json"
+LEFT_BEHIND_LINE = (
+    "Not updated: {}. The installer copies none of these, so they are still the files of the release this install "
+    "was extracted from. The toolkit's own tests skip the checks that read them. To refresh them, extract the new "
+    "release zip over this folder.")
+
+
+def left_behind(installed, source, wanted):
+    """The release's top-level folders this install also has and the update did not write: none is a wanted item or
+    holds one (agent/, docs/ and .github/ in a release extracted in place). Derived from the release, not listed."""
+    out = []
+    for entry in sorted(Path(source).iterdir(), key=lambda path: path.name):
+        name = entry.name
+        if (entry.is_dir() and (Path(installed) / name).is_dir()
+                and not any(_under(name, [item]) or _under(item, [name]) for item in wanted)):
+            out.append(name)
+    return out
+
+
+def record_left_behind(installed, left):
+    """Write the note for `left`, or remove an earlier one when nothing was left behind. It carries the sha256 of the
+    CHANGELOG this update installed: a release extracted over the install, or a rollback, changes that file, and the
+    note then no longer applies without anyone having to delete it."""
+    path = Path(installed) / LEFT_BEHIND
+    if not left:
+        try:
+            path.unlink()
+        except FileNotFoundError:
+            pass                        # silent-ok: no earlier note to retire
+        return
+    digest = hashlib.sha256((Path(installed) / "CHANGELOG.md").read_bytes()).hexdigest()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    scratch = path.with_name(path.name + ".tmp")
+    scratch.write_bytes(json.dumps({"v": 1, "left": left, "changelog_sha256": digest},
+                                   sort_keys=True).encode("utf-8"))
+    os.replace(scratch, path)
+
+
 def select_files(inventory, wanted, skip):
     """The part of a {path: sha256} inventory install.sh would copy: under a wanted item, not under a never-copied path."""
     return {name: digest for name, digest in inventory.items() if _under(name, wanted) and not _under(name, skip)}
@@ -645,4 +685,13 @@ def guarded_handle(args, root, *, candidate_preparer=None, candidate_validator=N
                                 generated_paths=GENERATED_PATHS, new_policy=pol)
     if isinstance(result, dict) and result.get("ok") is True and isinstance(result.get("report"), str):
         result["report"] = CODEX_LINE + "\n" + result["report"]
+        left = left_behind(installed, source, wanted)
+        if left:
+            result["report"] += "\n" + LEFT_BEHIND_LINE.format(", ".join(name + "/" for name in left))
+        try:
+            record_left_behind(installed, left)
+        except OSError as error:
+            # The update itself succeeded; say that only the note is missing, never fail the update for it.
+            result["report"] += "\nThe note for the toolkit's tests could not be written ({}: {}).".format(
+                type(error).__name__, error)
     return result

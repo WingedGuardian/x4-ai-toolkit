@@ -4,7 +4,7 @@ import subprocess
 
 import pytest
 
-from _layout import installed_layout, require_repo
+from _layout import has_source, installed_layout, require_repo
 from test_install_over_existing import ROOT, _fresh, _install, _ok
 
 
@@ -12,7 +12,7 @@ def _codex_hooks_json(dest):
     """The .codex/hooks.json an install at `dest` renders. A checkout renders it with the generator;
     an installed toolkit has no `agent/` for the generator (D-C2: 12 tests failed), so it renders the
     template it ships with the renderer the installer itself uses."""
-    if not (ROOT / "agent").is_dir() and installed_layout(ROOT):
+    if not has_source("agent", ROOT) and installed_layout(ROOT):
         import importlib.util
         require_repo("tools/x4_harness/x4_upgrade_render.py", "tools/x4_harness/codex-hooks.json.tmpl",
                      why="the Codex hooks.json renderer an install ships")

@@ -1399,3 +1399,53 @@ def test_twin_the_unfiltered_core_stage_fails_the_real_canary_on_a_claude_only_i
     assert "FAILED at canary" in applied.report and "opencode.config" in applied.report, applied.report
     assert _hashes(root) == before
     assert not any(k for k in before if "__pycache__/" in k), "control: the fresh install had no bytecode"
+
+
+# ======================================== issue #67: the release folders an update does not write are named and noted ==
+
+def _note(root):
+    path = root / x4u.LEFT_BEHIND
+    return json.loads(path.read_text(encoding="utf-8")) if path.is_file() else None
+
+
+def test_an_update_names_and_notes_the_release_folders_it_did_not_write(world, monkeypatch):
+    """An install made by extracting the release zip in place has agent/, docs/ and .github/; the update installs
+    only what the installer copies, so they stayed at the old release and the toolkit's own tests then failed."""
+    root, serve = world
+    _write(root, {"agent/guards/g.py": b"g 4.3.1\n", "docs/d.md": b"d 4.3.1\n"})
+    serve(_new_files(**EVERY_AGENT))
+    code, staged = _stage(root, monkeypatch)
+    code, applied = _apply(root, monkeypatch, staged, "--quiescent")
+    assert code == 0 and applied["ok"] is True, applied
+    assert (root / "agent/guards/g.py").read_bytes() == b"g 4.3.1\n", "the update wrote a folder it must leave alone"
+    assert x4u.LEFT_BEHIND_LINE.format("agent/, docs/") in applied["report"]
+    assert _note(root) == {"v": 1, "left": ["agent", "docs"],
+                           "changelog_sha256": hashlib.sha256((root / "CHANGELOG.md").read_bytes()).hexdigest()}
+
+
+def test_TWIN_an_install_without_those_folders_gets_no_line_and_no_note(world, monkeypatch):
+    root, serve = world
+    serve(_new_files(**EVERY_AGENT))
+    code, staged = _stage(root, monkeypatch)
+    code, applied = _apply(root, monkeypatch, staged, "--quiescent")
+    assert code == 0 and applied["ok"] is True, applied
+    assert "Not updated:" not in applied["report"] and _note(root) is None
+
+
+def test_a_folder_the_update_writes_into_is_not_called_left_behind(tmp_path):
+    source, installed = tmp_path / "source", tmp_path / "installed"
+    for base in (source, installed):
+        for name in ("agent", "docs", "tools/x4validate", "scripts", ".claude/hooks"):
+            (base / name).mkdir(parents=True)
+    (source / "only-in-the-release").mkdir()
+    (source / "README.md").write_bytes(b"a file, never a folder\n")
+    wanted = ["tools", "scripts/x4doctor.py", ".claude", "README.md"]
+    assert x4u.left_behind(installed, source, wanted) == ["agent", "docs"]
+
+
+def test_an_earlier_note_is_retired_when_nothing_is_left_behind(tmp_path):
+    (tmp_path / "CHANGELOG.md").write_bytes(b"## v4.3.2\n")
+    x4u.record_left_behind(tmp_path, ["agent"])
+    assert _note(tmp_path)["left"] == ["agent"]
+    x4u.record_left_behind(tmp_path, [])
+    assert _note(tmp_path) is None
