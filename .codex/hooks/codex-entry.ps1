@@ -1,7 +1,10 @@
 # codex-entry.ps1 -- the fail-closed Windows entry for the toolkit's Codex hooks.
 #
-#   pwsh -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "<root>\.codex\hooks\codex-entry.ps1" <event>
-#     || powershell ... (same)          (hooks.json commandWindows; payload on stdin)
+#   powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "<root>\.codex\hooks\codex-entry.ps1" <event>
+#                                        (hooks.json commandWindows; payload on stdin)
+#
+# One command and no `pwsh ... || powershell ...` chain: Windows PowerShell 5.1 cannot parse `||`,
+# and Codex starts hooks under 5.1 when PowerShell 7 is absent, so neither half ran (issue #81).
 #
 # Why a wrapper at all (MEASURED on Codex 0.160.0): a hook that crashes, exits non-zero, prints
 # unparseable output or a JSON key Codex does not know is "Failed" -- and the tool call RUNS.

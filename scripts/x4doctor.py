@@ -1900,7 +1900,7 @@ def _windows_codex_pretooluse(ctx: Ctx) -> Check:
             raise ValueError("the Windows Codex entry point is missing or redirected")
         wrapper_windows = str(wrapper).replace("/", chr(92))
         options = f' -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "{wrapper_windows}" pre_tool_use'
-        if command != f"pwsh{options} || powershell{options}":
+        if command != f"powershell{options}":
             raise ValueError("the Windows hook template does not invoke the X4 entry point")
         configured = render._json(render._read(ctx.root / ".codex" / "hooks.json"))
         matches = [h for g in configured["hooks"]["PreToolUse"] if g.get("matcher") == ".*"
