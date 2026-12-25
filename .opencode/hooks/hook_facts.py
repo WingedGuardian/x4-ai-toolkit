@@ -445,11 +445,13 @@ def link_entries_matched(p: str, refuse: bool = True) -> list:
         # converts no device name. It is LISTED by that verbatim spelling too (issue #77): one Windows 11 install
         # answered the plain path of a real folder `<w>/deep/nul` with WinError 1, the device, and the listing found
         # no link. The model is exact for the LAST component only: Win32 keeps trailing spaces and several trailing
-        # dots on an intermediate one, so a head through such a folder is not listed (it was not before either).
+        # dots on an intermediate one. The as-written spelling below covers those folders, with its `..` collapsed
+        # the same lexical way, because a verbatim path resolves none: `<w>/s /x/../ref$X` listed nothing where
+        # Win32 reaches the folder `s ` (MEASURED 2026-12-25).
         win32 = "//?/" + os.path.normpath(_win_alias(head)).replace(chr(92), "/")
         heads = [win32]
         if _msys_spelling(head) != _win_alias(head):
-            heads.append("//?/" + _msys_spelling(head))
+            heads.append("//?/" + os.path.normpath(_msys_spelling(head)).replace(chr(92), "/"))
     rest = "/".join(parts[i + 1:])
     out = []
     for listed in heads:

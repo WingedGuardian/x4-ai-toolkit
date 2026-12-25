@@ -5163,6 +5163,23 @@ class TestLinkNamesGitBashSpellsDifferently(unittest.TestCase):
                 self.assertTrue(got["writes_reference"])
                 self.assertFalse(got["links_unresolved"])
 
+    def test_RED_a_head_through_a_trailing_space_folder_and_dot_dot_is_listed(self):
+        # A folder really named `s ` keeps its space where Win32 reads it as an INTERMEDIATE component, and `x/..`
+        # collapses onto it, so `<W>/s /x/../refj$X` reaches the junction (MEASURED 2026-12-25: 8 spellings of such
+        # heads, this one read no link). The as-written spelling was listed verbatim with its `..` still in it,
+        # and no verbatim path resolves `..`.
+        self.mkdir("s ")
+        self.junction("s " + BS + "refj")
+        got = self.f("touch " + DQ + self.W + "/s /x/../refj$X/libraries/wares.xml" + DQ)
+        self.assertTrue(got["writes_reference"])
+        self.assertFalse(got["links_unresolved"])
+
+    def test_TWIN_the_same_head_with_no_link_adds_nothing(self):
+        self.mkdir("s ")
+        self.mkdir("s " + BS + "refq")
+        got = self.f("touch " + DQ + self.W + "/s /x/../refq$X/x.xml" + DQ)
+        self.assertFalse(got["writes_reference"] or got["links_unresolved"])
+
     def test_TWIN_the_win32_listing_is_still_followed(self):
         # PowerShell opens `<W>/b./refj$X` as `<W>/b/refj$X`: the folder Win32 lists, its entries named under it.
         self.mkdir("b")
