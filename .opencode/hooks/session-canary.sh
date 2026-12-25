@@ -154,7 +154,21 @@ for _f in "${CLAUDE_PROJECT_DIR:-}/.claude/settings.json" "${CLAUDE_PROJECT_DIR:
 done
 _x4_sgpy="$(x4_python)"
 if [ "${#_x4_sg_files[@]}" -gt 0 ] && [ -n "$_x4_sgpy" ]; then
-  _x4_sghit="$("$_x4_sgpy" "${X4_PYI[@]}" "$HOOK_DIR/settings_guard.py" --scan "${_x4_sg_files[@]}" 2>/dev/null)"
+  _x4_sgout="$("$_x4_sgpy" "${X4_PYI[@]}" "$HOOK_DIR/settings_guard.py" --scan "${_x4_sg_files[@]}" 2>/dev/null)"
+  _x4_sgrc=$?
+  _x4_sghit=""; _x4_sgbad=""
+  while IFS= read -r _f; do
+    case "$_f" in
+      '') ;;
+      'NOT READ'$'\t'*) _x4_sgbad="$_x4_sgbad${_x4_sgbad:+, }${_f#*$'\t'}" ;;
+      *) _x4_sghit="$_x4_sghit${_x4_sghit:+$'\n'}$_f" ;;
+    esac
+  done <<EOF
+$_x4_sgout
+EOF
+  # Neither state may read as "not set": the scan died, or a file in it was not readable text.
+  [ "$_x4_sgrc" = 0 ] || echo "[x4 guards] the Claude Code settings files were NOT checked for X4_GUARD: the scan exited $_x4_sgrc."
+  [ -z "$_x4_sgbad" ] || echo "[x4 guards] settings file(s) that could not be read as UTF-8, so X4_GUARD in them may be missed: $_x4_sgbad"
   if [ -n "$_x4_sghit" ]; then
     echo "[x4 guards] X4_GUARD is set in a Claude Code settings env block -- it reaches every hook. Tell the user; do not edit it yourself (the guards refuse). File(s):"
     printf '%s

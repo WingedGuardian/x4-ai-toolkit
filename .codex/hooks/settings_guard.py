@@ -16,7 +16,8 @@ user's no-prompt rule).
 One implementation, three callers:
   protect-files.sh  stdin = the Write/Edit/MultiEdit payload  -> a reason on stdout, or nothing
   x4guard / adapters a write whose text is an apply_patch or an OpenCode write/edit (`x4_written`)
-  session-canary.sh --scan FILE...  -> one line per settings file that sets it now
+  session-canary.sh --scan FILE...  -> one line per settings file that sets it now, and
+                                       `NOT READ<TAB>FILE` per file that could not be read
 Stdlib only.
 """
 from __future__ import annotations
@@ -654,12 +655,19 @@ def _judge_guard(tool_input: dict) -> str:
 def main(argv: list) -> int:
     if argv[1:2] == ["--scan"]:
         for p in argv[2:]:
-            text = _read(p)
-            if not text:
-                continue
-            keys, ok = guard_keys(text)
+            try:
+                text = _read(p)
+                unread = text is None
+            except UnicodeDecodeError:
+                # Read as the host reads it, with the bad bytes replaced, so a key in it still counts.
+                unread = True
+                with open(p, encoding="utf-8", errors="replace") as f:
+                    text = f.read()
+            keys, ok = guard_keys(text) if text else ([], True)
             if keys or not ok:
                 sys.stdout.buffer.write((p + "\n").encode("utf-8", "replace"))
+            elif unread:
+                sys.stdout.buffer.write(("NOT READ\t" + p + "\n").encode("utf-8", "replace"))
         return 0
     # UTF-8 explicitly (F380): started isolated (-I), PYTHONUTF8 is ignored and a text read would
     # use the ANSI code page. Bytes that are not UTF-8 keep the old locale read.
