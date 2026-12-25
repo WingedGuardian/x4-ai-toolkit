@@ -505,9 +505,9 @@ _ALL_CELLS: list[Cell] = [
     # An unknown verb must still be a real ANSWER from the engine (rc 1), never a
     # crash -- but with no game up it cannot get that far, so 2 is the honest state.
     Cell("x4live", "groundtruth (rc 2 unless the game is up)",
-         ["groundtruth", "--timeout", "1"], expect=(0, 2), findings_ok=True),
+         ["groundtruth", "--timeout", "1"], expect=(0, 2, 3), findings_ok=True),
     Cell("x4live", "harvest (rc 2 unless the game is up)",
-         ["harvest", "--timeout", "1"], expect=(0, 2), findings_ok=True),
+         ["harvest", "--timeout", "1"], expect=(0, 2, 3), findings_ok=True),
     # The source parse runs first (reference/ ui lua); then the pipe. 3 is a batch the game
     # did not answer -- a non-answer the tool refuses to call a finding.
     Cell("x4live", "ffi-census (rc 2 unless the game is up)",

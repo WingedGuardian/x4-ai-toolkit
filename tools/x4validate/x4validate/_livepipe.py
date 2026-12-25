@@ -1024,8 +1024,8 @@ class LivePipe:
                     _no_connection_reason(self.path, window, running, loaded, deployed,
                                           minimized, not_loaded=not_loaded,
                                           ui_safe_mode_at_load=safe_mode)
-                    + (" MEASURED: a client connected and hung up during this wait, before any "
-                       "question was sent; no client stayed." if hung_up else ""))
+                    + (" All of that is about a client that STAYS. MEASURED: one connected and hung up "
+                       "during this wait, before any question was sent." if hung_up else ""))
             time.sleep(0.05)
 
     def reconnect(self) -> None:
