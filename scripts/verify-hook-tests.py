@@ -15,7 +15,8 @@ read a mutated file and shipped it.
 
   MUTATION  plant one specific defect; the NAMED test for it must go red. Requiring a
             named test, not merely "something failed", is what stops a mutation that
-            breaks the import from counting as coverage for anything.
+            breaks the import from counting as coverage for anything. A trial runs the
+            named test's class, not the whole file: the verdict reads that one test.
 
   COVERAGE  pin each predicate false -- a must-FIRE test must break; pin it true -- a
             must-NOT-fire test must break. This is how "every rule is probed both ways"
@@ -30,9 +31,8 @@ Two narrower runs, neither of which is ever a release pass:
                    names one test. A stale anchor refuses the whole gate at the start of its CI
                    run (5 of them did at the 4.1.0 candidate), so this is cheap enough for the
                    pre-push gate and the unit suite.
-  --only REGEX     the mutants whose label matches, run against their target test's class only,
-                   and no predicate pairs. For the code you just changed; exit 3 when all are
-                   caught. The whole table still runs on CI.
+  --only REGEX     the mutants whose label matches, and no predicate pairs. For the code you
+                   just changed; exit 3 when all are caught. The whole table still runs on CI.
 """
 from __future__ import annotations
 
@@ -3747,6 +3747,18 @@ def wait_for_dispatch():
         time.sleep(1)
 
 
+def trial_tests(key: str, qualified: dict) -> tuple:
+    """The unittest names one trial runs. A mutation trial runs its target test's CLASS: the verdict
+    reads only that test, and the whole file (1,289 tests, about 2 minutes on a CI runner) made 886
+    mutants cost 16 six-hour jobs. The class and not the lone method, so the test keeps the fixtures
+    and the order it has in a full run. A predicate trial runs the whole file: a pinned-false
+    predicate is probed by ANY test that breaks, so no smaller set gives the same answer."""
+    kind, _, rest = key.partition(":")
+    if kind != "mutation":
+        return ()
+    return (qualified[MUTANTS[int(rest)][3]].split(".")[0],)
+
+
 def evaluate_source(source, tests=()):
     wait_for_dispatch()
     with tempfile.TemporaryDirectory(prefix="x4-vht-case-") as td:
@@ -3836,8 +3848,8 @@ def main(argv=None) -> int:
     parser.add_argument("--check-anchors", action="store_true",
                         help="check the mutant table against the hooks, run no trial")
     parser.add_argument("--only", type=re.compile, metavar="REGEX",
-                        help="run the mutants whose label matches, each against its target test's "
-                             "class only, and no predicate pairs; exit 3, never a release pass")
+                        help="run the mutants whose label matches and no predicate pairs; "
+                             "exit 3, never a release pass")
     args = parser.parse_args(argv)
     if args.check_anchors:
         return check_anchors()
@@ -3929,7 +3941,7 @@ def main(argv=None) -> int:
         population = len(cases)
         if selected is not None:
             cases = [c for c in cases if c[0] in {"mutation:" + str(i) for i in selected}]
-            print(f"--only: {len(cases)} of {population} trials, each against its target test's class\n")
+            print(f"--only: {len(cases)} of {population} trials\n")
         # CI SHARDS (4.0.1): the whole population took ~2 h 10 m on 4 workers at 228 mutants and
         # was still running 5 h 20 m into the 360-minute job at 288 (ci/v4.0.1-rc6), because each
         # trial's hook file went 41 s -> 75 s (the PowerShell link tests start one pwsh per shape).
@@ -3968,13 +3980,10 @@ def main(argv=None) -> int:
                          and os.environ.get("RUNNER_TEMP"))):
             print("REFUSING: parallel trials require rb.py run (or a GitHub Actions runner)")
             return 2
-        def tests_of(key):
-            if selected is None:
-                return ()
-            return (qualified[MUTANTS[int(key.split(":")[1])][3]].split(".")[0],)
         with ThreadPoolExecutor(max_workers=args.workers) as pool:
             values = []
-            for result in pool.map(evaluate_source, [s for _,s in cases], [tests_of(k) for k,_ in cases]):
+            for result in pool.map(evaluate_source, [s for _,s in cases],
+                                   [trial_tests(k, qualified) for k,_ in cases]):
                 values.append(result)
                 print(f"trial {len(values)}/{len(cases)} completed", flush=True)
         results = dict(zip([key for key,_ in cases], values))
@@ -4005,7 +4014,7 @@ def main(argv=None) -> int:
             target.write_text(pristine.replace(old, new), encoding="utf-8", newline="")
             result = results["mutation:"+str(i)]
             rc, failed, ran = result["rc"], set(result["failed"]), result["ran"]
-            if ran < floor:
+            if ran < 1:     # the target's class did not run at all (an import or fixture error)
                 print(f"{label:<42} {'BROKE':<12} *** broke the suite, proves nothing ***")
                 bad += 1
             elif qualified[tgt] in failed:
