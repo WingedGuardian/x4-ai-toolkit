@@ -26,6 +26,57 @@ def _engine_order() -> list[str]:
     return sorted(NAMES, key=_loadorder.sort_key)
 
 
+def _manifest(folder: Path, dlc_id: str, *deps: str) -> None:
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "content.xml").write_text(
+        f'<content id="{dlc_id}">' + "".join(
+            f'<dependency id="{d}" version="100" optional="true"/>' for d in deps)
+        + "</content>", encoding="utf-8")
+
+
+def test_a_dlc_loads_after_the_dlc_its_manifest_names(tmp_path):
+    ext = tmp_path / "ref" / "extensions"
+    _manifest(ext / "ego_dlc_a", "ego_dlc_a", "ego_dlc_z", "ego_dlc_not_installed")
+    _manifest(ext / "ego_dlc_m", "ego_dlc_m")
+    _manifest(ext / "ego_dlc_z", "ego_dlc_z")
+    cfg = _merge.Config(reference=tmp_path / "ref")
+    assert [p.name for p in cfg.dlc_dirs()] == ["ego_dlc_m", "ego_dlc_z", "ego_dlc_a"]
+
+
+def test_the_known_dlc_keep_their_order_without_any_manifest(tmp_path):
+    # reference/ is unpacked without content.xml
+    order = ["split", "terran", "pirate", "boron", "timelines", "mini_01", "mini_02"]
+    for n in order:
+        (tmp_path / "ref" / "extensions" / f"ego_dlc_{n}").mkdir(parents=True)
+    cfg = _merge.Config(reference=tmp_path / "ref")
+    assert [p.name for p in cfg.dlc_dirs()] == [f"ego_dlc_{n}" for n in order]
+
+
+def test_a_dlc_patch_on_another_dlcs_content_applies(tmp_path):
+    # the shape that lost 10 Envoy Pack jobs: `ego_dlc_mini_02` adds after a Split job
+    ref = tmp_path / "ref"
+    files = {
+        "libraries/jobs.xml": '<jobs><job id="base"/></jobs>',
+        "extensions/ego_dlc_split/libraries/jobs.xml": '<jobs><job id="split_scout"/></jobs>',
+        "extensions/ego_dlc_mini_02/libraries/jobs.xml":
+            '<diff><add sel="/jobs/job[@id=\'split_scout\']" pos="after" silent="true">'
+            '<job id="split_envoy"/></add></diff>',
+    }
+    for rel, text in files.items():
+        (ref / rel).parent.mkdir(parents=True, exist_ok=True)
+        (ref / rel).write_text(text, encoding="utf-8")
+    res = _merge.build_effective("libraries/jobs.xml", _merge.Config(reference=ref))
+    assert res.tree.xpath("/jobs/job/@id") == ["base", "split_scout", "split_envoy"]
+
+
+def test_a_dependency_cycle_keeps_every_dlc(tmp_path):
+    ext = tmp_path / "ref" / "extensions"
+    _manifest(ext / "ego_dlc_b", "ego_dlc_b", "ego_dlc_c")
+    _manifest(ext / "ego_dlc_c", "ego_dlc_c", "ego_dlc_b")
+    cfg = _merge.Config(reference=tmp_path / "ref")
+    assert [p.name for p in cfg.dlc_dirs()] == ["ego_dlc_b", "ego_dlc_c"]
+
+
 def test_the_fixture_can_tell_the_two_orders_apart():
     assert sorted(NAMES) != _engine_order()
 

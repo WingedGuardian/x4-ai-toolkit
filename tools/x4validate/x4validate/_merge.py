@@ -77,6 +77,34 @@ def is_dlc_folder(name: str) -> bool:
     return name.lower().startswith("ego_dlc_")
 
 
+#: What each DLC's own content.xml declares (READ from the 9.00 install, 2026-12-23).
+#: Used only for a DLC whose manifest cannot be read here: `reference/` is unpacked
+#: without content.xml, so without a game install there is nothing else to ask.
+_DLC_DEPS_9_00 = {
+    "ego_dlc_split": (),
+    "ego_dlc_terran": ("ego_dlc_split",),
+    "ego_dlc_pirate": ("ego_dlc_split", "ego_dlc_terran"),
+    "ego_dlc_boron": ("ego_dlc_split", "ego_dlc_terran", "ego_dlc_pirate"),
+    "ego_dlc_timelines": ("ego_dlc_split", "ego_dlc_terran", "ego_dlc_pirate",
+                          "ego_dlc_boron"),
+    "ego_dlc_mini_01": ("ego_dlc_split", "ego_dlc_terran", "ego_dlc_pirate",
+                        "ego_dlc_boron", "ego_dlc_timelines"),
+    "ego_dlc_mini_02": ("ego_dlc_split", "ego_dlc_terran", "ego_dlc_pirate",
+                        "ego_dlc_boron", "ego_dlc_timelines", "ego_dlc_mini_01"),
+}
+
+
+def order_dlc_dirs(dirs: list[Path], reference: Path) -> list[Path]:
+    """*dirs* (DLC roots) in engine load order. The manifests come from *reference* and,
+    for the configured reference only, from the game install it mirrors."""
+    manifests = [Path(reference) / "extensions"]
+    if is_configured_reference(reference):
+        manifests.append(GAME_ROOT / "extensions")
+    by_name = {p.name: p for p in dirs}
+    return [by_name[n] for n in _loadorder.dlc_order(list(by_name), manifests,
+                                                      _DLC_DEPS_9_00)]
+
+
 def is_configured_reference(ref: Path | None) -> bool:
     """Is *ref* the reference tree this toolkit is configured for?
 
@@ -190,13 +218,11 @@ class Config:
         tree would inject content that is not part of what they asked about.
         """
         ext = self.reference / "extensions"
-        # Deterministic order; inter-DLC order is order-independent in practice
-        # (DLC diffs guard with if="not(...)"). The ENGINE's folder key on every return
-        # path: the two early returns below used a plain sort, which puts `_` before the
-        # letters (release review, finding 9).
-        dirs = (sorted((p for p in ext.iterdir()
-                        if p.is_dir() and is_dlc_folder(p.name)),
-                       key=lambda p: _loadorder.sort_key(p.name))
+        # The ENGINE's order on every return path: by the DLC's own dependencies, ties by
+        # its folder key (`order_dlc_dirs`). It was the folder key alone, on the belief
+        # that DLC order does not matter; it does (see `_loadorder.dlc_order`).
+        dirs = (order_dlc_dirs([p for p in ext.iterdir()
+                                if p.is_dir() and is_dlc_folder(p.name)], self.reference)
                 if ext.is_dir() else [])
         if not self.include_packed_dlc or not is_configured_reference(self.reference):
             return dirs
@@ -209,8 +235,8 @@ class Config:
                   and p.name.lower() not in have and _cat.is_packed(p)]
         # ONE order across both kinds (AUDIT-2026-09-24 LO-6): packed DLC used to be
         # appended AFTER every unpacked one whatever their names, a second ordering rule
-        # beside the load order. The engine's folder key is used for both.
-        return sorted(dirs + packed, key=lambda p: _loadorder.sort_key(p.name))
+        # beside the load order.
+        return order_dlc_dirs(dirs + packed, self.reference)
 
     def packed_dlc_names(self) -> set[str]:
         """Lowercased names of DLC that exist only PACKED, outside reference/.
