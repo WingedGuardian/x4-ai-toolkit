@@ -362,3 +362,13 @@ def test_a_snapshot_that_is_not_one_is_a_non_answer(install, tmp_path, capsys, b
     bad.write_bytes(body)
     assert install[1]("changed", "--since", str(bad)) == 3
     assert "bad.json" in capsys.readouterr().err
+
+
+def test_the_baseline_line_carries_the_date_of_the_baseline_file(install, tmp_path, capsys):
+    import os
+    snap = next((tmp_path / "snapshots").glob("*.json"))
+    os.utime(snap, (1_785_000_000, 1_785_000_000))
+    capsys.readouterr()
+    assert install[1]("changed", "--since", "latest") == 0
+    first = capsys.readouterr().out.splitlines()[0]
+    assert first.startswith("baseline: snapshot") and "written 2026-07-2" in first, first

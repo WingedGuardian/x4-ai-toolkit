@@ -39,6 +39,7 @@ from __future__ import annotations
 import json
 import subprocess
 import sys
+from datetime import datetime
 from pathlib import Path
 
 from x4validate import _freshness, _merge, _registry
@@ -109,6 +110,15 @@ def take_snapshot(label: str | None = None,
     return out
 
 
+def _written(path: Path) -> str:
+    """", written <date>" for a baseline file: a comparison is only as good as its older side."""
+    try:
+        when = datetime.fromtimestamp(path.stat().st_mtime)
+    except OSError:
+        return ", date unknown"
+    return f", written {when:%Y-%m-%d %H:%M}"
+
+
 def _store_fp() -> tuple[dict | None, str]:
     from x4validate import _effective
     import sqlite3
@@ -125,7 +135,7 @@ def _store_fp() -> tuple[dict | None, str]:
         return None, f"the effective store ({db}) — could not be read ({exc})"
     if stored is None:
         return None, f"the effective store ({db}) — no fingerprint recorded"
-    return stored, f"the effective store ({db})"
+    return stored, f"the effective store ({db}){_written(Path(db))}"
 
 
 def _xref_fp() -> tuple[dict | None, str]:
@@ -134,7 +144,7 @@ def _xref_fp() -> tuple[dict | None, str]:
     stored = _freshness.read_sidecar(tsv)
     if stored is None:
         return None, f"the x4xref index ({tsv}) — no fingerprint recorded"
-    return stored, f"the x4xref index ({tsv})"
+    return stored, f"the x4xref index ({tsv}){_written(_freshness._sidecar(tsv))}"
 
 
 def _snapshot_fp(path: Path) -> tuple[dict | None, str]:
@@ -144,7 +154,7 @@ def _snapshot_fp(path: Path) -> tuple[dict | None, str]:
         return None, f"snapshot {path} — unreadable ({exc})"
     if not isinstance(data, dict):
         return None, f"snapshot {path} — not a snapshot file"
-    return data, f"snapshot {path.name}"
+    return data, f"snapshot {path.name}{_written(path)}"
 
 
 def _vector(fp_desc: tuple[dict | None, str]) -> tuple[list | None, str]:
