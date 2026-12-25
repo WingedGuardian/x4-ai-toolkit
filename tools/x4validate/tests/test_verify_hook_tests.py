@@ -227,3 +227,50 @@ def test_a_refused_baseline_names_the_test_and_keeps_its_traceback():
     assert "REFUSING: baseline is not green (rc=1, ran=949, 1 failed)" in text
     assert "  TestA.test_b" in text and text.endswith("AssertionError: the reason")
     assert len(text) < 6500, "a bound: this goes to a CI log"
+
+
+# ------------------------------- a mutation trial runs its target test's class, not the whole file
+_FAKE_HOOK = "X = 1\nY = 1\n"
+_FAKE_TESTS = '''
+import unittest
+import hook_facts
+
+
+class Target(unittest.TestCase):
+    def test_x(self):
+        self.assertEqual(hook_facts.X, 1)
+
+
+class Outside(unittest.TestCase):
+    def test_y(self):
+        self.assertEqual(hook_facts.Y, 1)
+
+
+if __name__ == "__main__":
+    unittest.main()
+'''
+
+
+def test_a_mutation_trial_runs_only_its_target_class_and_a_predicate_trial_the_whole_file(monkeypatch, tmp_path):
+    """The verdict reads the named test alone, so its class is enough. A mutant that only a test in
+    ANOTHER class notices must still come back uncaught: that is a real coverage hole for the named
+    test, and the whole-file run reported it the same way."""
+    (tmp_path / "hook_facts.py").write_text(_FAKE_HOOK, encoding="utf-8")
+    (tmp_path / "test_hook_facts.py").write_text(_FAKE_TESTS, encoding="utf-8")
+    monkeypatch.setattr(vht, "HOOKS", tmp_path)
+    monkeypatch.setattr(vht, "FILES", ("hook_facts.py", "test_hook_facts.py"))
+    monkeypatch.setattr(vht, "MUTANTS", [("its own test sees it", "X = 1", "X = 2", "test_x"),
+                                         ("only another class sees it", "Y = 1", "Y = 2", "test_x")])
+    qualified = {"test_x": "Target.test_x"}
+    assert vht.trial_tests("mutation:0", qualified) == ("Target",)
+    assert vht.trial_tests("predicate:some_rule:False", qualified) == ()
+
+    caught = vht.evaluate_source("X = 2\nY = 1\n", vht.trial_tests("mutation:0", qualified))
+    assert (caught["ran"], caught["failed"]) == (1, ["Target.test_x"])
+
+    outside = "X = 1\nY = 2\n"
+    narrowed = vht.evaluate_source(outside, vht.trial_tests("mutation:1", qualified))
+    assert (narrowed["ran"], narrowed["failed"]) == (1, []), "uncaught by its named test"
+    # the twin: the mutant is real, and the whole file is what a predicate trial still runs
+    whole = vht.evaluate_source(outside, vht.trial_tests("predicate:some_rule:False", qualified))
+    assert (whole["ran"], whole["failed"]) == (2, ["Outside.test_y"])
