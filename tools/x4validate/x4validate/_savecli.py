@@ -647,6 +647,11 @@ def main(argv: list[str] | None = None) -> int:
         # rc 2, never 0: a save that could not be read is a NON-ANSWER.
         print(f"error: {exc}", file=sys.stderr)
         return 2
+    except MemoryError:
+        # Uncaught, it exits 1 like a real finding.
+        print("error: ran out of memory before finishing; this is not a result about the save. Close other "
+              "programs and run it again.", file=sys.stderr)
+        return 2
 
 
 if __name__ == "__main__":  # pragma: no cover
