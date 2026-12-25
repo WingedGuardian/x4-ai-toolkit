@@ -10,14 +10,16 @@ the three questions that actually matter for interaction analysis in one lookup:
 - ``who-calls <action>``  — every place an MD/aiscript action element appears,
   cue-edge actions (``signal_cue``, ``cancel_cue``, ...) included
 - ``who-listens <event>`` — every cue whose condition fires on an ``event_*``
-- ``cue <name>``          — where a cue is defined, signalled, and cancelled
+- ``cue <name>``          — where a cue is defined, signalled, and cancelled, or where
+  an MD ``<library>`` is defined and referred to by ``ref=``
 
 built over base + DLC + every installed mod (packed or loose). Structural containers,
 control flow (``do_if``/``do_else``/``do_elseif``/``do_all``/``do_while``/``do_for_each``
 and the generic ``check_all``/``check_any``/``check_value``/``check_age``), and
 variable/debug plumbing are excluded so the index stays about behavior, not
-bookkeeping -- the exact list is ``_SKIP_TAGS``. A SPECIFIC condition such as
-``check_object`` names what it tests, so it IS indexed, as an action.
+bookkeeping -- the exact list is ``_SKIP_TAGS``, and asking for one is refused (exit 2).
+A SPECIFIC condition such as ``check_object`` names what it tests, so it IS indexed, as
+an action.
 """
 
 from __future__ import annotations
@@ -160,7 +162,7 @@ def _parse_tsv(body: bytes, path: Path) -> list[XrefRow]:
             line = r.line_num
             if len(row) != 7:
                 raise ValueError(f'expected 7 fields, got {len(row)}')
-            if row[0] not in ('event', 'signal', 'cuedef', 'action'):
+            if row[0] not in ('event', 'signal', 'cuedef', 'libdef', 'libref', 'action'):
                 raise ValueError(f'unsupported kind {row[0]!r}')
             if not all(row[i].strip() for i in (1, 2, 3)):
                 raise ValueError('name, source and file must be nonempty')
@@ -182,7 +184,7 @@ def query(rows: list[XrefRow], kind: str, name: str) -> list[XrefRow]:
 
 
 def cue_edges(rows: list[XrefRow], cue_name: str) -> dict[str, list[XrefRow]]:
-    """All rows referencing a cue by short name (defs, signals, cancels).
+    """All rows referencing a cue or MD library by short name (defs, signals, cancels, refs).
 
     A ``cue="md.Script.Cue"`` reference is matched on its final ``.Cue`` segment,
     since signals within a script use the short name and cross-script refs qualify it.
@@ -192,8 +194,10 @@ def cue_edges(rows: list[XrefRow], cue_name: str) -> dict[str, list[XrefRow]]:
     for r in rows:
         if r.kind == "cuedef" and r.name.lower() == short:
             out["defined"].append(r)
-        elif r.kind == "signal" and r.target.rsplit(".", 1)[-1].lower() == short:
-            out[r.name].append(r)
+        elif r.kind == "libdef" and r.name.lower() == short:
+            out["library"].append(r)
+        elif r.kind in ("signal", "libref") and r.target.rsplit(".", 1)[-1].lower() == short:
+            out[r.name if r.kind == "signal" else f"{r.name} ref"].append(r)
     return dict(out)
 
 
@@ -216,7 +220,8 @@ def _fmt(r: XrefRow) -> str:
 #: cue-edge ACTION tag (`signal_cue`); its target cue is found by `cue <target>`, so a
 #: signal row is reached by name through `who-calls`, not `cue` -- mapping it to `cue`
 #: made `cue signal_cue` suggest `cue signal_cue` (AUDIT-2026-09-24 AN-8).
-_KIND_CMD = {"action": "who-calls", "event": "who-listens", "cuedef": "cue", "signal": "who-calls"}
+_KIND_CMD = {"action": "who-calls", "event": "who-listens", "cuedef": "cue", "libdef": "cue",
+             "signal": "who-calls"}
 
 #: The row kinds each query command searches by name. `who-calls` covers the cue-edge
 #: actions too: they ARE action elements, indexed as `signal` only so their `cue=`
@@ -341,6 +346,17 @@ def _hint_other_kinds(rows: list[XrefRow], name: str, asked_kind: "str | tuple[s
         print(f"    {kind:8} {n:>5} occurrence(s){suffix}")
 
 
+def _refuse_skipped_tag(name: str) -> bool:
+    """Say so when `name` is an element the index leaves out: its zero is not an absence."""
+    if name.lower() not in _SKIP_TAGS:
+        return False
+    print(f"NOT AN ANSWER: '{name}' is a script element that x4xref leaves out by design "
+          "(containers, control flow and variable plumbing), so its uses are not indexed "
+          "and a zero says nothing. Search the scripts with tools/basex/ask.py instead.",
+          file=sys.stderr)
+    return True
+
+
 @_paths.refuses_unconfigured
 @_closedpipe.quiet_exit(finish=True)
 def main(argv: list[str] | None = None) -> int:
@@ -376,8 +392,10 @@ def main(argv: list[str] | None = None) -> int:
                        help="max occurrences shown per source, 0 = no cap (default: %(default)s)")
         q.set_defaults(_kind=kind)
 
-    qc = sub.add_parser("cue", help="where a cue is defined, signalled, cancelled")
-    qc.add_argument("name", help="cue name (short or md.Script.Cue)")
+    qc = sub.add_parser("cue", help="where a cue is defined, signalled, cancelled, or an MD "
+                                    "library is defined and referred to")
+    qc.add_argument("name", help="cue or library name (short or md.Script.Name; only the "
+                                 "last part is matched)")
     qc.add_argument("--tsv", help="index path (default: dev\\_registry\\md_xref.tsv)")
 
     args = p.parse_args(argv)
@@ -518,10 +536,13 @@ def main(argv: list[str] | None = None) -> int:
         edges = cue_edges(rows, args.name)
         if not edges:
             print(f"no references to cue '{args.name}'")
+            if _refuse_skipped_tag(args.name):
+                return 2
             _hint_other_kinds(rows, args.name, "cue", tsv, ran="cue", certified=certified,
                               scope=scope)
             return absence()
-        for group in ("defined", *sorted(k for k in edges if k != "defined")):
+        first = ("defined", "library")
+        for group in (*first, *sorted(k for k in edges if k not in first)):
             if group in edges:
                 print(f"{group} ({len(edges[group])}):")
                 for r in edges[group]:
@@ -532,6 +553,8 @@ def main(argv: list[str] | None = None) -> int:
     hits = [h for k in kinds for h in query(rows, k, args.name)]
     if not hits:
         print(f"no {args._kind} '{args.name}' found in the index.")
+        if _refuse_skipped_tag(args.name):
+            return 2
         _hint_other_kinds(rows, args.name, kinds, tsv, ran=args.cmd, certified=certified,
                           scope=scope)
         return absence()
