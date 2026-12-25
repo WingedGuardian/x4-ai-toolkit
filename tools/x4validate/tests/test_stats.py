@@ -592,3 +592,26 @@ def test_a_ware_without_a_price_gets_no_price_verdict(tmp_path, capsys, price):
     assert rc == 0 and "free  [group=shields]" in out
     assert "NO PRICE" in out
     assert "CHEAPER" not in out and "percentile" not in out
+
+
+# --- x4stats macro reads the whole file --------------------------------------------
+
+def test_macro_prints_every_macro_of_a_file_under_its_name(tmp_path, capsys):
+    macro = '<macro name="{}" class="engine"><properties><thrust forward="{}"/></properties></macro>'
+    path = tmp_path / "two_macro.xml"
+    _w(path, "<macros>" + macro.format("first_macro", 10) + macro.format("second_macro", 99) + "</macros>")
+    assert _stats.main(["macro", str(path)]) == 0
+    lines = capsys.readouterr().out.splitlines()
+    assert lines.index("first_macro:") < lines.index("  thrust.forward = 10.0") \
+        < lines.index("second_macro:") < lines.index("  thrust.forward = 99.0")
+
+
+def test_macro_names_the_properties_it_did_not_descend_into(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(_stats, "MAX_PROP_DEPTH", 1)
+    path = tmp_path / "deep_macro.xml"
+    _w(path, '<macros><macro name="deep_macro"><properties><physics mass="6"><drag forward="2"/>'
+             '</physics></properties></macro></macros>')
+    assert _stats.main(["macro", str(path)]) == 0
+    cap = capsys.readouterr()
+    assert "physics.mass = 6.0" in cap.out
+    assert "NOT READ" in cap.err and "physics." in cap.err

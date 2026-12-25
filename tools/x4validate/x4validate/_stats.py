@@ -487,19 +487,45 @@ def flatten_macro_props(root: etree._Element) -> dict[str, float | str]:
     return flatten_props_of(macros[0])
 
 
+def _read_macro_file(path: Path) -> etree._Element | None:
+    try:
+        return _merge.parse_file(path)
+    except (OSError, etree.XMLSyntaxError) as exc:
+        print(f"error: cannot read {path}: {exc}", file=sys.stderr)
+        return None
+
+
 def macro_stats(path: Path) -> dict[str, float | str] | None:
-    """Flattened numeric vector for a single macro file, or None if unreadable.
+    """Flattened numeric vector for a file's FIRST macro, or None if unreadable.
 
     None, not `{}`: an empty dict is a real answer ("this file is valid XML with
     no macro properties"), and the CLI prints exactly that. Returning it for an
     unreadable file blamed the mod author for a problem on our side of the read.
     """
-    try:
-        root = _merge.parse_file(path)
-    except (OSError, etree.XMLSyntaxError) as exc:
-        print(f"error: cannot read {path}: {exc}", file=sys.stderr)
-        return None
-    return flatten_macro_props(root)
+    root = _read_macro_file(path)
+    return None if root is None else flatten_macro_props(root)
+
+
+def _cmd_macro(path: Path) -> int:
+    root = _read_macro_file(path)
+    if root is None:
+        return 2          # unreadable — already explained on stderr
+    truncated_props.clear()
+    found = [(m.get("name", ""), flatten_props_of(m)) for m in iter_macros(root)]
+    if not any(stats for _name, stats in found):
+        print("no macro properties found (not a macro file?).", file=sys.stderr)
+        return 2
+    for name, stats in found:
+        if len(found) > 1:
+            print(f"{name}:")
+        for k in sorted(stats):
+            print(f"  {k} = {stats[k]}")
+        if not stats:
+            print("  (no properties)")
+    if truncated_props:
+        print(f"NOT READ, nested deeper than {MAX_PROP_DEPTH} levels: "
+              + ", ".join(sorted(set(truncated_props))), file=sys.stderr)
+    return 0
 
 
 # --- CLI ----------------------------------------------------------------------
@@ -597,15 +623,7 @@ def main(argv: list[str] | None = None) -> int:
     args = p.parse_args(argv)
 
     if args.cmd == "macro":
-        stats = macro_stats(Path(args.file))
-        if stats is None:
-            return 2          # unreadable — already explained on stderr
-        if not stats:
-            print("no macro properties found (not a macro file?).", file=sys.stderr)
-            return 2
-        for k in sorted(stats):
-            print(f"  {k} = {stats[k]}")
-        return 0
+        return _cmd_macro(Path(args.file))
 
     # No --ext-dir: EVERY configured root (the set the engine loads); the game root
     # must still be configured -- without it there is no install to model.
