@@ -1062,12 +1062,22 @@ def _analyze_vpath(
                    if any((op.get("type") or "").startswith("@") for op in ops_at[f][cid])]
         return {f: ["set"] if f in setters else per_mod[f] for f in fs} if setters else None
 
+    def only_inserts_beside(f: str, cid: str) -> bool:
+        """True when all *f* did at this node is insert siblings next to it, and that
+        applied: a later replace or removal of the node leaves those siblings alone."""
+        return all(op.tag == "add" and op.get("pos") in ("before", "after")
+                   and not (op.get("type") or "").startswith("@")
+                   and actual_ops.get((f, id(op)), False) for op in ops_at[f][cid])
+
     # 1. diff-target node collisions
     node_to_mods: dict[str, dict[str, list[str]]] = defaultdict(dict)
     for folder, nmap in diff_targets.items():
         for cid, tags in nmap.items():
             node_to_mods[cid][folder] = tags
     for cid, per_mod in node_to_mods.items():
+        if any(t in ("replace", "remove") for tags in per_mod.values() for t in tags):
+            per_mod = {f: tags for f, tags in per_mod.items()
+                       if "supply" in tags or not only_inserts_beside(f, cid)}
         if len(per_mod) < 2:
             continue
         if all(tags == ["supply"] for tags in per_mod.values()):

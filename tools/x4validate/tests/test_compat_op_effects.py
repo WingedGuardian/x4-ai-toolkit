@@ -10,6 +10,8 @@ import contextlib
 import io
 import json
 
+import pytest
+
 from x4validate import _compat, _merge
 
 WARES = "libraries/wares.xml"
@@ -154,3 +156,54 @@ def test_an_unreadable_file_the_candidate_does_not_share_does_not_concern_it(tmp
     _w(world / "reference" / "libraries" / "jobs.xml", "<jobs/>")
     assert _run(world, "a")[0] == 0
     assert _run(world, "b")[0] == 3
+
+
+# --- inserting BESIDE a node another mod replaces or removes ----------------------
+
+_ICE = "//ware[@id='ice']"
+_BESIDE = '<add sel="{}" pos="{}"><ware id="new"/></add>'
+
+
+def _beside(pos, sel=_ICE):
+    return _diff(_BESIDE.format(sel, pos))
+
+
+def _replace_ice():
+    return _diff(f'<replace sel="{_ICE}"><ware id="ice"/></replace>')
+
+
+@pytest.mark.parametrize("pos", ["before", "after"])
+@pytest.mark.parametrize("other", [_replace_ice(), _diff(f'<remove sel="{_ICE}"/>')])
+def test_an_insert_beside_a_node_changed_later_is_no_collision(tmp_path, pos, other):
+    world = _world(tmp_path, ("a", _beside(pos)), ("b", other))
+    assert _live(world, "a", "b").xpath("//ware[@id='new']"), "the insert survives the merge"
+    rc, payload = _json(world)
+    assert rc == 0 and not _rows(payload, "HARD"), payload["collisions"]
+
+
+def test_an_insert_beside_a_node_replaced_earlier_is_no_collision(tmp_path):
+    world = _world(tmp_path, ("a", _replace_ice()), ("b", _beside("after")))
+    assert _live(world, "a", "b").xpath("//ware[@id='new']")
+    rc, payload = _json(world)
+    assert rc == 0 and not _rows(payload, "HARD"), payload["collisions"]
+
+
+def test_an_insert_beside_a_node_removed_earlier_still_fails(tmp_path):
+    """Its anchor is gone when it loads, so the insert really is lost."""
+    world = _world(tmp_path, ("a", _diff(f'<remove sel="{_ICE}"/>')), ("b", _beside("after")))
+    assert not _live(world, "a", "b").xpath("//ware[@id='new']")
+    rc, payload = _json(world)
+    assert rc == 1 and [c["winner"] for c in _rows(payload, "HARD")] == ["a"]
+
+
+def test_an_insert_inside_a_node_replaced_later_still_fails(tmp_path):
+    world = _world(tmp_path, ("a", _diff(f'<add sel="{_ICE}"><owner faction="x"/></add>')),
+                   ("b", _replace_ice()))
+    rc, payload = _json(world)
+    assert rc == 1 and len(_rows(payload, "HARD")) == 1
+
+
+def test_two_real_writers_keep_their_row_without_the_mod_inserting_beside(tmp_path):
+    world = _world(tmp_path, ("a", _replace_ice()), ("b", _beside("after")), ("c", _replace_ice()))
+    rc, payload = _json(world)
+    assert rc == 1 and [c["mods"] for c in _rows(payload, "HARD")] == [["a", "c"]]
