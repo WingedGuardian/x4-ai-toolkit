@@ -163,7 +163,7 @@ class SaveLoader:
 
     def _settle(self, world, state, journal, deadline):
         """R1: wait until the loaded world is RUNNING (or UNKNOWN: an older helper cannot say). A hung window fails
-        at once; paused, held and stopped are waited out to the deadline, which then fails naming the last reading.
+        at once; paused, held, stopped and a failed game-time read are waited out to the deadline, which then fails naming the last reading.
         x4run never unpauses, restores or sends input. Every reading is journaled (liveness.jsonl)."""
         while True:
             world.timeout = min(5.0, self._remaining(deadline))
@@ -172,7 +172,7 @@ class SaveLoader:
             with open(journal / "liveness.jsonl", "a", encoding="utf-8") as out:
                 out.write(json.dumps({"t": self.clock(), "state": reading.state, "detail": reading.detail,
                                       "raw": reading.raw}, sort_keys=True, default=str) + "\n")
-            if reading.state in _x4runlive.READY:
+            if reading.ready:
                 self._blocked = None
                 return reading
             if reading.state == _x4runlive.HUNG:

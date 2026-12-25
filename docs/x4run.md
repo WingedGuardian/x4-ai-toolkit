@@ -291,6 +291,7 @@ window's hung ("not responding") and minimized flags. The ready line names the r
 |---|---|---|
 | running | game time advanced | ready |
 | unknown | the helper cannot read game time (a build older than 59e5b06f) | ready, said as unknown, never as running |
+| unknown | the second game-time read failed, or game time went backwards | reads again until the timeout, then fails naming it |
 | paused | `pausestate` says paused | waits until the timeout, then fails naming who paused it; never unpauses |
 | held | not paused, game time did not advance | waits until the timeout, then fails naming it |
 | stopped | game time did not advance, pause state unreadable | waits until the timeout, then fails naming it |

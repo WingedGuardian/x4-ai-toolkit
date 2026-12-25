@@ -12,7 +12,8 @@ States, decided in this order:
 
   hung      the window is hung                                   x4run stops at once
   paused    pausestate says paused                               waits; x4run never unpauses
-  unknown   game time cannot be read (an older helper), or ran backwards   reported as UNKNOWN, never as running
+  unknown   game time cannot be read (an older helper)           ready, reported as UNKNOWN, never as running
+  unknown   the second read failed, or game time ran backwards   reads again until the deadline
   running   game time advanced                                   ready; the rate is reported (1.0 = normal speed)
   held      game time frozen and pausestate says NOT paused      waits, then fails naming it
   stopped   game time frozen and the pause state is unreadable   waits, then fails naming it
@@ -32,8 +33,6 @@ from dataclasses import dataclass, field
 WINDOW_S = 2.0
 
 HUNG, PAUSED, UNKNOWN, RUNNING, HELD, STOPPED = "hung", "paused", "unknown", "running", "held", "stopped"
-#: States in which x4run treats the world as ready. UNKNOWN is ready-with-a-caveat: the older helper cannot say.
-READY = (RUNNING, UNKNOWN)
 
 
 @dataclass(frozen=True)
@@ -41,6 +40,12 @@ class Reading:
     state: str
     detail: str
     raw: dict = field(default_factory=dict)
+
+    @property
+    def ready(self):
+        """Whether x4run may use the world now. UNKNOWN counts only for a helper that cannot read game time at
+        all, where waiting cannot help; one that just answered can be asked again."""
+        return self.state == RUNNING or (self.state == UNKNOWN and self.raw.get("first") is None)
 
 
 def _header(reply):
@@ -104,9 +109,11 @@ def classify(*, window, pause, first, second, host_elapsed):
         return reading(HUNG, "the game window is not responding (Windows' hung-window check)")
     if paused is True:
         return reading(PAUSED, "the game is " + _OWNER.get(owner, f"paused (owner {owner})"))
-    if first is None or second is None:
+    if first is None:
         return reading(UNKNOWN, "game time cannot be read (the helper answers no `gametime`: an older build?), "
                                 "so running and held cannot be told apart")
+    if second is None:
+        return reading(UNKNOWN, f"game time was read once ({first[0]:.3f}), but the second read failed")
     delta_game = second[0] - first[0]
     if first[1] is not None and second[1] is not None:
         delta_real, clock = second[1] - first[1], "helper"
