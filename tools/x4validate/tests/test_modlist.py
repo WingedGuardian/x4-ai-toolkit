@@ -638,3 +638,21 @@ def test_the_dashboard_lists_a_mod_with_a_classification_it_does_not_know():
     for mod_id in ("m_ready", "m_custom", "m_blank"):
         assert f"| {mod_id} |" in lanes
     assert "UNKNOWN CLASSIFICATION `custom`" in lanes
+
+
+def test_a_manifest_that_cannot_be_opened_drops_that_mod_and_the_scan_continues(
+        tmp_path, monkeypatch):
+    ext = tmp_path / "extensions"
+    for name in ("a_locked", "b_fine"):
+        (ext / name).mkdir(parents=True)
+        (ext / name / "content.xml").write_text(f'<content id="{name}"/>', encoding="utf-8")
+    real = _registry.etree.parse
+
+    def parse(source, *a, **k):
+        if "a_locked" in str(source):      # what lxml raises for a file another program holds
+            raise OSError(f"Error reading file '{source}': failed to load external entity")
+        return real(source, *a, **k)
+    monkeypatch.setattr(_registry.etree, "parse", parse)
+    found = _registry.mods("installed", [ext])
+    assert [m["id"] for m in found] == ["b_fine"]
+    assert "a_locked: content.xml could not be opened" in _registry.dropped_note(found)

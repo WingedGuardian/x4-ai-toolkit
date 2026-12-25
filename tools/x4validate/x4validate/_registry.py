@@ -663,8 +663,8 @@ def scan_installed(dirs: list[Path] | None = None,
     Folder name may differ from the manifest `id` (e.g. folder `X4CapturableXenonXL`
     has id `X4_Capturable_Xenon XL PERSONAL`) — always read the real `id` attribute.
 
-    A folder whose `content.xml` will not parse is EXCLUDED and appended to
-    *dropped*. Excluding it is almost certainly right — X4 needs that manifest to
+    A folder whose `content.xml` will not parse, or cannot be opened (another program
+    holds it), is EXCLUDED and appended to *dropped*. Excluding it is almost certainly right — X4 needs that manifest to
     load the mod at all — but doing so **silently** is not: this list is the world
     model behind Tier B, x4compat, x4stats, x4similar and x4modlist, so a mod
     vanishing from it shrinks all five at once with nothing said. Report the
@@ -701,9 +701,11 @@ def scan_installed(dirs: list[Path] | None = None,
                 continue
             try:
                 root = etree.parse(str(cxml)).getroot()
-            except etree.XMLSyntaxError as exc:
+            except (OSError, etree.XMLSyntaxError) as exc:
                 if dropped is not None:
-                    dropped.append(f"{sub.name}: content.xml will not parse ({exc})")
+                    why = ("will not parse" if isinstance(exc, etree.XMLSyntaxError)
+                           else "could not be opened")
+                    dropped.append(f"{sub.name}: content.xml {why} ({exc})")
                 continue
             mod_id = root.get("id") or sub.name
             # enabled="0"/"false" explicitly disables; absent/blank/anything else = enabled.
