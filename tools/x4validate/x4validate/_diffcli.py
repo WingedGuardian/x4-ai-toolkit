@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import argparse
 import sys
+from collections import Counter
 from pathlib import Path, PurePosixPath
 
 from x4validate import _closedpipe, __version__, _diff, _input, _paths, _scan, _threeway
@@ -71,6 +72,16 @@ def _vpath_under(typed: str, roots: list[Path]) -> str:
     return typed
 
 
+def _print_uncompared(dirs: list[Path]) -> None:
+    """How many files the comparison above says nothing about, by type."""
+    left_out = _diff.uncompared_vpaths(dirs)
+    if left_out:
+        kinds = Counter(PurePosixPath(v).suffix or "no extension" for v in left_out)
+        print(f"  not compared: {len(left_out)} file(s) that are not XML ("
+              + ", ".join(f"{n} {k}" for k, n in sorted(kinds.items(), key=lambda i: (-i[1], i[0])))
+              + "); whether they differ is not known here")
+
+
 def _fmt_summary(md: ModDiff) -> str:
     ch, ad, rm = md.changed(), md.added(), md.removed()
     lines = [f"# diff  {Path(md.old).name}  ->  {Path(md.new).name}",
@@ -100,7 +111,7 @@ def main(argv: list[str] | None = None) -> int:
         # stays; it affects how output LOOKS, never what was examined.
     p = argparse.ArgumentParser(prog="x4diff",
                                 description="Semantic XML diff between two mod versions.",
-                                epilog="exit: 0 every file compared; 1 a --file answer that is not 'no differences' "
+                                epilog="exit: 0 every XML file compared (other files are counted, never compared); 1 a --file answer that is not 'no differences' "
                                        "(not compared, or not in the comparison), or a three-way decision to make; "
                                        "2 refused (a folder does not exist); 3 answered, but some files or the "
                                        "manifest were NOT COMPARED (listed).")
@@ -143,6 +154,7 @@ def main(argv: list[str] | None = None) -> int:
     baseline = [Path(args.old)] + [Path(o) for o in args.overlay]
     md = diff_mods(baseline, Path(args.new))
     print(_fmt_summary(md))
+    _print_uncompared([*baseline, Path(args.new)])
 
     if args.file and _names_manifest(args.file):
         return _print_manifest_file(md.manifest)
@@ -270,6 +282,7 @@ def _three_way(args) -> int:
     print(f"  manifest {MANIFEST} base -> archived: {_manifest_text(r.manifest_archived)}")
     print(f"  manifest {MANIFEST} base -> current: {_manifest_text(r.manifest_current)}")
     print("    (the manifest is reported here and never classified above)")
+    _print_uncompared([*base, Path(args.old), Path(args.new)])
 
     # A rewritten vpath is a transforming step and says so. Reported BEFORE the
     # exclusions, because it is what moves a document out of them.
