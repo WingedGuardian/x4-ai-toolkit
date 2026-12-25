@@ -39,7 +39,7 @@ from pathlib import Path
 
 from lxml import etree
 
-from . import _cat, _merge, _registry, _scan
+from . import _cat, _merge, _modlist, _registry, _scan
 
 ARCHIVE_SUFFIXES = (".zip", ".7z", ".rar")
 MAX_MANIFEST_BYTES = 1024 * 1024  # a content.xml is a few KB; anything huge is not one
@@ -117,9 +117,12 @@ def _find_7z() -> str | None:
 
 
 def _run_7z(exe: str, args: list[str]) -> bytes:
-    """Run 7-Zip and return stdout, or raise with the reason. `--` keeps a name from being a switch."""
+    """Run 7-Zip and return stdout, or raise with the reason. `--` keeps a name from being a switch.
+
+    `-sccUTF-8`: without it member names are printed in the console's code page, and a name that does
+    not survive that cannot be asked for again."""
     try:
-        r = subprocess.run([exe, *args], capture_output=True, timeout=SEVENZIP_TIMEOUT_S, check=False)
+        r = subprocess.run([exe, args[0], "-sccUTF-8", *args[1:]], capture_output=True, timeout=SEVENZIP_TIMEOUT_S, check=False)
     except subprocess.TimeoutExpired as exc:
         raise ArchiveUnreadable(f"7-Zip timed out after {SEVENZIP_TIMEOUT_S} s") from exc
     except OSError as exc:
@@ -127,6 +130,14 @@ def _run_7z(exe: str, args: list[str]) -> bytes:
     if r.returncode != 0:
         raise ArchiveUnreadable(f"7-Zip exit {r.returncode}: not a readable archive")
     return r.stdout
+
+
+def _extract_7z(exe: str, path: Path, member: str) -> bytes:
+    """One listed member's bytes. 7-Zip exits 0 when a name matches nothing, so no bytes is a failed read."""
+    data = _run_7z(exe, ["e", "-so", "-spd", "--", str(path), member])
+    if not data:
+        raise ArchiveUnreadable(f"7-Zip listed {member} but extracted nothing")
+    return data
 
 
 def _read_with_7z(path: Path, exe: str | None) -> list[tuple[str, bytes]]:
@@ -139,7 +150,7 @@ def _read_with_7z(path: Path, exe: str | None) -> list[tuple[str, bytes]]:
             continue
         member = line[len("Path = "):].strip()
         if _is_manifest_member(member):
-            data = _run_7z(exe, ["e", "-so", "-spd", "--", str(path), member])
+            data = _extract_7z(exe, path, member)
             if len(data) > MAX_MANIFEST_BYTES:
                 raise ArchiveUnreadable(f"{member} is larger than a manifest should be")
             out.append((member, data))
@@ -231,7 +242,7 @@ def read_icon_lists(path: Path, sevenzip: str | None) -> tuple[dict[str, bytes],
         if hit[1] == "packed":
             packed.add(hit[0])
         else:
-            data = _run_7z(sevenzip, ["e", "-so", "-spd", "--", str(path), member])
+            data = _extract_7z(sevenzip, path, member)
             if len(data) > MAX_ICON_LIST_BYTES:
                 raise ArchiveUnreadable(f"{member} is larger than an icon list should be")
             lists[hit[0]] = data
@@ -449,13 +460,17 @@ def _version_int(value) -> int | None:
 def compare(candidate: dict, installed: dict) -> str:
     """NEWER / SAME / OLDER by manifest version, then date. UNDETERMINED if neither can decide."""
     cv, iv = _version_int(candidate.get("version")), _version_int(installed.get("version"))
-    cd, id_ = candidate.get("date") or "", installed.get("date") or ""
+    cd, id_ = (str(m.get("date") or "").strip() for m in (candidate, installed))
     if cv is not None and iv is not None and cv != iv:
         return NEWER if cv > iv else OLDER
     if not cd or not id_:
         return SAME if cv is not None and cv == iv else UNDETERMINED
     if cd != id_:
-        return NEWER if cd > id_ else OLDER
+        c_day, i_day = _modlist._parse_date(cd), _modlist._parse_date(id_)
+        if c_day is None or i_day is None:
+            return UNDETERMINED   # a date in a shape nobody can order decides nothing
+        if c_day != i_day:
+            return NEWER if c_day > i_day else OLDER
     return SAME if cv is not None and cv == iv else UNDETERMINED
 
 
@@ -481,11 +496,15 @@ def classify(member: str, manifest: dict, by_id: dict, by_folder: dict) -> tuple
 
 
 def _sort_key(row: dict) -> tuple:
-    return (_version_int(row["version"]) or -1, row["date"], row.get("uploaded") or "")
+    return (_version_int(row["version"]) or -1, _modlist._parse_date(row["date"]) or _dt.date.min,
+            row.get("uploaded") or "")
 
 
 def _registry_flags(registry_path) -> tuple[dict[str, bool], str | None]:
     """{mod id: custom_edited}, read-only. A registry that cannot be read costs the flag, not the run."""
+    where = registry_path or _registry.DEFAULT_REGISTRY
+    if where and not _registry._registry_file(Path(where)).is_file():
+        return {}, f"no registry file at {where}: the [custom] flag is unavailable"
     try:
         reg = _registry.load_registry(Path(registry_path) if registry_path else None)
     except Exception as exc:  # noqa: BLE001 - disclosed in the output as flags unavailable
@@ -709,6 +728,9 @@ def cmd_downloads(args) -> int:
     left_out = _registry.dropped_note(active)
     if left_out:
         print(f"NOT counted as active (the engine does not load it): {left_out}", file=sys.stderr)
+    assumed = _registry.model_note(active)
+    if assumed:
+        print(f"note: {assumed}", file=sys.stderr)
     if not installed:
         print("error: no installed mods were found, so nothing can be compared. "
               "Run `x4validate --paths` to see where the tool is looking.", file=sys.stderr)

@@ -37,8 +37,10 @@ exists to prevent.
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
+from datetime import datetime
 from pathlib import Path
 
 from x4validate import _freshness, _merge, _registry
@@ -109,20 +111,32 @@ def take_snapshot(label: str | None = None,
     return out
 
 
+def _written(path: Path) -> str:
+    """", written <date>" for a baseline file: a comparison is only as good as its older side."""
+    try:
+        when = datetime.fromtimestamp(path.stat().st_mtime)
+    except OSError:
+        return ", date unknown"
+    return f", written {when:%Y-%m-%d %H:%M}"
+
+
 def _store_fp() -> tuple[dict | None, str]:
     from x4validate import _effective
     import sqlite3
     db = _effective.effective_db()
     if db is None or not Path(db).is_file():
         return None, f"the effective store ({db or 'not configured'}) — NOT FOUND"
-    con = sqlite3.connect(str(db))
     try:
-        stored = _freshness.read_sqlite(con)
-    finally:
-        con.close()
+        con = sqlite3.connect(str(db))
+        try:
+            stored = _freshness.read_sqlite(con)
+        finally:
+            con.close()
+    except sqlite3.Error as exc:      # held open by another program, or not a database
+        return None, f"the effective store ({db}) — could not be read ({exc})"
     if stored is None:
         return None, f"the effective store ({db}) — no fingerprint recorded"
-    return stored, f"the effective store ({db})"
+    return stored, f"the effective store ({db}){_written(Path(db))}"
 
 
 def _xref_fp() -> tuple[dict | None, str]:
@@ -131,15 +145,17 @@ def _xref_fp() -> tuple[dict | None, str]:
     stored = _freshness.read_sidecar(tsv)
     if stored is None:
         return None, f"the x4xref index ({tsv}) — no fingerprint recorded"
-    return stored, f"the x4xref index ({tsv})"
+    return stored, f"the x4xref index ({tsv}){_written(_freshness._sidecar(tsv))}"
 
 
 def _snapshot_fp(path: Path) -> tuple[dict | None, str]:
     try:
         data = json.loads(Path(path).read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as exc:
+    except (OSError, ValueError) as exc:      # ValueError: bad JSON, or bytes that are not UTF-8
         return None, f"snapshot {path} — unreadable ({exc})"
-    return data, f"snapshot {path.name}"
+    if not isinstance(data, dict):
+        return None, f"snapshot {path} — not a snapshot file"
+    return data, f"snapshot {path.name}{_written(path)}"
 
 
 def _vector(fp_desc: tuple[dict | None, str]) -> tuple[list | None, str]:
@@ -248,7 +264,7 @@ def usn_supplement(folders: list[str]) -> list[str]:
     def _run(*args):
         try:
             return subprocess.run(["fsutil", "usn", *args], capture_output=True,
-                                  text=True, timeout=30)
+                                  text=True, errors="replace", timeout=30)
         except (OSError, subprocess.SubprocessError) as exc:
             failure.append(str(exc))
             return None
@@ -301,12 +317,29 @@ def usn_supplement(folders: list[str]) -> list[str]:
 
 # --- rendering ----------------------------------------------------------------
 
+_COMPARED = "/".join(sorted(_freshness.ENGINE_FILE_SUFFIXES))
+
+
+def scope_lines(now: list[dict]) -> list[str]:
+    """What the comparison left out, over the installed mods in *now*."""
+    compared = sum(rec["files"] for rec in now)
+    unreadable = sum(rec["unreadable"] for rec in now)
+    on_disk = sum(len(files) for rec in now
+                  for _dir, _subdirs, files in os.walk(Path(rec["root"]) / rec["folder"]))
+    lines = [f"  compared: {compared} {_COMPARED} file(s). NOT compared: "
+             f"{max(0, on_disk - compared - unreadable)} other file(s) (meshes, textures, sounds, "
+             "UI bundles, ...), so a change to one of those does not show here."]
+    if unreadable:
+        lines.append(f"  could not be read, so not compared either: {unreadable} file(s)")
+    return lines
+
+
 def render(changes: list[dict], baseline_desc: str, show_files: bool) -> list[str]:
     lines = [f"baseline: {baseline_desc}"]
     if not changes:
         lines.append("")
-        lines.append("no change: every installed mod matches the baseline, "
-                     "file-for-file.")
+        lines.append(f"no change: every installed mod's {_COMPARED} files match the "
+                     "baseline in size and time.")
         return lines
     changes = sorted(changes, key=lambda c: (_ORDER.get(c["kind"], 9),
                                              c["folder"].lower()))
@@ -380,12 +413,16 @@ def cmd_changed(args) -> int:
     ref_moved = ref_then is not None and ref_then != ref_now
     if ref_moved and not changes:
         print(f"baseline: {desc}")
+        for line in scope_lines(now):
+            print(line)
         print("")
         print("no MOD changed -- but the REFERENCE (the unpacked base game) moved since the "
               f"baseline [{ref_then} -> {ref_now}]: a game update or a re-unpack. That is "
               "what marked your artifacts stale; rebuild them.")
         return 1
     for line in render(changes, desc, getattr(args, "files", False)):
+        print(line)
+    for line in scope_lines(now):
         print(line)
     if ref_moved:
         print(f"  and the REFERENCE (the unpacked base game) also moved [{ref_then} -> {ref_now}]")

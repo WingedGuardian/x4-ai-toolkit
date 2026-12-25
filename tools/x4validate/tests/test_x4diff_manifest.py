@@ -482,3 +482,41 @@ def test_an_absolute_path_maps_to_the_innermost_compared_folder(tmp_path):
     assert _vpath_under(str(target), [outer, inner]) == "md/a.xml"
     assert _vpath_under(str(target), [inner, outer]) == "md/a.xml"
     assert _vpath_under(str(outer / "md" / "b.xml"), [outer, inner]) == "md/b.xml"
+
+
+# --- files with no XML to compare ----------------------------------------------------------
+
+def _lua(mod: Path, body: str) -> Path:
+    (mod / "ui").mkdir()
+    (mod / "ui" / "x.lua").write_text(body, encoding="utf-8")
+    return mod
+
+
+@pytest.mark.parametrize("three_way", [False, True])
+def test_files_that_are_not_XML_are_counted_as_not_compared(tmp_path, capsys, three_way):
+    old = _lua(_mod(tmp_path, "old"), "return 1")
+    new = _lua(_mod(tmp_path, "new"), "return 2")
+    (new / "logo.dds").write_bytes(b"x")
+    rc, out = _run(capsys, old, new, *(["--base", old] if three_way else []))
+    assert rc == 0, out
+    assert "not compared: 2 file(s) that are not XML (1 .dds, 1 .lua)" in out, out
+
+
+def test_packed_files_that_are_not_XML_are_counted_and_their_catalog_is_not(tmp_path, capsys):
+    old, new = _mod(tmp_path, "old"), _mod(tmp_path, "new")
+    (new / "ext_01.cat").write_text("ui/x.lua 3 0 900150983cd24fb0d6963f7d28e17f72\n", encoding="utf-8")
+    (new / "ext_01.dat").write_bytes(b"abc")
+    _rc, out = _run(capsys, old, new)
+    assert "not compared: 1 file(s) that are not XML (1 .lua)" in out, out
+
+
+def test_XML_only_folders_print_no_not_compared_line(tmp_path, capsys):
+    _rc, out = _run(capsys, _mod(tmp_path, "old"), _mod(tmp_path, "new", price="2"))
+    assert "not compared" not in out, out
+
+
+def test_exit_0_is_not_described_as_every_file_compared(capsys):
+    with pytest.raises(SystemExit):
+        _diffcli.main(["--help"])
+    text = " ".join(capsys.readouterr().out.split())
+    assert "0 every XML file compared" in text and "0 every file compared" not in text

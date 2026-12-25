@@ -344,3 +344,30 @@ def test_the_search_default_registry_is_the_private_one_not_the_machines(monkeyp
     doc = json.loads(out)
     assert rc == 0 and doc["registry"] == {"status": "checked", "active_mods": 0,
                                            "active_without_nexus_id": 0}, doc["registry"]
+
+
+def test_search_verify_and_the_worklist_say_when_the_installed_mods_were_scanned(
+        monkeypatch, capsys, tmp_path):
+    regp = _registry_file(tmp_path, [("m1", 1001, "pinned", True, False)])
+    reg = _registry.load_registry(regp)
+    reg["meta"]["generated"] = "2026-11-14T04:00Z"
+    _registry.save_registry(reg, regp)
+    _serve(monkeypatch, [_node(1001)])
+    cli = ("--registry", str(regp))
+    assert "2026-11-14T04:00Z" in _run(capsys, *cli, "search", "x")[1]
+    doc = json.loads(_run(capsys, *cli, "search", "x", "--json")[1])
+    assert doc["installed_mods_scanned"] == "2026-11-14T04:00Z"
+    assert "2026-11-14T04:00Z" in _run(capsys, *cli, "verify")[1]
+    _run(capsys, *cli, "dashboard")
+    assert "2026-11-14T04:00Z" in (regp.parent / "WORKLIST.md").read_text(encoding="utf-8")
+
+
+def test_an_installed_mod_marked_ignored_is_named_not_shown_as_new(monkeypatch, capsys, tmp_path):
+    reg = _registry_file(tmp_path, [("junk_mod", 1005, "exact", True, True),
+                                    ("gone_mod", 1006, "exact", False, True)])
+    _serve(monkeypatch, [_node(1005), _node(1006)])
+    _rc, out, _ = _run(capsys, "--registry", str(reg), "search", "x")
+    line = {i: next(ln for ln in out.splitlines() if ln.lstrip().startswith(f"[{i}]"))
+            for i in (1005, 1006)}
+    assert "[installed, marked ignored: junk_mod]" in line[1005] and "[new]" not in line[1005]
+    assert "[new]" in line[1006], "ignored but no longer on disk is not installed"

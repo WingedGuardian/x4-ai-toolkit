@@ -22,6 +22,7 @@ from pathlib import Path
 from lxml import etree
 from ruamel.yaml import YAML
 from ruamel.yaml.comments import CommentedMap, CommentedSeq
+from ruamel.yaml.error import YAMLError
 
 from x4validate import _paths
 
@@ -292,7 +293,7 @@ class ModList(list):
     ``.notes`` holds what is NOT an exclusion but still makes the modelled set or
     order an assumption: an UNMEASURED root (the Steam Workshop root, or an
     unconfigured folder beside another root), a dependency id matched only ignoring
-    case, and -- appended by `_loadorder.compute_load_order` when it orders this list
+    case, a configured profile that could not be read (scope "active"), and -- appended by `_loadorder.compute_load_order` when it orders this list
     -- a duplicate id or folder, a dependency cycle, an unmeasured cross-root pass.
     Kept apart from ``.dropped`` because :func:`left_out` reads every ``.dropped``
     record as "this folder was left out"; :func:`model_note` renders them.
@@ -424,14 +425,20 @@ def mods(scope: str, dirs: list[Path] | None = None,
     # rules decide what else the engine would then leave out (a mod that requires one of them). Exact ids; the
     # caller resolves names. Applied after the profile read so it also holds when the profile is unreadable.
     off = {str(i) for i in (without or ())}
+    notes: list[str] = []
     try:
         prof = dict(ingest_content_xml())
-    except (OSError, etree.XMLSyntaxError):
+    except (OSError, etree.XMLSyntaxError) as exc:
         # silent-ok: FAIL OPEN, and deliberately. No readable profile means we
         # cannot know what is switched off; treating every mod as enabled matches
         # the registry's documented "absent = enabled" convention and keeps this
-        # from quietly EMPTYING the world model on a machine with no profile.
+        # from quietly EMPTYING the world model on a machine with no profile. A
+        # profile that IS configured was expected to answer, so that case is noted.
         prof = {}
+        if PROFILE_CONTENT is not None:
+            notes.append(f"the profile {PROFILE_CONTENT} could not be read "
+                         f"({type(exc).__name__}), so a mod switched off there is modelled "
+                         "as ON unless its own manifest disables it")
     prof.update({i: False for i in off})
     seen = {d["id"].lower() for d in dlc}
     for sub in _reference_dlc_dirs(dlc_config):
@@ -439,7 +446,6 @@ def mods(scope: str, dirs: list[Path] | None = None,
         if entry["id"].lower() not in seen:
             seen.add(entry["id"].lower())
             dlc.append(entry)
-    notes: list[str] = []
     active = _active_filter(installed, prof, dlc, sink, notes)
     if dropped is not None:
         dropped.extend(sink)
@@ -658,8 +664,8 @@ def scan_installed(dirs: list[Path] | None = None,
     Folder name may differ from the manifest `id` (e.g. folder `X4CapturableXenonXL`
     has id `X4_Capturable_Xenon XL PERSONAL`) — always read the real `id` attribute.
 
-    A folder whose `content.xml` will not parse is EXCLUDED and appended to
-    *dropped*. Excluding it is almost certainly right — X4 needs that manifest to
+    A folder whose `content.xml` will not parse, or cannot be opened (another program
+    holds it), is EXCLUDED and appended to *dropped*. Excluding it is almost certainly right — X4 needs that manifest to
     load the mod at all — but doing so **silently** is not: this list is the world
     model behind Tier B, x4compat, x4stats, x4similar and x4modlist, so a mod
     vanishing from it shrinks all five at once with nothing said. Report the
@@ -696,9 +702,11 @@ def scan_installed(dirs: list[Path] | None = None,
                 continue
             try:
                 root = etree.parse(str(cxml)).getroot()
-            except etree.XMLSyntaxError as exc:
+            except (OSError, etree.XMLSyntaxError) as exc:
                 if dropped is not None:
-                    dropped.append(f"{sub.name}: content.xml will not parse ({exc})")
+                    why = ("will not parse" if isinstance(exc, etree.XMLSyntaxError)
+                           else "could not be opened")
+                    dropped.append(f"{sub.name}: content.xml {why} ({exc})")
                 continue
             mod_id = root.get("id") or sub.name
             # enabled="0"/"false" explicitly disables; absent/blank/anything else = enabled.
@@ -802,16 +810,41 @@ def _registry_file(path: Path) -> Path:
     return path / REGISTRY_FILENAME if path.is_dir() else path
 
 
+class RegistryFileError(ValueError):
+    """The registry or its WORKLIST.md exists and could not be read or written.
+
+    The message names the file. `x4modlist` prints it and exits 2: exit 1 there means the
+    mods have findings, and a damaged file says nothing about the mods."""
+
+
+def _checked_registry(data, path: Path) -> CommentedMap:
+    """*data* as loaded from *path*, or a RegistryFileError if it has not a registry's shape."""
+    if not isinstance(data, dict):
+        raise RegistryFileError(f"{path} is not a registry: its top level is not a mapping")
+    if not isinstance(data.get("mods") or [], list):
+        raise RegistryFileError(f"{path} is not a registry: `mods` is not a list")
+    for n, row in enumerate(data.get("mods") or [], 1):
+        if not isinstance(row, dict) or not row.get("id"):
+            raise RegistryFileError(f"{path}: entry {n} under `mods` has no id")
+    return data
+
+
 def load_registry(path: Path | None = None) -> CommentedMap:
     path = _registry_file(path or require(
         DEFAULT_REGISTRY, "the registry location",
         "set X4_MODS (or X4_REGISTRY), or pass --registry"))
     if path.is_file():
-        with open(path, encoding="utf-8") as f:
-            data = _yaml.load(f)
+        try:
+            with open(path, encoding="utf-8") as f:
+                data = _yaml.load(f)
+        except (OSError, ValueError, YAMLError) as exc:
+            raise RegistryFileError(f"the registry {path} could not be read "
+                                    f"({type(exc).__name__}): {exc}") from exc
         if data is not None:
-            data.setdefault("mods", CommentedSeq())
-            data.setdefault("meta", CommentedMap())
+            _checked_registry(data, path)
+            for key, empty in (("mods", CommentedSeq()), ("meta", CommentedMap())):
+                if data.get(key) is None:      # absent, or written with nothing after the colon
+                    data[key] = empty
             migrate(data)  # add identity-provenance fields; promotes nothing
             return data
     return _new_registry()
@@ -1049,6 +1082,12 @@ def not_installed(reg: CommentedMap) -> list:
             if not m["auto"].get("installed") and not m["human"].get("ignored")]
 
 
+def ingested_on(reg: CommentedMap) -> str:
+    """When the installed mods were last scanned into *reg*. Anything the registry says about
+    what is installed is as old as this."""
+    return (reg.get("meta") or {}).get("generated") or "an unrecorded date"
+
+
 def generate_dashboard(reg: CommentedMap) -> str:
     mods = [m for m in reg["mods"] if _active(m)]
     ignored = sum(1 for m in reg["mods"] if m["human"].get("ignored"))
@@ -1057,7 +1096,8 @@ def generate_dashboard(reg: CommentedMap) -> str:
     build = reg.get("meta", {}).get("game_build") or "?"
     lines = ["# Phase-A Worklist (generated)\n",
              f"**Game build {build}** · {total} installed mods "
-             f"({ignored} ignored) · {done} done\n",
+             f"({ignored} ignored) · {done} done · installed mods scanned "
+             f"{ingested_on(reg)}\n",
              f"```\nprogress  {_bar(done, total)}  {done}/{total}\n```\n"]
 
     counts = unverified_summary(reg)
@@ -1124,7 +1164,12 @@ def generate_dashboard(reg: CommentedMap) -> str:
     by_class: dict[str, list] = {}
     for m in mods:
         by_class.setdefault(m["auto"].get("classification", "untriaged"), []).append(m)
-    for key, title in _LANES:
+    # A class this tool does not know (written by hand, or by another version) gets a section
+    # of its own, so the sections always add up to the total in the header.
+    known = {key for key, _title in _LANES}
+    other = [(key, f"❔ UNKNOWN CLASSIFICATION `{key}` (not one this tool sets)")
+             for key in sorted(by_class.keys() - known, key=str)]
+    for key, title in [*_LANES, *other]:
         group = by_class.get(key, [])
         if not group:
             continue
@@ -1168,5 +1213,12 @@ def write_dashboard(reg: CommentedMap, path: Path | None = None) -> Path:
         DEFAULT_REGISTRY, "the registry location",
         "set X4_MODS (or X4_REGISTRY), or pass --registry")).parent / "WORKLIST.md")
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(generate_dashboard(reg), encoding="utf-8")
+    text = generate_dashboard(reg)
+    try:
+        path.write_text(text, encoding="utf-8")
+    except OSError as exc:
+        raise RegistryFileError(
+            f"{path} could not be written ({exc.strerror or type(exc).__name__}). It is only the page "
+            "made from the registry: close the program that holds it, then run "
+            "`x4modlist dashboard`") from exc
     return path

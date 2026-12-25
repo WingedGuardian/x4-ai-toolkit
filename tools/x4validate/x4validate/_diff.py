@@ -39,7 +39,7 @@ from pathlib import Path
 
 from lxml import etree
 
-from x4validate import _paths, _compat, _merge, _input, _scan
+from x4validate import _cat, _paths, _compat, _merge, _input, _scan
 from x4validate import __version__
 
 
@@ -47,6 +47,21 @@ def mod_xml_vpaths(mod_dir: Path) -> dict[str, str]:
     """lower(vpath) -> real vpath for a mod's XML (packed + loose). content.xml dropped:
     `compare_manifests` is what looks at that one."""
     return _compat._mod_xml_paths(mod_dir)
+
+
+def uncompared_vpaths(dirs: list[Path]) -> set[str]:
+    """lower(vpath) of every file in *dirs*, loose or packed, that x4diff never opens.
+
+    Lua, textures, meshes and the rest have no XML to compare. A catalog whose members are
+    read is not listed itself; one the reader skips (a version catalog) is."""
+    out: set[str] = set()
+    for d in dirs:
+        read = {MANIFEST} | mod_xml_vpaths(d).keys()
+        for cat in _cat._iter_mod_cats(d):
+            read |= {cat.name.lower(), cat.with_suffix(".dat").name.lower()}
+        out |= {f.relative_to(d).as_posix().lower() for f in d.rglob("*") if f.is_file()} - read
+        out |= {v.lower() for v in _cat.mod_vfs(d, xml_only=False, packed_only=True)} - read
+    return out
 
 
 def read_vpath(mod_dir: Path, vpath: str) -> etree._Element | None:
