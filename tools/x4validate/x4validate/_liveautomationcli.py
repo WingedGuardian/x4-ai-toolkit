@@ -58,11 +58,20 @@ def main(argv=None, *, open_pipe=None, connect=None):
         print("WRITE: one previously prepared action; no automatic retry on lost reply.",file=sys.stderr)
     receipt=None
     dispatch_returned=False
+    def dispatched():
+        """Whether any attempt, this one or an earlier one, reserved the dispatch of this request."""
+        try:
+            return (args.journal/"actions"/_id(args.request_id)/"dispatch.json").exists()
+        except (ActionRefused,OSError,ValueError):
+            return False  # silent-ok: an invalid id never had a dispatch; an unreadable journal was refused above
     def failed(status,exc):
         report=dict(status=status,reason=str(exc))
         if args.operation=="execute":
+            acted=dispatched()
+            if acted and status!="UNKNOWN":
+                report["reason"]+="; this request was already dispatched and may have acted: use status"
             report.update(request_id=args.request_id,journal=str(args.journal),
-                          returned_receipt=receipt,may_have_acted=(status=="UNKNOWN"))
+                          returned_receipt=receipt,may_have_acted=(status=="UNKNOWN" or acted))
         print(json.dumps(report,sort_keys=True,allow_nan=False))
         return 3 if status=="UNKNOWN" else 2
     try:
