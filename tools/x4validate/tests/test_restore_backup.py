@@ -57,20 +57,14 @@ def test_backup_lookup_is_literal_and_cannot_escape(tmp_path):
 
 
 def test_documented_shell_entry_restores_literal_odd_names(tmp_path):
-    import os, subprocess, sys
-    from test_install_over_existing import _bash
-    bash = _bash()
-    if not bash:
-        pytest.skip("Git Bash unavailable: shell entry not exercised")
     backups = tmp_path / ".claude/backups"
     backups.mkdir(parents=True)
     name = "old [snapshot] '&.txt"
     (backups / name).write_bytes(b"old")
     dest = tmp_path / "current [file] '&.txt"
     dest.write_bytes(b"new")
-    env = dict(os.environ, CLAUDE_PROJECT_DIR=tmp_path.as_posix(), RESTORE="1", X4_PYTHON=sys.executable)
-    result = subprocess.run([bash, str(SCRIPT.with_suffix('.sh')), name, dest.as_posix()],
-                            capture_output=True, text=True, env=env)
+    # Every inherited X4_* path is dropped: with X4_TOOLKIT set, this would restore from a real backup folder.
+    result = _shell(tmp_path, name, dest.as_posix(), CLAUDE_PROJECT_DIR=tmp_path.as_posix(), RESTORE="1")
     assert result.returncode == 0, result.stdout + result.stderr
     assert "preserved and verified" in result.stdout
     assert dest.read_bytes() == b"old"
