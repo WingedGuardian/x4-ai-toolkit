@@ -1986,6 +1986,46 @@ def _missing_from_store(pairs: list[tuple[str, str]]) -> list[str] | None:
         con.close()
 
 
+def _harvest_rc(asked: int, errored: int, out) -> int:
+    """Exit code of a harvest that recorded at least one value: 3 if any question failed."""
+    if not errored:
+        return 0
+    print(f"\n  INCOMPLETE: {errored} of {asked} question(s) failed and are recorded as a "
+          f"NON-ANSWER, not as something the engine lacks.", file=out)
+    return 3
+
+
+class _KeepAnswersIfLost:
+    """Asks through *lp*. Once the channel is lost, every later question is a failed reply.
+
+    A harvest records a `LiveQueryDegraded` cell by cell and carries on, so reporting the loss
+    that way keeps the answers already collected, accounts for the rest, and sends nothing
+    more. A channel that never answered at all still raises `LiveQueryUnavailable`: there is
+    nothing to keep.
+    """
+
+    def __init__(self, lp, command: str) -> None:
+        self._lp, self._command = lp, command
+        self._answered = self._lost = False
+
+    def ask(self, verb: str, *args: str):
+        from . import _livepipe
+
+        if self._lost:
+            raise _livepipe.LiveQueryDegraded("not asked: the channel was already lost")
+        try:
+            reply = self._lp.ask(verb, *args)
+        except _livepipe.LiveQueryUnavailable as exc:
+            if not self._answered:
+                raise
+            self._lost = True
+            print(f"{self._command}: channel lost, keeping the answers so far: {exc}",
+                  file=sys.stderr)
+            raise _livepipe.LiveQueryDegraded(f"channel lost: {exc}") from exc
+        self._answered = True
+        return reply
+
+
 def cmd_groundtruth(pipe: str | None, timeout: float, out_file: str | None = None,
                     out=None, with_ramp: bool = False, macros_file: str | None = None,
                     contents: bool = False) -> int:
@@ -2083,6 +2123,7 @@ def cmd_groundtruth(pipe: str | None, timeout: float, out_file: str | None = Non
         if with_ramp:
             _ramp_over(lp, out)
             print("", file=out)
+        lp = _KeepAnswersIfLost(lp, "groundtruth")
         print(f"harvesting over {path}", file=out)
         print(f"{len(targets)} macros ({source}) x ({len(fields)} derived + 1 all-fields"
               f"{', with --contents' if contents else ''})\n", file=out)
@@ -2201,7 +2242,7 @@ def cmd_groundtruth(pipe: str | None, timeout: float, out_file: str | None = Non
         print("\nNOTHING was harvested. This does not say the engine reports no "
               "derived values - it says the harvest did not work.", file=out)
         return 2
-    return 0
+    return _harvest_rc(asked, errored, out)
 
 
 
@@ -2547,6 +2588,7 @@ def cmd_harvest(pipe: str | None, timeout: float, out_file: str | None = None,
 
     with _live_open(pipe, timeout) as lp:
         print(f"harvesting over {lp.path}\n", file=out)
+        lp = _KeepAnswersIfLost(lp, "harvest")
 
         # 1. BUILD GATE. If the game is not running the file on disk, nothing after
         #    this describes the code we think we are measuring.
@@ -2691,7 +2733,7 @@ def cmd_harvest(pipe: str | None, timeout: float, out_file: str | None = None,
         print("\nNOTHING was harvested. That does not say the engine answers nothing "
               "- it says the harvest did not work.", file=out)
         return 2
-    return 0
+    return _harvest_rc(counts["asked"], counts["errored"], out)
 
 
 @_paths.refuses_unconfigured
