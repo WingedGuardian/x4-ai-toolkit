@@ -2532,6 +2532,10 @@ def _harvest_ask(lp, rows, counts, section, key, verb, *args):
         return None
     if r.status == "OK":
         rows.append((section, key, r.payload))
+        # The helper reports a field whose read raised as this text in an OK reply.
+        if len(r.fields) == 1 and r.payload.endswith("=<read failed>"):
+            counts["errored"] += 1
+            return None
         # AN OK REPLY IS NOT AN ANSWER. MEASURED in game 2026-08-30: a field the
         # engine has never heard of returns status OK with the value `nil`
         # (`component <id> __no_such_field_zq` -> "__no_such_field_zq=nil"). Counting
@@ -2673,6 +2677,7 @@ def cmd_harvest(pipe: str | None, timeout: float, out_file: str | None = None,
                 print(f"  fields.{label:<7} SKIPPED (no id)", file=out)
                 continue
             got = 0
+            errored_before = counts["errored"]
             for name in COMPONENT_FIELDS:
                 r = _harvest_ask(lp, rows, counts, f"fields.{label}", name,
                                  "component", oid, name)
@@ -2681,8 +2686,10 @@ def cmd_harvest(pipe: str | None, timeout: float, out_file: str | None = None,
                 # two channels, which is worse than either number alone.
                 if r is not None and not r.payload.endswith("=nil"):
                     got += 1
+            failed = counts["errored"] - errored_before
             print(f"  fields.{label:<7} {got}/{len(COMPONENT_FIELDS)} with a REAL "
-                  f"value ({len(COMPONENT_FIELDS) - got} nil)", file=out)
+                  f"value ({len(COMPONENT_FIELDS) - got - failed} nil, {failed} failed)",
+                  file=out)
 
         # 7. A per-object flag census in the player's own sector.
         if sector:

@@ -29,3 +29,13 @@ def test_in_a_ship_every_field_is_asked(tmp_path, monkeypatch):
     _, out, text, first_id = _harvest(tmp_path, monkeypatch, onfoot('"1046331ULL"'))
     assert first_id == "1046331ULL"
     assert text.count("\nfields.ship\t") == len(_livecli.COMPONENT_FIELDS), out
+
+
+def test_a_failed_field_read_is_an_error_not_a_real_value(tmp_path, monkeypatch):
+    runtime = onfoot('"1046331ULL"')
+    runtime.execute('GetComponentData = function() error("simulated read failure") end')
+    rc, out, text, _ = _harvest(tmp_path, monkeypatch, runtime)
+    total = len(_livecli.COMPONENT_FIELDS)
+    assert "\nfields.ship\thull\thull=<read failed>\n" in text, text[:600]
+    assert f"fields.ship    0/{total} with a REAL value (0 nil, {total} failed)" in out, out
+    assert rc == 3, out
