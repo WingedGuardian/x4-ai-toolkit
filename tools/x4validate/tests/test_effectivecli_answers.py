@@ -1,0 +1,74 @@
+"""x4effective query commands must not hand back a smaller answer that looks complete.
+
+Each case builds a real store (or merges a real tree) from a small synthetic install and asks
+through the CLI.
+"""
+
+from __future__ import annotations
+
+import pytest
+
+from x4validate import _effective, _effectivecli, _merge
+
+REGIONS = "libraries/region_definitions.xml"
+
+
+def _w(path, text):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+
+
+def _engine(name, thrust):
+    return (f'<macros><macro name="{name}" class="engine"><properties>'
+            f'<thrust forward="{thrust}"/></properties></macro></macros>')
+
+
+@pytest.fixture
+def install(tmp_path, monkeypatch):
+    ref, ext = tmp_path / "reference", tmp_path / "extensions"
+    _w(ref / "libraries" / "wares.xml", """<wares>
+      <ware id="one"><production time="5"/></ware>
+      <ware id="two"><production method="default" time="6"/><production method="xen" time="7"/></ware>
+      <ware id="gone"/></wares>""")
+    _w(ref / REGIONS, "<regions><region name='base'/></regions>")
+    _w(ref / "assets" / "props" / "engines" / "macros" / "engine_a_macro.xml",
+       _engine("engine_a_macro", 100))
+    mods = {
+        "aaa_setter": {"libraries/wares.xml":
+                       "<diff><replace sel=\"//ware[@id='one']/production/@time\">9</replace></diff>",
+                       REGIONS: "<diff><add sel='/regions'><region name='modded'/></add></diff>"},
+        "bbb_remover": {"libraries/wares.xml": "<diff><remove sel=\"//ware[@id='gone']\"/></diff>"},
+        "ccc_script_only": {"md/x.xml": "<mdscript name='X'><cues/></mdscript>"},
+    }
+    for folder, files in mods.items():
+        _w(ext / folder / "content.xml", f'<content id="{folder}" name="{folder}" version="1"/>')
+        for vpath, text in files.items():
+            _w(ext / folder / vpath, text)
+    monkeypatch.setattr(_effective._registry, "ingest_content_xml", lambda *a, **k: [])
+    monkeypatch.setattr(_effective._registry, "default_installed_dirs", lambda: [ext])
+    return ref, ext
+
+
+@pytest.fixture
+def ask(install, tmp_path, capsys):
+    ref, ext = install
+    db = tmp_path / "eff.sqlite"
+    _effective.build(_merge.Config(reference=ref), db, dirs=[ext], kinds=("ware", "macro"))
+    capsys.readouterr()
+
+    def run(*argv):
+        rc = _effectivecli.main(["--db", str(db), *argv])
+        cap = capsys.readouterr()
+        return rc, cap.out, cap.err
+    return run
+
+
+# --- dump: one file, however its path is written ----------------------------------
+
+@pytest.mark.parametrize("spelling", [REGIONS, REGIONS.replace("/", "\\"), "/" + REGIONS])
+def test_dump_applies_the_mods_whatever_the_slashes(install, tmp_path, capsys, spelling):
+    rc = _effectivecli.main(["--db", str(tmp_path / "unused.sqlite"), "dump", spelling,
+                             "--reference", str(install[0]), "--chain"])
+    out = capsys.readouterr().out
+    assert rc == 0
+    assert "modded" in out and "aaa_setter" in out.splitlines()[0], out

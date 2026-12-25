@@ -1099,6 +1099,9 @@ def dlc_owned_vpath(vpath: str, sources: list[str], dlc_folders: set[str]) -> st
 
 
 def _cmd_dump(args) -> int:
+    # The spelling `_merge.build_effective` reads. The mod lookup below compares paths as
+    # text, so a backslash found the game's file but none of the mods that patch it.
+    args.vpath = args.vpath.replace("\\", "/").lstrip("/")
     cfg = _merge.Config(reference=Path(args.reference))
     mods = active_mods()
     # Not in the tree below, correctly -- and NAMED, or a value only that mod sets
