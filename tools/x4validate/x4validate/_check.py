@@ -3165,22 +3165,27 @@ def check_script_validation_scope(mod_dir: Path, config: _merge.Config,
     permanently, clearable only by paying the ~102s compile every run, converts it
     from "investigate" into "ignore" -- a check that floods is worse than no check.
 
-    TWO populations, reported separately, because the ADVICE differs. Direct
-    children of `md/` and `aiscripts/` are fixable by `--update`. A nested
-    cross-mod patch is not: both halves of `_xsd.validate_mod` filter
-    `count("/") != 1`, so nothing validates those at all. Counting them into a
-    "run --update" message would have made the number complete and the advice
-    FALSE -- worse than the under-count it replaced.
+    THREE populations, reported separately, because the ADVICE differs:
+
+    * a complete script directly under `md/` or `aiscripts/`: the required-attribute
+      class ran, and `--update` runs the rest;
+    * a `<diff>` directly there: neither the required-attribute pass nor `--update`
+      rules on what a patch adds, so naming `--update` would be false advice;
+    * a nested cross-mod patch: nothing ran, and `--update` validates it through its
+      merged result (`_xsd.validate_nested_scripts`).
     """
     prefixes = tuple(f"{s}/" for s in _xsd.SCRIPT_DIRS)
     unreadable: list[_scan.Unreadable] = []
-    top = nested = other = 0
-    for vpath, _root in _scan.iter_mod_xml(mod_dir, lambda v: True, unreadable):
+    top = patches = nested = other = 0
+    for vpath, root in _scan.iter_mod_xml(mod_dir, lambda v: True, unreadable):
         low = vpath.lower()
         if not low.endswith(".xml") or low == "content.xml":
             continue
         if low.startswith(prefixes):
-            top += 1
+            if root.tag == "diff":
+                patches += 1
+            else:
+                top += 1
         elif _xsd.strip_nesting(vpath).startswith(prefixes):
             nested += 1          # a cross-mod script patch (CLAUDE.md #6)
         else:
@@ -3195,25 +3200,23 @@ def check_script_validation_scope(mod_dir: Path, config: _merge.Config,
             f"and is COMPLETE, but the 'element not expected' class - where element "
             f"ORDERING errors live - and the schema-strict advisories were not. "
             f"Those need the ~102s schema compile: {remedy}")
+    if patches:
+        report.skip(
+            "script-schema-patch",
+            f"{patches} md/aiscripts <diff> patch file(s): what they add was NOT "
+            f"checked against the script schema, required attributes included, and "
+            f"`--update` does not check it either")
     if nested:
-        # A SEPARATE statement, because the advice differs. Both halves of
-        # `_xsd.validate_mod` filter `count("/") != 1` -- direct children only, and
-        # deliberately, so the loose and packed halves cover the same population.
-        # A nested cross-mod script patch is therefore validated by NOTHING, and
-        # telling the caller to run `--update` would be false advice. MEASURED
-        # 2026-08-27: 15 such files across 7 mods, every one a `<diff>`.
         # "only payload" belongs on THIS branch too. A mod whose sole payload is a
         # nested patch never reaches the branch above, so without this it is never
-        # told that nothing was examined -- and it is the stronger case, since not
-        # even `--update` would examine it. Caught by a prediction that disagreed:
-        # 17 reported where 18 were expected.
+        # told that nothing was examined.
         n_only = ("; they are this mod's only payload, so nothing that can fail "
-                  "was examined" if not (top or other) else "")
+                  "was examined" if not (top or patches or other) else "")
         report.skip(
             "script-schema-nested",
             f"{nested} nested cross-mod script patch(es) at `extensions/<target>/"
-            f"md|aiscripts/` are NOT VALIDATED BY ANYTHING - not by this run, and "
-            f"not by `--update` either, which checks direct children only{n_only}")
+            f"md|aiscripts/` were NOT validated by this run; {remedy} validates them "
+            f"through the merged script{n_only}")
 
     # The same gap one surface along, found by sweeping for the SHAPE rather than
     # by tripping over it: `check_effective_schema` validates merged data files
@@ -3263,11 +3266,14 @@ def check_required_attrs(mod_dir: Path, config: _merge.Config,
     prefixes = tuple(f"{s}/" for s in _xsd.SCRIPT_DIRS)
     unreadable: list[_scan.Unreadable] = []
     reported: set[tuple[str, int, str]] = set()
-    files = 0
+    files = patches = 0
     for vpath, root in _scan.iter_mod_xml(
             mod_dir,
             lambda v: v.lower().startswith(prefixes) and v.lower().count("/") == 1,
             unreadable):
+        if root.tag == "diff":
+            patches += 1   # required_attr_findings does not rule on a patch: never "checked"
+            continue
         files += 1
         for f in _xsd.required_attr_findings(root, vpath, lib):
             key = (vpath, f.line, f.message)
@@ -3282,10 +3288,14 @@ def check_required_attrs(mod_dir: Path, config: _merge.Config,
     # that ship no scripts is noise -- and noise is what trains people to stop
     # reading the notes. A mod with no script files gets no script commentary,
     # here or from check_script_validation_scope.
+    patch_note = f"{patches} <diff> patch file(s) NOT checked, a patch is not a script"
     if not files:
+        if patches:
+            report.notes.append(f"required-attrs: 0 script file(s) checked; {patch_note}")
         return reported
     report.notes.append(
         f"required-attrs: {files} script file(s) checked without compiling a schema "
+        + (f"({patch_note}) " if patches else "") +
         f"({len(reported)} gating breakage(s)); "
         f"{_xsd.ambiguous_element_names(str(lib / 'md.xsd'))} element name(s) are declared with "
         f"conflicting requirements and use the INTERSECTION, so they can only "
@@ -3745,7 +3755,8 @@ def validate(
             report.notes.append(
                 "--xsd-fast: skipped the compiled-schema pass (~100-122s). The "
                 "required-attribute class is COMPLETE FOR DIRECT CHILDREN of md/ "
-                "and aiscripts/; what is skipped is the advisory set, the "
+                "and aiscripts/ that are whole scripts, not <diff> patches; what is "
+                "skipped is the advisory set, the "
                 "'element not expected' class, the merged data-file schema pass "
                 "(check_effective_schema), and nested cross-mod script patches, "
                 "which only the compiled pass reaches. See NOT CHECKED above.")
