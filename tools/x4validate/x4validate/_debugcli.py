@@ -21,9 +21,9 @@ set. `crosscheck` reports three buckets, and the one that matters most is
 blind spot in the validator, and folding it into a total would hide it.
 
 **3. Subsystem errors name an ENTITY, not a mod.** `[JobEngine] ... JobID: 'x'`
-says a job could not spawn; it never says whose job it is. Attribution is
-therefore a SEARCH against the effective store, and must be reported as a search —
-with its denominator — rather than as a lookup that quietly returns nothing.
+says a job could not spawn; it never says whose job it is. `triage` therefore prints
+the entity names and stops there: finding the mod behind one is a separate search
+(`x4effective who-sets`), which this tool does not run.
 
 What this does NOT do, stated so the scope message can say it: it classifies, it
 never fixes, and it never edits a mod. Which buckets are *benign* stays a dated
@@ -36,6 +36,7 @@ from __future__ import annotations
 
 import collections
 import json
+import os
 import re
 import shutil
 import sys
@@ -70,6 +71,9 @@ class OpComparison:
     both: list[str] = field(default_factory=list)
     predicted_only: list[str] = field(default_factory=list)
     observed_only: list[str] = field(default_factory=list)
+    #: Predicted ops carrying silent="true": the engine skips them without a log line, so
+    #: their absence from the log says nothing.
+    silent_only: list[str] = field(default_factory=list)
     observed_total: int = 0
     predicted_total: int = 0
 
@@ -78,11 +82,15 @@ class OpComparison:
         return not self.predicted_only and not self.observed_only
 
 
-def compare_ops(observed: list[str], predicted: list[str]) -> OpComparison:
+def compare_ops(observed: list[str], predicted: list[str],
+                silent: set[str] | frozenset[str] = frozenset()) -> OpComparison:
+    """*silent* names the predicted keys whose every op is silent (`silent_ops`)."""
     o, p = collections.Counter(observed), collections.Counter(predicted)
+    unlogged = p.keys() - o.keys()
     return OpComparison(
         both=sorted(o.keys() & p.keys()),
-        predicted_only=sorted(p.keys() - o.keys()),
+        predicted_only=sorted(unlogged - set(silent)),
+        silent_only=sorted(unlogged & set(silent)),
         observed_only=sorted(o.keys() - p.keys()),
         observed_total=sum(o.values()),
         predicted_total=sum(p.values()),
@@ -150,19 +158,36 @@ def predicted_ops(report) -> list[str]:
     first, and **raise** on anything unreadable, because a silent skip here does
     not lose a row, it invents one somewhere else.
     """
+    return [key for key, _silent in _predictions(report)]
+
+
+def silent_ops(report) -> set[str]:
+    """The predicted keys whose every op is silent="true". One loud op is enough to expect
+    a log line, so a key shared with one is left out."""
+    rows = _predictions(report)
+    return {key for key, _silent in rows} - {key for key, silent in rows if not silent}
+
+
+#: The note x4validate puts after the selector of a silent op.
+_SILENT = re.compile(r"\(silent\)(?:\s*\[if= passed:.*\])?\s*$")
+
+
+def _predictions(report) -> list[tuple[str, bool]]:
+    """(op key, is it silent) for every cardinality failure x4validate reports."""
     out = []
     for f in getattr(report, "findings", []):
         if f.category != "sel":
             continue
         vpath = getattr(f, "vpath", "") or ""
         structured = getattr(f, "sel", "")
+        silent = _SILENT.search(f.message) is not None
         if structured:
-            out.append(op_key(vpath, structured))
+            out.append((op_key(vpath, structured), silent))
             continue
         for rx in _SEL_SHAPES:
             m = rx.search(f.message)
             if m:
-                out.append(op_key(vpath, m.group("sel")))
+                out.append((op_key(vpath, m.group("sel")), silent))
                 break
         else:
             # Not every "sel"-category finding IS a cardinality failure — invalid
@@ -281,7 +306,7 @@ def archive(log: Path, dest_dir: Path, config=None) -> Path:
         "sha256": hashlib.sha256(data).hexdigest(),
     }
     try:
-        text = out.read_text(encoding="utf-8", errors="replace")
+        text = _debuglog.decode_log(data)
         parsed = _debuglog.parse_log_text(text)
         cfg = config
         if cfg is None:
@@ -360,8 +385,31 @@ _SECTIONS = (
     ("mod", "BY MOD (engine named a file the mod owns)"),
     ("script", "BY SCRIPT (resolves to a mod via its name= attribute)"),
     ("subsystem", "BY SUBSYSTEM (engine named an ENTITY, not a mod)"),
-    ("index", "INDEX LAYER"),
+    ("index", "INDEX LAYER (a macro or component no index entry defines)"),
 )
+
+#: Entity names printed per subsystem. An index miss is a broken reference, so all are.
+_TOP_ENTITIES = 3
+
+
+def _entity_lines(entries: list[_debuglog.DebugError]) -> list[str]:
+    """The entities behind one subsystem or index row, most frequent first."""
+    names = collections.Counter((e.entity_kind or e.lookup_kind, e.entity or e.lookup)
+                                for e in entries if e.entity or e.lookup)
+    ranked = sorted(names.items(), key=lambda kv: (-kv[1], kv[0]))
+    shown = ranked if any(e.lookup for e in entries) else ranked[:_TOP_ENTITIES]
+    lines = [f"{n} x {kind + ' ' if kind else ''}'{name}'" for (kind, name), n in shown]
+    if len(ranked) > len(shown):
+        kinds = {kind for (kind, _name), _n in ranked}
+        lines.append(f"... and {len(ranked) - len(shown)} more "
+                     f"{kinds.pop() + ' ' if len(kinds) == 1 and '' not in kinds else ''}name(s)")
+    return lines
+
+
+def _refuse_unreadable(log: Path, why: str) -> int:
+    print(f"x4debug: {log} could not be read ({why}) -- nothing was examined, so this is "
+          "not a clean log.", file=sys.stderr)
+    return 2
 
 
 def triage(log: Path, out=None) -> int:
@@ -370,7 +418,9 @@ def triage(log: Path, out=None) -> int:
     # harness, a redirect) is written past rather than into. The bug is invisible in
     # normal use and makes the output untestable, which is worse.
     out = sys.stdout if out is None else out
-    text = log.read_text(encoding="utf-8", errors="replace")
+    text, unreadable = _debuglog.read_log(log)
+    if unreadable is not None:
+        return _refuse_unreadable(log, unreadable)
     parsed = _debuglog.parse_log_text(text)
     new_game = _is_new_game(text)
     mtime = datetime.fromtimestamp(log.stat().st_mtime)
@@ -387,9 +437,10 @@ def triage(log: Path, out=None) -> int:
     w(f"  {parsed.coverage_note()}")
     w()
 
-    groups: collections.Counter = collections.Counter()
+    members: dict[tuple[str, str], list[_debuglog.DebugError]] = collections.defaultdict(list)
     for e in parsed.entries:
-        groups[_bucket(e)] += 1
+        members[_bucket(e)].append(e)
+    groups = collections.Counter({key: len(es) for key, es in members.items()})
 
     for kind, title in _SECTIONS:
         rows = sorted(((lbl, n) for (k, lbl), n in groups.items() if k == kind),
@@ -399,6 +450,8 @@ def triage(log: Path, out=None) -> int:
         w(f"  {title}")
         for lbl, n in rows:
             w(f"    {n:6d}  {lbl}")
+            for line in _entity_lines(members[(kind, lbl)]) if kind in ("subsystem", "index") else ():
+                w(f"              {line}")
         w(f"    {sum(n for _, n in rows):6d}  = subtotal")
         w()
 
@@ -462,7 +515,8 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     sub = p.add_subparsers(dest="cmd", required=True)
 
-    pt = sub.add_parser("triage", help="bucket and attribute every [=ERROR=] line")
+    pt = sub.add_parser("triage", help="bucket every [=ERROR=] line by mod, script or subsystem, "
+                                       "and name the entities the engine named")
     pt.add_argument("log", nargs="?", help="debug.txt (default: $X4_DEBUGLOG / $X4_PROFILE)")
 
     pc = sub.add_parser(
@@ -492,6 +546,9 @@ def main(argv: list[str] | None = None) -> int:
         return triage(log)
 
     if args.cmd == "baseline":
+        _text, unreadable = _debuglog.read_log(log)
+        if unreadable is not None:
+            return _refuse_unreadable(log, unreadable)
         dest = Path(args.dest) if args.dest else _default_archive_dir()
         try:
             already = find_archived(log.read_bytes(), dest)
@@ -534,7 +591,9 @@ def main(argv: list[str] | None = None) -> int:
 def _crosscheck_cmd(args, log: Path) -> int:
     from . import _check, _merge
 
-    mod = Path(args.mod)
+    # The folder NAME is what the engine logs, and `.` has none. Not `resolve()`: a mod
+    # deployed as a link is logged under the link's name, not its target's.
+    mod = Path(os.path.abspath(args.mod))
     if not mod.is_dir():
         print(f"x4debug: not a mod directory: {mod}", file=sys.stderr)
         return 2
@@ -568,7 +627,7 @@ def _crosscheck_cmd(args, log: Path) -> int:
         print("  Fix: add the message's shape to _SEL_SHAPES in _debugcli.py, or "
               "populate Finding.sel at the site that emits it.", file=sys.stderr)
         return 4
-    r = compare_ops(observed, predicted)
+    r = compare_ops(observed, predicted, silent_ops(report))
 
     print(f"x4debug crosscheck  {mod.name}  (tier {args.tier})")
     print(f"  engine skipped   : {r.observed_total} op(s), {len(set(observed))} distinct")
@@ -582,6 +641,13 @@ def _crosscheck_cmd(args, log: Path) -> int:
         print(f"      {sel}")
     if len(r.predicted_only) > 10:
         print(f"      ... and {len(r.predicted_only) - 10} more")
+    if r.silent_only:
+        print(f"  not comparable   : {len(r.silent_only)}  "
+              "(silent=\"true\": the engine skips these without a log line)")
+        for sel in r.silent_only[:10]:
+            print(f"      {sel}")
+        if len(r.silent_only) > 10:
+            print(f"      ... and {len(r.silent_only) - 10} more")
     print(f"  OBSERVED ONLY    : {len(r.observed_only)}  "
           "(the engine skipped it and we never predicted it — a VALIDATOR BLIND SPOT)")
     for sel in r.observed_only[:20]:
@@ -603,9 +669,9 @@ def _crosscheck_cmd(args, log: Path) -> int:
     # installed looks like, and the counts cannot tell those apart.
     # `gates/oracle_reverse.py` draws the same line for the same reason; rc 2 is
     # this toolkit's NON-ANSWER.
-    if not r.observed_total and not r.predicted_total:
+    if not r.observed_total and not r.predicted_only:
         print("\nREFUSING: this log records no skipped op for " + mod.name
-              + " and we predicted\n  none, so nothing was compared. That is not "
+              + " and we predicted\n  none it would log, so nothing was compared. That is not "
               "agreement with the engine — it\n  is also what a log from a session "
               "where " + mod.name + " was never loaded\n  looks like. Confirm the log "
               "covers a launch with this mod enabled\n  (`x4debug triage` names what "

@@ -482,3 +482,23 @@ def test_cli_exit_follows_the_share_of_pairs_answered(tmp_path, monkeypatch, cap
     assert _similarity.main(args) == rc
     report = json.loads(capsys.readouterr().out)
     assert report["coverage"]["total"] == missing + 1 and report["coverage"]["unresolved"] == missing
+
+
+@pytest.mark.parametrize("broken,rc", [(True, 3), (False, 0)])
+def test_an_inventory_run_with_an_unreadable_macro_exits_3(tmp_path, monkeypatch, capsys, broken, rc):
+    """--help promises exit 3 when macro files were not compared. The one readable ship scores."""
+    _, put = fixture(tmp_path)
+    from x4validate import _effective
+    monkeypatch.setattr(_effective, "active_mods", lambda scan: [])
+    put("assets/units/size_s/macros/ship_a_macro.xml",
+        '<macros><macro name="ship_a_macro" class="ship_s"><component ref="hull"/>'
+        '<properties><hull max="1"/><purpose primary="fight"/></properties></macro></macros>')
+    if broken:
+        put("assets/units/size_s/macros/ship_b_macro.xml", "<macros><macro name='ship_b_macro'>")
+    (tmp_path/"ext").mkdir()
+    code = _similarity.main(["--reference", str(tmp_path), "--ext-dir", str(tmp_path/"ext"),
+                             "--geometry", "assets/ship_macro.xml", "--geometry-samples", "128",
+                             "--geometry-json"])
+    report = json.loads(capsys.readouterr().out)
+    assert report["coverage"]["scored"] == 1 and len(report["unreadable_inventory"]) == broken
+    assert code == rc

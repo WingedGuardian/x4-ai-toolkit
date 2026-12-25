@@ -27,6 +27,7 @@ nothing per component is kept.
 """
 from __future__ import annotations
 
+import difflib
 import fnmatch
 import gzip
 import re
@@ -41,7 +42,7 @@ from . import _savecli
 #: The keys `--by` accepts, in the order the help lists them.
 KEYS = ("macro", "owner", "class", "parent-class", "parent-macro", "station-macro")
 
-#: Station-module component classes, for `--parent-class @module`. MEASURED 2026-11-06 as the
+#: Station-module component classes, for `--class`/`--parent-class @module`. MEASURED 2026-11-06 as the
 #: `class=` values of macros under assets/structures (base + DLC) that are station modules:
 #: buildmodule, connectionmodule, defencemodule, dockarea, habitation, pier, processingmodule,
 #: production, radar, storage, ventureplatform, welfaremodule.
@@ -79,18 +80,35 @@ def parse_by(text: str) -> list[str]:
     return keys
 
 
-def expand_parent(patterns) -> list[str]:
+def expand_classes(patterns, flag: str = "--parent-class") -> list[str]:
+    """*patterns* with each `@` alias replaced by its classes; an unknown alias is refused."""
     out: list[str] = []
     for p in patterns:
         if p.startswith("@"):
             if p.lower() not in ALIASES:
-                raise CensusArgumentError(f"--parent-class: unknown alias {p}; known: {', '.join(ALIASES)}")
+                raise CensusArgumentError(f"{flag}: unknown alias {p}; known: {', '.join(ALIASES)}")
             out.extend(ALIASES[p.lower()])
         else:
             out.append(p)
     if not out:
-        raise CensusArgumentError("--parent-class needs at least one class pattern")
+        raise CensusArgumentError(f"{flag} needs at least one class pattern")
     return out
+
+
+def unknown_classes(patterns, seen: set[str]) -> list[str]:
+    """One line per `--class` pattern that no class in the save matches, with the nearest names:
+    a zero for it may be a misspelling rather than something the save lacks."""
+    lines = []
+    for p in patterns or ():
+        if any(map(_Glob(expand_classes([p], "--class")), seen)):
+            continue
+        word = p.lower().strip("*?@")
+        near = [c for c in sorted(seen) if word and word in c.lower()] or difflib.get_close_matches(
+            word, sorted(seen), n=5)
+        lines.append(f"no component in this save has class {p}"
+                     + (f"; nearest: {', '.join(near[:8])}" if near else
+                        f"; it holds {len(seen)} other classes (list them with --by class)"))
+    return lines
 
 
 class _Glob:
@@ -119,6 +137,7 @@ class CensusResult:
     matched: int = 0
     no_class: int = 0           # components with no class= (never class-matched), over ALL seen
     no_macro: int = 0           # of MATCHED components, those with no macro=
+    classes: set = field(default_factory=set)   # every distinct class= over ALL seen
     owner_inherited: int = 0    # of MATCHED components, those whose owner came from an ancestor
     scanned_bytes: int = 0
 
@@ -127,8 +146,9 @@ def census(path: Path, *, classes=None, owners=None, macros=None, parent_classes
            parent_anywhere: bool = False, by=("macro",)) -> CensusResult:
     """Stream *path* and count matching components grouped by *by*. Raises SaveUnreadable."""
     by = list(by)
-    want_class, want_owner, want_macro = _Glob(classes), _Glob(owners), _Glob(macros)
-    is_parent = _Glob(expand_parent(parent_classes) if parent_classes else DEFAULT_PARENT)
+    want_class = _Glob(expand_classes(classes, "--class") if classes else None)
+    want_owner, want_macro = _Glob(owners), _Glob(macros)
+    is_parent = _Glob(expand_classes(parent_classes) if parent_classes else DEFAULT_PARENT)
     need_parent = "parent-class" in by or "parent-macro" in by
     need_station = "station-macro" in by
     res = CensusResult()
@@ -157,7 +177,9 @@ def census(path: Path, *, classes=None, owners=None, macros=None, parent_classes
         inherited = False
         if not own and stack:
             own, inherited = stack[-1][2], bool(stack[-1][2])
-        if not cls:
+        if cls:
+            res.classes.add(cls)
+        else:
             res.no_class += 1
         lc = cls.lower()
         if (cls or not want_class.patterns) and want_class(cls) and want_owner(own) and want_macro(macro):
@@ -222,11 +244,14 @@ def cmd_census(path: Path, *, classes, owners, macros, parent_classes, parent_an
     from . import _scan
 
     out = sys.stdout if out is None else out
-    parents = expand_parent(parent_classes) if parent_classes else list(DEFAULT_PARENT)
+    parents = expand_classes(parent_classes) if parent_classes else list(DEFAULT_PARENT)
     res = census(path, classes=classes, owners=owners, macros=macros, parent_classes=parents,
                  parent_anywhere=parent_anywhere, by=by)
     rows = ordered(res.groups)
+    unknown = unknown_classes(classes, res.classes)
     if as_json:
+        for line in unknown:
+            print(f"note: {line}", file=sys.stderr)
         doc = {
             "schema": "x4save.census/1",
             "save": str(path),
@@ -254,8 +279,13 @@ def cmd_census(path: Path, *, classes, owners, macros, parent_classes, parent_an
         print(f"  parent     nearest ancestor of class {','.join(parents)}, searched {stop}", file=out)
     if not res.matched:
         print(f"NO MATCH: 0 of {res.seen:,} components matched {filt} over {res.scanned_bytes:,} "
-              "decompressed bytes -- the whole save was read, so this is an absence, not a non-answer",
+              "decompressed bytes" + ("" if unknown else
+                                      " -- the whole save was read, so this is an absence, not a non-answer"),
               file=out)
+        others = ", ".join(e for e in _savecli._REF_ELEMENTS if e != "component")
+        print(f"  Only <component> elements are counted: macros on {others} elements are not", file=out)
+        for line in unknown:
+            print(f"  {line}", file=out)
         if res.no_class:
             print(f"  {res.no_class:,} component(s) had no class= and can never match --class", file=out)
         return 1
@@ -268,6 +298,8 @@ def cmd_census(path: Path, *, classes, owners, macros, parent_classes, parent_an
     print("  " + _scan.count_line(len(shown), len(rows), "groups"), file=out)
     print(f"\n  {res.matched:,} of {res.seen:,} components matched, over {res.scanned_bytes:,} decompressed bytes",
           file=out)
+    for line in unknown:
+        print(f"  {line}", file=out)
     # 4.1.1 review B5: say what actually happened to them. Under --class none can match, so none is grouped.
     if classes:
         fate = "never matched by --class, so none is in the groups above"
