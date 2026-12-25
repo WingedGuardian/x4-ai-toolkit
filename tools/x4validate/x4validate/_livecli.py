@@ -21,8 +21,9 @@ TWO RULES THIS CLI EXISTS TO KEEP, both learned expensively elsewhere:
     is the same category error as reading `Collision.winner` as an owner (#18). The
     scope is therefore explicit and printed in the output.
 
-A dump that is missing, stale or malformed exits 2 or 3 and never 0: "I could not
-ask" must not look like "there is no disagreement".
+A dump that is missing or malformed exits 2 or 3 and never 0: "I could not ask" must not
+look like "there is no disagreement". An OLD dump is not detected: `dump`, `extensions` and
+`errors` print when the file was written, and judging that date is the reader's.
 
 THE LEGACY WRITE HALF. `pause` and `unpause` each have their own subcommand
 (`WRITE_VERBS`). Journaled actions use the separate experimental `automation`
@@ -62,6 +63,17 @@ def _load(path: str | None):
     return _livedump.load(Path(path) if path else None)
 
 
+def _say_source(path: str | None, out) -> None:
+    """Name the file a report was read from and when it was written: the dump itself holds no
+    date, and nothing here checks whether mods or the game changed since."""
+    src = Path(path) if path else _livedump.uidata_path()
+    try:
+        written = f"{datetime.datetime.fromtimestamp(src.stat().st_mtime):%Y-%m-%d %H:%M}"
+    except OSError as exc:
+        written = f"at an unknown time ({exc})"
+    print(f"dump from {src}, file written {written}", file=out)
+
+
 # --------------------------------------------------------------------------- dump
 
 def cmd_dump(path: str | None, out=None) -> int:
@@ -70,8 +82,7 @@ def cmd_dump(path: str | None, out=None) -> int:
     # reconfigure() -- and any caller redirecting output -- would be ignored.
     out = sys.stdout if out is None else out
     d = _load(path)
-    src = Path(path) if path else _livedump.uidata_path()
-    print(f"dump from {src}", file=out)
+    _say_source(path, out)
     print(f"  probe    {d.header.get('probe', '(unnamed)')} "
           f"schema={d.header.get('schema', '?')}", file=out)
     print(f"  captured {d.header.get('elapsed', '?')} s after the menus loaded", file=out)
@@ -124,6 +135,7 @@ def cmd_extensions(path: str | None, scope: str, out=None) -> int:
     enabled = [e for e in mods if e.get("enabled") == "true"]
     assert len(ego) + len(mods) == len(ext)
 
+    _say_source(path, out)
     # The probe caps its own list and declares the cut: EXT_TRUNCATED <omitted> <total>.
     # The names it left out are not in the dump, so nothing can be said about them.
     cut = d.one("EXT_TRUNCATED")
@@ -212,6 +224,7 @@ def cmd_errors(path: str | None, limit: int, out=None) -> int:
         return _fmt_rc(f"the probe could not read the error log: {' '.join(st[1:])}", 3)
 
     total = st[2] if len(st) > 2 else "?"
+    _say_source(path, out)
     print(f"engine error log at capture time: {total} errors", file=out)
     print(f"  the probe emitted {len(rows)} of them "
           f"({' '.join(st[3:]) if len(st) > 3 else 'no cap declared'})", file=out)

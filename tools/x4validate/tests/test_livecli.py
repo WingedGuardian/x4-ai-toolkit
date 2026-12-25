@@ -98,6 +98,22 @@ def test_dump_prints_the_kind_census_and_states_no_remainder(tmp_path, capsys):
     assert "SCOPE" in out, "must say what it did NOT capture"
 
 
+@pytest.mark.parametrize("cmd", ["dump", "extensions", "errors"])
+def test_every_dump_report_prints_the_date_of_the_file_it_read(tmp_path, monkeypatch, capsys, cmd):
+    """The dump carries only 'N s after the menus loaded', so a month-old capture read as current."""
+    import os
+
+    rows = [*good_rows(1)[:-1], ["ERR_STATUS", "OK", "0"], ["END", "5"]]
+    path = write(tmp_path, uidata(rows))
+    written = 1_760_000_000
+    os.utime(path, (written, written))
+    monkeypatch.setattr(C._registry, "mods", lambda scope: [{"id": "mod_0"}])
+    C.main(["--file", path, cmd])
+    out = capsys.readouterr().out
+    assert path in out, out
+    assert C.datetime.datetime.fromtimestamp(written).strftime("%Y-%m-%d %H:%M") in out, out
+
+
 def test_errors_without_an_ERR_STATUS_row_is_rc3_not_an_empty_log(tmp_path):
     """No ERR_STATUS means the probe never asked. That is not 'zero errors'."""
     rows = [["HDR", "s=1"], ["EXT", "m"], ["END", "3"]]
