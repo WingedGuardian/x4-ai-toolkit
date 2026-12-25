@@ -43,7 +43,8 @@ being tested (a fresh lxml parse of the same file, not the tool's own index):
 Targets are discovered from the local install; nothing is named.
 
 Run:  uv run python gates/tool_properties.py [--samples=N]
-Exit: 0 all properties hold, 1 any violation.
+Exit: 0 all properties hold, 1 any violation, 2 no violation but some check could
+      not run.
 """
 from __future__ import annotations
 
@@ -91,7 +92,7 @@ def note(ok: bool, label: str, detail: str = "") -> None:
 
 def skip(label: str, reason: str) -> None:
     """A check that COULD NOT RUN. Printed as SKIP, recorded, and it makes the gate
-    return 3 -- never 0.
+    return 2 -- never 0.
 
     Three sites called `note(True, ..., "SKIPPED: ...")`, which prints an `ok` line and
     never touches `failures`, so the gate printed "All properties hold." and returned 0
@@ -100,8 +101,8 @@ def skip(label: str, reason: str) -> None:
     applies to everything else it measures" -- and three places did not apply it.
     Prose was true; the code was not.
 
-    rc 3 rather than rc 1 because these are ENVIRONMENTAL (no store on a CI runner),
-    not defects. `scripts/run-gates.sh` already has the could-not-run bucket and will
+    rc 2 rather than rc 1 because these are ENVIRONMENTAL (no store on a CI runner),
+    not defects. `scripts/run-gates.sh` counts 2, and only 2, as could-not-run and will
     report NOT A CLEAN SWEEP, which is the honest answer."""
     print(f"  SKIP  {label}  {reason}")
     skips.append(f"{label}: {reason}")
@@ -780,8 +781,8 @@ def check_mod_scope_agreement() -> None:
     denominator guards.
 
     Agreeing today is not the property worth checking; agreeing BY CONSTRUCTION
-    is. So this compares the two sets element-wise, and a stale or absent artifact
-    SKIPS with a reason rather than passing.
+    is. So this compares the two sets element-wise. No store at all SKIPS with a reason;
+    freshness is not asked, so a STALE artifact shows up as a difference and FAILS.
     """
     import json
     import sqlite3
@@ -891,7 +892,7 @@ def main() -> int:
             print(f"  - {k}")
         print("Every property that RAN held. That is not the same as all of them "
               "holding.")
-        return 3
+        return 2
     print("All properties hold.")
     return 0
 

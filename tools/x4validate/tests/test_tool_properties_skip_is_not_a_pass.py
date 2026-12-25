@@ -11,9 +11,9 @@ same rule this file applies to everything else it measures." It did not apply it
 three places. The prose was true and the code was not, which is the same shape as
 `_merge.overlay_root` swallowing four lines above the branch forbidding it.
 
-rc 3 rather than rc 1 because these are ENVIRONMENTAL (a CI runner has no effective
-store), not defects. `scripts/run-gates.sh` already buckets could-not-run separately
-and reports NOT A CLEAN SWEEP.
+rc 2 rather than rc 1 because these are ENVIRONMENTAL (a CI runner has no effective
+store), not defects. `scripts/run-gates.sh` counts 2 as could-not-run and reports NOT A
+CLEAN SWEEP; any other non-zero code, 3 included, counts as a failed gate.
 """
 from __future__ import annotations
 
@@ -52,9 +52,23 @@ def test_a_skip_is_recorded_separately_from_a_pass(tp):
 
 def test_a_skip_does_NOT_reach_the_failures_list(tp):
     """The twin against over-correction: turning skips into failures would make every
-    CI runner red for an environmental absence, which is why rc 3 exists."""
+    CI runner red for an environmental absence, which is why skips have their own rc."""
     tp.skip("some property", "no artifact")
     assert tp.failures == []
+
+
+@pytest.mark.parametrize("violation, rc", [(False, 2), (True, 1)])
+def test_a_run_with_a_skipped_check_exits_2_unless_a_property_failed(tp, monkeypatch, capsys,
+                                                                     violation, rc):
+    """run-gates.sh reads 2 as could-not-run and everything else but 0 as FAIL."""
+    for name in vars(tp).copy():
+        if name.startswith("check_"):
+            monkeypatch.setattr(tp, name, lambda: None)
+    monkeypatch.setattr(tp, "check_x4similar", lambda: tp.skip("some property", "no artifact"))
+    if violation:
+        monkeypatch.setattr(tp, "check_x4diff", lambda: tp.note(False, "a violation"))
+    assert tp.main() == rc
+    capsys.readouterr()
 
 
 def test_note_still_records_a_real_failure(tp):
