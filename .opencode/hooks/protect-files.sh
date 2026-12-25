@@ -275,25 +275,28 @@ fi
 # BLOCK was reached. A whitelist decided on text the filesystem does not resolve that
 # way is a whitelist for a different file.
 _NP="${_X4_BATCH_NP:-$(x4_norm "$FILE_PATH")}"
+# ...and the same path RESOLVED through its links (memoised, so it costs nothing here): a junction
+# or symlink changes the name a file is written under, never the file that is written.
+x4_canon_memo "$FILE_PATH"; _CP="$_X4_CANON_RESULT"
 # H1 (v4.0 release review): a HOST SESSION TRANSCRIPT is written by the host alone. The save
 # guard reads the user's typed save approvals from it, so an agent write there could forge
 # one -- and `*.claude/projects/*` is whitelisted below for the memory notes beside it.
-case "$_NP" in
-  */.claude/projects/*.jsonl|*/.codex/sessions/*.jsonl)
-    deny "BLOCKED: $FILE_PATH is a host session transcript. The host alone writes it, and the save guard reads the user's typed save approvals from it -- an agent edit could forge one. Leave it to the host."; return 0 ;;
-esac
 # M1: the same trees RELOCATED by the host's own variables ($CLAUDE_CONFIG_DIR/projects,
 # $CODEX_HOME/sessions). Only paid when a variable is set and the path ends in .jsonl.
-case "$_NP" in
-  *.jsonl)
-    for _tv in "${CLAUDE_CONFIG_DIR:+$CLAUDE_CONFIG_DIR/projects}" "${CODEX_HOME:+$CODEX_HOME/sessions}"; do
-      [ -n "$_tv" ] || continue
-      _tn="$(x4_norm "$_tv")" || _X4_CANON_ERROR=1
-      case "$_NP" in
-        "${_tn%/}"/*) deny "BLOCKED: $FILE_PATH is a host session transcript (relocated tree). The host alone writes it, and the save guard reads the user's typed save approvals from it -- an agent edit could forge one. Leave it to the host."; return 0 ;;
-      esac
-    done ;;
-esac
+for _tp in "$_NP" "$_CP"; do
+  case "$_tp" in
+    */.claude/projects/*.jsonl|*/.codex/sessions/*.jsonl)
+      deny "BLOCKED: $FILE_PATH is a host session transcript. The host alone writes it, and the save guard reads the user's typed save approvals from it -- an agent edit could forge one. Leave it to the host."; return 0 ;;
+    *.jsonl)
+      for _tv in "${CLAUDE_CONFIG_DIR:+$CLAUDE_CONFIG_DIR/projects}" "${CODEX_HOME:+$CODEX_HOME/sessions}"; do
+        [ -n "$_tv" ] || continue
+        _tn="$(x4_norm "$_tv")" || _X4_CANON_ERROR=1
+        _tin=0; case "$_tp" in "${_tn%/}"/*) _tin=1 ;; esac
+        x4_under "$FILE_PATH" "$_tv" && _tin=1
+        [ "$_tin" = 1 ] && { deny "BLOCKED: $FILE_PATH is a host session transcript (relocated tree). The host alone writes it, and the save guard reads the user's typed save approvals from it -- an agent edit could forge one. Leave it to the host."; return 0; }
+      done ;;
+  esac
+done
 # 4.2.0 review 4 (MEASURED): the DEPLOYED guard scripts and their support files, in ANY tree. The
 # `*.claude/hooks/*` write whitelist dated from v1.0 (9dc393c6), when the game root's .claude/ was
 # where the toolkit itself was developed; since the guards moved under agent/ (d2f76b2f, 2026-09-30)
