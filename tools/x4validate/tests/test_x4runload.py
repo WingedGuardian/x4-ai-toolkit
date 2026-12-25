@@ -65,7 +65,7 @@ def test_an_older_helper_without_game_time_is_still_ready_at_once(loader):
 # ------------------------------------------------------------------------------------------------------- SETA start
 def _with_seta(loader, game, sampler):
     game.query = lambda verb: Reply(1, "OK", "occupiedship=1046331ULL")
-    loader._seta, loader.build = None, game.BINDING
+    loader._seta, loader.build, loader.sleep = None, game.BINDING, game.sleep
     loader.seta_session = lambda state, mode: contextlib.nullcontext(game)
     loader.seta_sampler = lambda client: sampler
     return loader._seta_start(loader.run)
@@ -85,7 +85,7 @@ def test_a_failure_after_seta_was_requested_is_reported_as_uncertain(loader):
         return game.sample(ship)
 
     said = _with_seta(loader, game, sampler)
-    assert game.active
+    assert game.active, said
     assert "UNCERTAIN" in said and "no reply within 15 s" in said and "normal speed" not in said, said
     assert _seta_rows(loader) == ["uncertain"]
 
