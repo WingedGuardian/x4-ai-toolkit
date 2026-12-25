@@ -62,8 +62,10 @@ def main(argv=None, *, open_pipe=None, connect=None):
         """Whether any attempt, this one or an earlier one, reserved the dispatch of this request."""
         try:
             return (args.journal/"actions"/_id(args.request_id)/"dispatch.json").exists()
-        except (ActionRefused,OSError,ValueError):
-            return False  # silent-ok: an invalid id never had a dispatch; an unreadable journal was refused above
+        except ActionRefused:
+            return False  # silent-ok: an invalid id never had a dispatch
+        except OSError:
+            return True   # the journal cannot be read, so a dispatch cannot be ruled out
     def failed(status,exc):
         report=dict(status=status,reason=str(exc))
         if args.operation=="execute":
