@@ -2792,6 +2792,17 @@ elif [ "$DO_UNPACK" = 1 ]; then
     || add_failed "bin/unpack-reference.sh"
 fi
 
+# No agent landed: no instructions and no guard, whatever else was copied. One missing agent out
+# of several stays a note (_agents_landed leaves it out of the summary).
+if [ "$METHOD" != global ] && [ -z "$(_agents_landed)" ]; then
+  _absent=""
+  for _i in $X4_ITEMS; do
+    case " $X4_COPY_ITEMS " in *" $_i "*) continue ;; esac
+    [ -e "$SRC/$_i" ] || _absent="$_absent $_i"
+  done
+  add_failed "no agent was installed, so no guard runs: the source $SRC_SHOW has no$_absent (a copy made with 'cp -r folder/*' leaves out names that start with a dot; copy the whole folder or extract the release again)"
+fi
+
 # The launcher: a WARNING on failure, so it sits outside the INCOMPLETE accounting below.
 write_launcher "$TOOLKIT"
 

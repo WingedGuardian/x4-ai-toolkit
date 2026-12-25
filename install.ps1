@@ -2817,6 +2817,13 @@ if ($bash) {
   $failed += 'Git Bash not found (x4validate not wired up): setx X4_BASH "C:\Program Files\Git\bin\bash.exe", then re-run'
 }
 
+# No agent landed: no instructions and no guard, whatever else was copied. One missing agent out
+# of several stays a note (Get-AgentsLanded leaves it out of the summary). Mirror: install.sh.
+if ($Method -ne 'global' -and -not (Get-AgentsLanded)) {
+  $absent = @($X4Items | Where-Object { ($X4CopyItems -notcontains $_) -and -not (Test-Path -LiteralPath (Join-Path $SRC $_)) })
+  $failed += "no agent was installed, so no guard runs: the source $SRC has no " + ($absent -join ' ') + " (a copy made with 'cp -r folder/*' leaves out names that start with a dot; copy the whole folder or extract the release again)"
+}
+
 # The launcher: a WARNING on failure, so it sits outside the INCOMPLETE accounting below.
 Write-Launcher $Toolkit
 
