@@ -409,6 +409,24 @@ def test_gt1_unreadable_is_named_and_rc_2_and_a_false_ok_outranks_it(gate_instal
     assert na.main() == 1, capsys.readouterr().out
 
 
+@pytest.mark.parametrize("sels, rc, applied, missed", [
+    (["/root/gone"], 2, 0, 1), (["/root/gone", "/root/a"], 0, 1, 1)])
+def test_noop_audit_states_what_applied_and_refuses_when_nothing_did(
+        gate_install, monkeypatch, capsys, sels, rc, applied, missed):
+    na = gate_install.load("noop_audit")
+    (gate_install.ref / "libraries").mkdir()
+    (gate_install.ref / "libraries" / "x.xml").write_bytes(b"<root><a/></root>")
+    mod = gate_install.ext / "somemod" / "libraries"
+    mod.mkdir(parents=True)
+    ops = "".join(f'<add sel="{s}"><b/></add>' for s in sels)
+    (mod / "x.xml").write_text(f"<diff>{ops}</diff>", encoding="utf-8")
+    assert na.main() == rc
+    out, err = capsys.readouterr()
+    assert re.search(rf"ops applied\s+{applied}$", out, re.M), out
+    assert re.search(rf"ops not applied\s+{missed}$", out, re.M), out
+    assert ("REFUSING (noop_audit)" in err) == (rc == 2), err
+
+
 # ============================================================================ GT-2 determinism_audit
 
 def test_gt2_a_command_that_fails_twice_is_not_deterministic_output(gate_install, monkeypatch, capsys):

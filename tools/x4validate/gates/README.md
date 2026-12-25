@@ -80,7 +80,7 @@ not the instance, and they run over your own installed modlist rather than fixtu
 
 | Gate | Run | Bar |
 |---|---|---|
-| `noop_audit.py` | `uv run python gates/noop_audit.py` | **0 FALSE OK, 0 FALSE ALARM.** Applies every diff op of every installed mod against its real base document and compares what the tool *reports* to what the tree *does*. A structural op that changes nothing must never be reported as applied. Also surfaces mod XML that will not parse. |
+| `noop_audit.py` | `uv run python gates/noop_audit.py` | **0 FALSE OK, 0 FALSE ALARM.** Applies every diff op of every installed mod against its real base document and compares what the tool *reports* to what the tree *does*. A structural op that changes nothing must never be reported as applied. Prints how many ops applied and how many did not; **rc 2** when none applied. Also surfaces mod XML that will not parse. |
 | `provenance_audit.py` | `uv run python gates/provenance_audit.py` | **0 mis-attributed.** A value that differs from vanilla must name the mod that changed it; `origin=base` on a changed value is always a provenance bug — the subtle half of the defect above, where numbers look right and "who set this?" is wrong. |
 | `consistency_audit.py` | `uv run python gates/consistency_audit.py [--samples=N]` | **0 disagreements** between three independent paths to the same truth: the store, `build_effective`, and `x4effective dump`. Callers pick whichever is convenient, so drift shows up as an inexplicable contradiction rather than an error. |
 | `corpus_sweep.py` | `uv run python gates/corpus_sweep.py [--tier=a\|b\|both]` | **0 crashes, 0 hangs** running `x4validate` over every installed mod in both tiers. Looks for robustness, not findings — a mod with errors is the tool working. |
