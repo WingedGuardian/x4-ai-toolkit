@@ -212,7 +212,7 @@ def test_F139_x4live_extensions_discloses(env, monkeypatch):
     rows = [{"id": i, "enabled": "true", "egosoftextension": "false"}
             for i in ("AAA", "needy")]
     monkeypatch.setattr(_livecli, "_load",
-                        lambda path: types.SimpleNamespace(extensions=lambda: rows))
+                        lambda path: types.SimpleNamespace(extensions=lambda: rows, one=lambda kind: None))
     out = io.StringIO()
     _livecli.cmd_extensions(None, "active", out=out)
     assert _names_needy(out.getvalue()), out.getvalue()

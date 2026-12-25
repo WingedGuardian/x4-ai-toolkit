@@ -7,8 +7,10 @@ seams are replaced in every test that gets past argument parsing.
 from __future__ import annotations
 
 import argparse
+import io
 import os
 import subprocess
+import sys
 import time
 from datetime import datetime
 from contextlib import contextmanager
@@ -551,6 +553,20 @@ def test_status_prints_the_recorded_run_and_the_live_list(tmp_path, capsys):
     assert "X4.exe: 1 running" in out
 
 
+def test_status_prints_a_non_latin_name_to_a_cp1252_pipe(tmp_path, monkeypatch):
+    """Redirected output on Windows defaults to the ANSI code page, which has no Cyrillic."""
+    fake, store = _world(tmp_path)
+    name = "\u0418\u0432\u0430\u043d"
+    store.begin(X.RunState(
+        run_id="r1", approval=X.Approval(name, "menu-only", "main menu", "main", "2026-11-24T10:00:00Z"),
+        phase="running", process=GAME, started_at="2026-11-24T10:00:01+00:00"))
+    raw = io.BytesIO()
+    monkeypatch.setattr(sys, "stdout", io.TextIOWrapper(raw, encoding="cp1252"))
+    assert _main(fake, store, ["status"]) == 0
+    sys.stdout.flush()
+    assert f"approved by: {name}" in raw.getvalue().decode("utf-8")
+
+
 def test_status_with_a_failed_read_prints_unknown_never_none(tmp_path, capsys):
     fake, store = _world(tmp_path)
     fake.fail_reads(5)
@@ -652,6 +668,32 @@ def test_stop_of_an_unclosable_game_exits_1_and_keeps_the_record(tmp_path, capsy
 
 
 # ----------------------------------------------------------------------------- forget
+
+
+@pytest.mark.parametrize("verb, record", [("status", True), ("status", False), ("stop", True),
+                                          ("stop", False), ("forget", True), ("forget", False)])
+def test_a_test_deployment_left_by_a_dead_driver_is_named_with_its_recovery(
+        tmp_path, capsys, verb, record):
+    """The driver can die after it staged temporary files. The files are still live, so every
+    command a user runs next has to say so."""
+    fake, store = _world(tmp_path)
+    if record:
+        _record(store)
+    store.folder.mkdir(parents=True, exist_ok=True)
+    marker = store.folder / "test-context.json"
+    marker.write_text("{}", encoding="utf-8")
+    assert _main(fake, store, [verb]) == 0
+    out = capsys.readouterr().out
+    assert str(marker) in out, out
+    assert "x4run context recover" in out, out
+    assert marker.exists()
+
+
+@pytest.mark.parametrize("verb", ["status", "stop", "forget"])
+def test_without_a_test_deployment_no_recovery_is_suggested(tmp_path, capsys, verb):
+    fake, store = _world(tmp_path)
+    assert _main(fake, store, [verb]) == 0
+    assert "context recover" not in capsys.readouterr().out
 
 
 def test_forget_removes_the_record_after_a_clean_read(tmp_path, capsys):

@@ -1441,6 +1441,7 @@ def _run_cycle_locked(game_root, approval, store, command, ready_probe, run, sle
                     fh.close()
                 except OSError as exc:
                     notes.append(f"closing a command output file failed: {exc}")
+        interrupted: BaseException | None = None
         before_close = getattr(world_loader, "before_close", None)
         if before_close is not None:
             try:
@@ -1449,6 +1450,8 @@ def _run_cycle_locked(game_root, approval, store, command, ready_probe, run, sle
                     notes.append(said)
             except Exception as exc:  # noqa: BLE001 - never blocks the close
                 notes.append(f"the step before the close failed ({type(exc).__name__}: {exc}); closing anyway")
+            except BaseException as exc:  # an interrupt: re-raised after the close
+                pending = interrupted = exc
         try:
             close_report = close(state, store, run=run, sleep=sleep, clock=clock, **close_kw)
         except BaseException as close_exc:
@@ -1471,6 +1474,8 @@ def _run_cycle_locked(game_root, approval, store, command, ready_probe, run, sle
             if state.save_receipt:
                 receipt = _x4runsaves.receipt_path(store.folder, state.run_id)
                 pending.add_note(f"x4run: save comparison: {close_report.save_check or 'unknown'}; receipt at {receipt}")
+        if interrupted is not None:
+            raise interrupted
     if not close_report.closed:
         notes.append(_unclosed_note(close_report))
     if opened:

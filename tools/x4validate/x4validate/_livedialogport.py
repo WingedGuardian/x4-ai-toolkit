@@ -148,8 +148,11 @@ class DialogPort:
             ticket=self.engine.prepare(row['review'],self._context());row['input']=ticket
             self._log(token,row,'INPUT_REQUESTED',request_id=self.engine.tickets[ticket]['journal'].request['id'])
             result=self.engine.execute(ticket,self._context())
-            row['result']=result;self._log(token,row,'INPUT_OBSERVED',receipt=result)
-            return self._finish(row,{'token':token,'status':'INPUT_OBSERVED','receipt':copy.deepcopy(result),'selection_verified':False})
+            # A receipt comes back for a failed send too: 'running' alone means both key events went in.
+            status=('INPUT_OBSERVED' if result['status']=='running' else
+                    'INPUT_UNCERTAIN' if result['observations']['attempted'] else 'INPUT_NOT_SENT')
+            row['result']=result;self._log(token,row,status,receipt=result)
+            return self._finish(row,{'token':token,'status':status,'receipt':copy.deepcopy(result),'selection_verified':False})
         except Exception:
             if row is not None:row['stage']='QUARANTINED'
             raise

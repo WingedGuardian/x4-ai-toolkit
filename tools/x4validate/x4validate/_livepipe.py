@@ -328,6 +328,19 @@ def encode_command(seq: int, verb: str, args: tuple[str, ...] = ()) -> str:
     return "\t".join((CMD_TAG, str(PROTO), str(seq), verb, *args))
 
 
+def encode_request(seq: int, verb: str, args: tuple[str, ...] = ()) -> bytes:
+    """The bytes of one request, or `LiveRequestTooLarge` when they exceed MAX_REQUEST_BYTES."""
+    encoded = encode_command(seq, verb, args).encode("utf-8")
+    if len(encoded) > MAX_REQUEST_BYTES:
+        raise LiveRequestTooLarge(
+            f"refusing to send a {len(encoded)}-byte request for verb {verb!r}: the "
+            f"request-size cap is {MAX_REQUEST_BYTES} bytes. A larger request tears the "
+            f"pipe down on the game side (MEASURED teardown in (1997, 3998]); split it "
+            f"into smaller calls."
+        )
+    return encoded
+
+
 @dataclass(frozen=True)
 class Reply:
     """One decoded, self-checked reply. Reaching here means all 8 clauses passed."""
@@ -961,6 +974,7 @@ class LivePipe:
         win32pipe, _win32file, winerror = _win32()
         window = self.connect_timeout if timeout is None else timeout
         deadline = time.monotonic() + window
+        hung_up = False
         while True:
             try:
                 win32pipe.ConnectNamedPipe(self._h, None)
@@ -975,6 +989,11 @@ class LivePipe:
                     raise LiveQueryDegraded(
                         f"the pipe {self.path} failed unexpectedly: {exc}"
                     ) from exc
+                if code == winerror.ERROR_NO_DATA:
+                    # A client connected and closed again. It holds the only pipe instance until
+                    # we disconnect, so the next client would get "all pipe instances are busy".
+                    hung_up = True
+                    win32pipe.DisconnectNamedPipe(self._h)
             if time.monotonic() >= deadline:
                 # THREE distinct states, and the middle one is the trap. Until
                 # 2026-08-29 this said "not running, or not deployed" for ALL of
@@ -1004,8 +1023,18 @@ class LivePipe:
                 raise LiveQueryUnavailable(
                     _no_connection_reason(self.path, window, running, loaded, deployed,
                                           minimized, not_loaded=not_loaded,
-                                          ui_safe_mode_at_load=safe_mode))
+                                          ui_safe_mode_at_load=safe_mode)
+                    + (" MEASURED: a client connected and hung up during this wait, before any "
+                       "question was sent; no client stayed." if hung_up else ""))
             time.sleep(0.05)
+
+    def reconnect(self) -> None:
+        """Hang up on the current client and wait for the game to connect again. A reply that
+        was still on its way is dropped, so it cannot answer the next question."""
+        win32pipe, _win32file, _winerror = _win32()
+        self._connected = False
+        win32pipe.DisconnectNamedPipe(self._h)
+        self.wait_for_game()
 
     # -- exchange ----------------------------------------------------------- #
 
@@ -1025,13 +1054,15 @@ class LivePipe:
                 ):
                     raise LiveQueryDegraded(f"read failed: {exc}") from exc
             if time.monotonic() >= deadline:
+                minimized = game_is_minimized()
                 raise LiveQueryUnavailable(
                     f"the game connected to {self.path} but sent nothing within "
-                    f"{self.timeout:.0f}s. The mod IS loaded -- so this is the "
-                    f"game not EXECUTING, not a deployment problem. It is minimized in "
-                    f"exclusive fullscreen, or hung: the poller stops with the frame loop. "
-                    f"A PAUSED game is not a cause -- MEASURED 2026-09-13, it still answers."
-                    + _frame_loop_text(game_is_minimized())
+                    f"{self.timeout:.0f}s. The mod IS loaded, so this is not a deployment "
+                    f"problem."
+                    # Causes are guessed only while the window state is unknown; once measured,
+                    # the text below names it and must not be contradicted here.
+                    + (" The game is most likely minimized, or hung." if minimized is None else "")
+                    + _frame_loop_text(minimized)
                 )
             time.sleep(0.02)
 
@@ -1041,17 +1072,9 @@ class LivePipe:
         if not self._connected:
             self.wait_for_game()
         self._seq += 1
-        msg = encode_command(self._seq, verb, tuple(args))
-        encoded = msg.encode("utf-8")
         # CRASH CONTAINMENT: refuse an over-long request BEFORE writing it. The write is
         # what tears the pipe down (MAX_REQUEST_BYTES), so this must precede WriteFile.
-        if len(encoded) > MAX_REQUEST_BYTES:
-            raise LiveRequestTooLarge(
-                f"refusing to send a {len(encoded)}-byte request for verb {verb!r}: the "
-                f"request-size cap is {MAX_REQUEST_BYTES} bytes. A larger request tears the "
-                f"pipe down on the game side (MEASURED teardown in (1997, 3998]); split it "
-                f"into smaller calls."
-            )
+        encoded = encode_request(self._seq, verb, tuple(args))
         try:
             win32file.WriteFile(self._h, encoded)
         except Exception as exc:
