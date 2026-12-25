@@ -768,6 +768,7 @@ def cmd_oracle(path: str | None, out=None, show_derived: bool = False,
         if st["unparseable"]:
             print(f"  {st['unparseable']} line(s) excluded, not repaired "
                   f"(written before the escaping fix)", file=out)
+        _note_failed_replies(st, out)
     else:
         d = _load(path)
         entries = d.library_entries()
@@ -974,6 +975,16 @@ def _is_degenerate(value: str, props: dict[str, str]) -> bool:
 
 
 
+#: How `groundtruth` records a question the engine did not answer.
+_FAILED_REPLY = ("!DEGRADED", "!ERR")
+
+
+def _note_failed_replies(stats: dict[str, int], out) -> None:
+    if stats["failed_replies"]:
+        print(f"  {stats['failed_replies']} failed replies left out: the harvest recorded an "
+              f"error there, not an engine value", file=out)
+
+
 def _entries_from_groundtruth(path: Path) -> tuple[dict[tuple[str, str], dict[str, str]],
                                                    dict[str, int]]:
     """Read a `groundtruth` TSV into the same shape `Dump.library_entries()` returns.
@@ -999,7 +1010,8 @@ def _entries_from_groundtruth(path: Path) -> tuple[dict[tuple[str, str], dict[st
     """
     TAB, NL = chr(9), chr(10)
     entries: dict[tuple[str, str], dict[str, str]] = {}
-    stats = {"lines": 0, "parsed": 0, "unparseable": 0, "star_rows": 0, "field_rows": 0}
+    stats = {"lines": 0, "parsed": 0, "unparseable": 0, "star_rows": 0, "field_rows": 0,
+             "failed_replies": 0}
 
     for line in path.read_text(encoding="utf-8").splitlines():
         if not line.strip() or line.startswith("#"):
@@ -1014,6 +1026,11 @@ def _entries_from_groundtruth(path: Path) -> tuple[dict[tuple[str, str], dict[st
             stats["lines"] -= 1
             continue
         stats["parsed"] += 1
+        if value.startswith(_FAILED_REPLY):
+            # The text is about the channel. Read as a value it would overwrite the good
+            # all-fields answer for this cell, or be split at its "=" into an invented field.
+            stats["failed_replies"] += 1
+            continue
         bucket = entries.setdefault((ltype, macro), {})
         if field == "*":
             stats["star_rows"] += 1
@@ -1103,6 +1120,7 @@ def cmd_mappings(path: str | None, out=None, groundtruth: str | None = None) -> 
             print(f"  ⚠ {st['unparseable']} line(s) could not be split into 4 columns -- "
                   f"written before the escaping fix. They are EXCLUDED, not repaired.",
                   file=out)
+        _note_failed_replies(st, out)
         if not entries:
             print("the groundtruth file carries no usable rows - NON-ANSWER, not "
                   "'no mappings exist'.", file=sys.stderr)
