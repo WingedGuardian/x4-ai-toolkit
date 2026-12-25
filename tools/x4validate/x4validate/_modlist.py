@@ -1178,7 +1178,7 @@ def _search_registry_marks(args) -> tuple[dict | None, str]:
     try:
         reg = _registry.load_registry(path)
     except (OSError, ValueError, YAMLError) as exc:
-        return None, f"the registry could not be read ({type(exc).__name__})"
+        return None, f"the registry could not be read ({type(exc.__cause__ or exc).__name__})"
     trusted: dict[int, list[str]] = {}
     guessed: dict[int, list[str]] = {}
     active = unidentified = 0
@@ -1372,7 +1372,11 @@ def main(argv: list[str] | None = None) -> int:
     _downloads.register(sub)
 
     args = p.parse_args(argv)
-    return args.func(args)
+    try:
+        return args.func(args)
+    except _registry.RegistryFileError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
 
 
 if __name__ == "__main__":

@@ -22,6 +22,7 @@ from pathlib import Path
 from lxml import etree
 from ruamel.yaml import YAML
 from ruamel.yaml.comments import CommentedMap, CommentedSeq
+from ruamel.yaml.error import YAMLError
 
 from x4validate import _paths
 
@@ -809,16 +810,41 @@ def _registry_file(path: Path) -> Path:
     return path / REGISTRY_FILENAME if path.is_dir() else path
 
 
+class RegistryFileError(ValueError):
+    """The registry or its WORKLIST.md exists and could not be read or written.
+
+    The message names the file. `x4modlist` prints it and exits 2: exit 1 there means the
+    mods have findings, and a damaged file says nothing about the mods."""
+
+
+def _checked_registry(data, path: Path) -> CommentedMap:
+    """*data* as loaded from *path*, or a RegistryFileError if it has not a registry's shape."""
+    if not isinstance(data, dict):
+        raise RegistryFileError(f"{path} is not a registry: its top level is not a mapping")
+    if not isinstance(data.get("mods") or [], list):
+        raise RegistryFileError(f"{path} is not a registry: `mods` is not a list")
+    for n, row in enumerate(data.get("mods") or [], 1):
+        if not isinstance(row, dict) or not row.get("id"):
+            raise RegistryFileError(f"{path}: entry {n} under `mods` has no id")
+    return data
+
+
 def load_registry(path: Path | None = None) -> CommentedMap:
     path = _registry_file(path or require(
         DEFAULT_REGISTRY, "the registry location",
         "set X4_MODS (or X4_REGISTRY), or pass --registry"))
     if path.is_file():
-        with open(path, encoding="utf-8") as f:
-            data = _yaml.load(f)
+        try:
+            with open(path, encoding="utf-8") as f:
+                data = _yaml.load(f)
+        except (OSError, ValueError, YAMLError) as exc:
+            raise RegistryFileError(f"the registry {path} could not be read "
+                                    f"({type(exc).__name__}): {exc}") from exc
         if data is not None:
-            data.setdefault("mods", CommentedSeq())
-            data.setdefault("meta", CommentedMap())
+            _checked_registry(data, path)
+            for key, empty in (("mods", CommentedSeq()), ("meta", CommentedMap())):
+                if data.get(key) is None:      # absent, or written with nothing after the colon
+                    data[key] = empty
             migrate(data)  # add identity-provenance fields; promotes nothing
             return data
     return _new_registry()
@@ -1180,5 +1206,12 @@ def write_dashboard(reg: CommentedMap, path: Path | None = None) -> Path:
         DEFAULT_REGISTRY, "the registry location",
         "set X4_MODS (or X4_REGISTRY), or pass --registry")).parent / "WORKLIST.md")
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(generate_dashboard(reg), encoding="utf-8")
+    text = generate_dashboard(reg)
+    try:
+        path.write_text(text, encoding="utf-8")
+    except OSError as exc:
+        raise RegistryFileError(
+            f"{path} could not be written ({exc.strerror or type(exc).__name__}). It is only the page "
+            "made from the registry: close the program that holds it, then run "
+            "`x4modlist dashboard`") from exc
     return path

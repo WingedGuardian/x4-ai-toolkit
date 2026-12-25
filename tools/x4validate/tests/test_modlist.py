@@ -656,3 +656,43 @@ def test_a_manifest_that_cannot_be_opened_drops_that_mod_and_the_scan_continues(
     found = _registry.mods("installed", [ext])
     assert [m["id"] for m in found] == ["b_fine"]
     assert "a_locked: content.xml could not be opened" in _registry.dropped_note(found)
+
+
+_DAMAGED = {
+    "merge conflict": b"meta: {}\n<<<<<<< HEAD\nmods: []\n=======\nmods: []\n>>>>>>> other\n",
+    "not UTF-8": b"meta: {}\nmods:\n- id: caf\xe9\n",
+    "duplicate key": b"meta: {}\nmods: []\nmods: []\n",
+    "top-level list": b"- id: m1\n",
+    "tab": b"meta:\n\tgame_build: 1\n",
+    "entry with no id": b"meta: {}\nmods:\n- auto: {installed: true}\n",
+}
+
+
+@pytest.mark.parametrize("damage", _DAMAGED)
+@pytest.mark.parametrize("command", [["verify"], ["needs-review"], ["dashboard"],
+                                     ["ingest", "--installed-only", "--build", "1"]])
+def test_a_damaged_registry_is_refused_by_name_and_left_alone(tmp_path, capsys, damage, command):
+    regp = tmp_path / "modlist.yaml"
+    regp.write_bytes(_DAMAGED[damage])
+    assert _modlist.main(["--registry", str(regp), *command]) == 2
+    assert str(regp) in capsys.readouterr().err
+    assert regp.read_bytes() == _DAMAGED[damage]
+    assert not (tmp_path / "WORKLIST.md").exists()
+
+
+def test_a_worklist_that_cannot_be_written_is_refused_by_name(tmp_path, capsys):
+    regp = tmp_path / "modlist.yaml"
+    reg = _registry._new_registry()
+    reg["mods"].append(_installed_entry("m1"))
+    _registry.save_registry(reg, regp)
+    (tmp_path / "WORKLIST.md").mkdir()          # writing to a folder fails like a held file
+    assert _modlist.main(["--registry", str(regp), "ignore", "m1"]) == 2
+    assert "WORKLIST.md could not be written" in capsys.readouterr().err
+    assert _registry.load_registry(regp)["mods"][0]["human"]["ignored"] is True
+
+
+def test_a_registry_whose_mods_key_is_empty_loads_as_an_empty_registry(tmp_path):
+    regp = tmp_path / "modlist.yaml"
+    regp.write_text("meta:\nmods:\n", encoding="utf-8")
+    reg = _registry.load_registry(regp)
+    assert (list(reg["mods"]), dict(reg["meta"])) == ([], {})
