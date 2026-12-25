@@ -948,3 +948,22 @@ def test_a_missing_registry_costs_the_custom_flag_and_says_so(world, monkeypatch
     _modlist.main(["--registry", str(tmp_path / "typo.yaml"), "downloads", str(tmp_path)])
     out = capsys.readouterr().out
     assert "typo.yaml" in out and "[custom] flag is unavailable" in out, out
+
+
+@pytest.mark.parametrize("cand,inst,expected", [
+    ("2026-08-01", "25 December 2024", "NEWER"),
+    ("2024-10-01", "2024-9-30", "NEWER"),
+    ("2026-07-10", "2026-07-8", "NEWER"),
+    ("2026-07-08", "2026-07-8", "SAME"),
+    ("2026-08-01", "last summer", "UNDETERMINED"),
+    ("last summer", "last summer", "SAME"),
+])
+def test_dates_are_compared_as_days_not_as_text(cand, inst, expected):
+    assert _downloads.compare({"version": "700", "date": cand}, {"version": "700", "date": inst}) == expected
+
+
+def test_the_newest_copy_is_chosen_by_day_not_by_date_text(world, tmp_path, capsys):
+    _zip(tmp_path, "a.zip", {"x/content.xml": _manifest("mod_new", "100", "2024-9-30")})
+    _zip(tmp_path, "b.zip", {"x/content.xml": _manifest("mod_new", "100", "2024-10-01")})
+    _, report = _report(capsys, tmp_path)
+    assert [r["file"] for r in report["rows"]] == ["b.zip"]

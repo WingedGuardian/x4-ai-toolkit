@@ -39,7 +39,7 @@ from pathlib import Path
 
 from lxml import etree
 
-from . import _cat, _merge, _registry, _scan
+from . import _cat, _merge, _modlist, _registry, _scan
 
 ARCHIVE_SUFFIXES = (".zip", ".7z", ".rar")
 MAX_MANIFEST_BYTES = 1024 * 1024  # a content.xml is a few KB; anything huge is not one
@@ -449,13 +449,17 @@ def _version_int(value) -> int | None:
 def compare(candidate: dict, installed: dict) -> str:
     """NEWER / SAME / OLDER by manifest version, then date. UNDETERMINED if neither can decide."""
     cv, iv = _version_int(candidate.get("version")), _version_int(installed.get("version"))
-    cd, id_ = candidate.get("date") or "", installed.get("date") or ""
+    cd, id_ = (str(m.get("date") or "").strip() for m in (candidate, installed))
     if cv is not None and iv is not None and cv != iv:
         return NEWER if cv > iv else OLDER
     if not cd or not id_:
         return SAME if cv is not None and cv == iv else UNDETERMINED
     if cd != id_:
-        return NEWER if cd > id_ else OLDER
+        c_day, i_day = _modlist._parse_date(cd), _modlist._parse_date(id_)
+        if c_day is None or i_day is None:
+            return UNDETERMINED   # a date in a shape nobody can order decides nothing
+        if c_day != i_day:
+            return NEWER if c_day > i_day else OLDER
     return SAME if cv is not None and cv == iv else UNDETERMINED
 
 
@@ -481,7 +485,8 @@ def classify(member: str, manifest: dict, by_id: dict, by_folder: dict) -> tuple
 
 
 def _sort_key(row: dict) -> tuple:
-    return (_version_int(row["version"]) or -1, row["date"], row.get("uploaded") or "")
+    return (_version_int(row["version"]) or -1, _modlist._parse_date(row["date"]) or _dt.date.min,
+            row.get("uploaded") or "")
 
 
 def _registry_flags(registry_path) -> tuple[dict[str, bool], str | None]:
