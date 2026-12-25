@@ -50,6 +50,25 @@ def test_actual_capture_review_choose_outcome_path(tmp_path,monkeypatch):
     assert p.status(r['token'])['scope']=='RETAINED_LOCAL_STATE'
 
 
+def test_a_choice_without_a_key_does_not_block_the_others(tmp_path,monkeypatch):
+    """The helper's encoder writes an empty Lua table as {}, never as []."""
+    p,e,c,clips,b=setup(tmp_path,monkeypatch);model=c.model
+    def unbound_sixth():
+        value=model();value['current_bindings']['rows'][5].update(count=0,inputs={});return value
+    c.model=unbound_sixth
+    r=p.capture('one');review(p,c,r)
+    assert p.choose(r['token'])['status']=='INPUT_OBSERVED' and b.sent==[2]
+
+
+@pytest.mark.parametrize('count,inputs',[(1,{}),(0,{'1':[1,7,0,False]}),(0,None)])
+def test_a_binding_row_that_contradicts_its_count_still_refuses(tmp_path,monkeypatch,count,inputs):
+    p,e,c,clips,b=setup(tmp_path,monkeypatch);model=c.model
+    def malformed():
+        value=model();value['current_bindings']['rows'][5].update(count=count,inputs=inputs);return value
+    c.model=malformed
+    with pytest.raises(m.InputUnavailable,match='six binding rows'):p.capture('one')
+
+
 def test_animation_can_receive_new_review(tmp_path,monkeypatch):
     p,e,c,clips,b=setup(tmp_path,monkeypatch);first=p.capture('one')
     clips.bytes=fixtures.image('navy');second=p.capture('two')
