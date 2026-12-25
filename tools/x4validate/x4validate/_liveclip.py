@@ -104,7 +104,8 @@ def run_bounded(argv, *, output=None, cap=2*1024**2, timeout=60, check=lambda:No
     chunks=[]; errors=[]; stderr=bytearray(); total=[0]; lock=threading.Lock()
     def drain(stream, main):
         try:
-            while data:=stream.read(65536):
+            # read1 hands over what has arrived; read would wait for all 64 KiB or the child's exit.
+            while data:=stream.read1(65536):
                 with lock:
                     if main:
                         total[0]+=len(data)
