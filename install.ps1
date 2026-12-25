@@ -1739,6 +1739,24 @@ function Remove-TrailingSep([string]$p) {
   return $p
 }
 
+#: PATH made absolute against the current folder (install.sh's abs_path): the written roots are
+#: compared as text by the guards and resolved from other folders by the tools, so `-Game .`
+#: would protect nothing. An absolute path (Windows, UNC, or Git Bash's /c/... form) and a blank
+#: one come back exactly as given. The provider call resolves against PowerShell's own location,
+#: which [IO.Path]::GetFullPath does not know, and accepts a path that does not exist yet.
+function Get-AbsolutePath([string]$p) {
+  if (-not $p -or $p -match '^([A-Za-z]:([\\/]|$)|[\\/]{2}|/)') { return $p }
+  return $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($p)
+}
+
+#: One given path settled: trailing separators off, relative made absolute, said when it was.
+function Get-SettledPath([string]$p) {
+  $old = Remove-TrailingSep $p
+  $new = Get-AbsolutePath $old
+  if ($old -cne $new) { Write-Host "  [note] relative path '$old' means $new" }
+  return $new
+}
+
 function Find-GitBash {
   $cands = @()
   # `if ($base)` below skips a null base correctly -- but the ARRAY IS BUILT FIRST, so
@@ -2578,9 +2596,13 @@ $XRCatTool = Ask $XRCatTool 'XRCatTool.exe path'              $XRCatTool
 
 # Normalised here and again after the in-arm Ask below: a destination can arrive
 # either way, and a single up-front pass would miss the interactive one.
-$Game    = Remove-TrailingSep $Game
-$Profile = Remove-TrailingSep $Profile
-$Toolkit = Remove-TrailingSep $Toolkit
+$Game       = Get-SettledPath $Game
+$Profile    = Get-SettledPath $Profile
+$Toolkit    = Get-SettledPath $Toolkit
+$Mods       = Get-SettledPath $Mods
+$Reference  = Get-SettledPath $Reference
+$Extensions = Get-SettledPath $Extensions
+$XRCatTool  = Get-SettledPath $XRCatTool
 
 # B1 (install red-team 2026-10-04): Git Bash, resolved ONCE, BEFORE the dispatch. On a stock
 # Windows PATH `bash` is the WSL stub (Git for Windows adds only <Git>\cmd), so the OpenCode
@@ -2637,7 +2659,7 @@ switch ($Method) {
   'separate' {
     if (-not $Toolkit) { $Toolkit = $SRC }
     $Toolkit = Ask $Toolkit 'Toolkit folder' $Toolkit
-    $Toolkit = Remove-TrailingSep $Toolkit
+    $Toolkit = Get-SettledPath $Toolkit
     Show-Target $Toolkit
     Resolve-HAutoAgents $Toolkit   # BEFORE anything reads $X4Items
     Assert-HCodexForDocCap

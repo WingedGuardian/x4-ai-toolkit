@@ -2266,6 +2266,35 @@ strip_trailing_sep() {
   printf '%s' "$p"
 }
 
+#: PATH made absolute against the current folder. The written roots are compared as text by the
+#: guards and resolved from other folders by the tools, so `--game .` would protect nothing.
+#: An absolute path (either dialect) and a blank one come back exactly as given.
+abs_path() {
+  local p="$1" d tail=""
+  case "$p" in
+    ''|/*|[A-Za-z]:|[A-Za-z]:[/\\]*|\\\\*) printf '%s' "$p"; return 0 ;;
+  esac
+  if [ "$OS" = windows ] && command -v cygpath >/dev/null 2>&1; then
+    cygpath -am -- "$p" 2>/dev/null && return 0
+  fi
+  # The part that exists settles `.` and `..`; the rest may not exist yet.
+  d="$PWD/$p"
+  while [ ! -d "$d" ]; do tail="/${d##*/}$tail"; d="${d%/*}"; done
+  printf '%s%s' "$(cd "$d" && pwd)" "$tail"
+}
+
+#: Settle every path this run was given (trailing separators, relative paths), saying so when a
+#: relative one was turned into something the user did not type.
+settle_paths() {   # VARIABLE...
+  local v old new
+  for v in "$@"; do
+    old="$(strip_trailing_sep "${!v}")"
+    new="$(abs_path "$old")"
+    [ "$old" = "$new" ] || echo "  [note] relative path '$old' means $new"
+    printf -v "$v" '%s' "$new"
+  done
+}
+
 # --- X4_TOOLKIT in the user environment (lane H; user decision 1) ----------------------
 #: Set when unset; a DIFFERENT existing value is REPORTED and LEFT (never overwritten);
 #: --no-env touches nothing. "Same" is canonical: separators, case (Windows), trailing
@@ -2512,9 +2541,7 @@ ask XRCAT   "XRCatTool.exe path"              "$XRCAT"
 # Normalised HERE and again after the in-arm ask below, because a destination
 # can arrive either way and a single up-front pass would miss the interactive
 # one.
-GAME="$(strip_trailing_sep "$GAME")"
-PROFILE="$(strip_trailing_sep "$PROFILE")"
-TOOLKIT="$(strip_trailing_sep "$TOOLKIT")"
+settle_paths GAME PROFILE TOOLKIT MODS REFERENCE EXTENSIONS XRCAT
 
 case "$METHOD" in
   in-game)
@@ -2567,7 +2594,7 @@ case "$METHOD" in
   separate)
     [ -n "$TOOLKIT" ] || TOOLKIT="$SRC"
     ask TOOLKIT "Toolkit folder" "$TOOLKIT"
-    TOOLKIT="$(strip_trailing_sep "$TOOLKIT")"
+    settle_paths TOOLKIT
     announce_target "$TOOLKIT"
     resolve_auto_agents "$TOOLKIT"   # BEFORE anything reads X4_ITEMS
     require_codex_for_doc_cap
