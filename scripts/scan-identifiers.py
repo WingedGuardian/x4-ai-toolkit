@@ -112,11 +112,12 @@ ACCOUNT_PATTERNS = [
     # credential. This was a grep in ci.yml, which knew only the quoted `NAME="value"` form and
     # printed the line it matched, key included, to a public log. Two patterns: that form with
     # any value of 8 or more, and every other spelling (env file, JSON, YAML, setx, a call's
-    # second argument), where only a long value holding a digit counts, so prose and the
-    # invented keys in tests ("test-key-not-real") stay clean.
+    # second argument), where only a long value mixing upper case, lower case and digits counts,
+    # and never another X4_ name: prose, paths and the invented keys in tests stay clean.
     (re.compile(r"X4_NEXUS_KEY[^A-Za-z_]{0,4}=[^A-Za-z_]{0,4}[\"']([A-Za-z0-9]{8,})"),
      "a Nexus API key"),
-    (re.compile(r"X4_NEXUS_KEY[^A-Za-z0-9_]{1,12}((?=[A-Za-z+/=_-]*[0-9])[A-Za-z0-9+/=_-]{16,})"),
+    (re.compile(r"X4_NEXUS_KEY[^A-Za-z0-9_]{1,12}(?!X4_)"
+                r"((?=[A-Za-z+/=_-]*[0-9])(?=[A-Z0-9+/=_-]*[a-z])(?=[a-z0-9+/=_-]*[A-Z])[A-Za-z0-9+/=_-]{16,})"),
      "a Nexus API key"),
 ]
 
@@ -439,6 +440,12 @@ def selftest() -> int:
          _account_hit("X4_NEXUS_" + 'KEY="' + "abcd" + 'efgh"')),
         ("a sentence that names the variable is NOT caught",
          not _account_hit("Set X4_NEXUS_KEY (environment or x4-paths.env), then re-run.")),
+        ("a list of long variable names is NOT caught",
+         not _account_hit('KEYS = ("X4_NEXUS_KEY", "X4_NO_PYTHON_FALLBACK")')),
+        ("a value taken from another variable is NOT caught",
+         not _account_hit('X4_NEXUS_KEY="${X4_NEXUS_KEY_FROM_SECRET}"')),
+        ("a path after the variable is NOT caught",
+         not _account_hit("Set `X4_NEXUS_KEY` (tools/x4validate/x4modlist reads it).")),
         ("a placeholder value is NOT caught", not _account_hit('setx X4_NEXUS_KEY "<your-key>"')),
         # --- the BARE profile id: only a DERIVED value, never the 8-digit shape -------
         # Synthetic and ASSEMBLED (see above); derived through the same pure function the
@@ -616,12 +623,14 @@ def scan_history(rng: str, banned: list[str], ids: set[str] | None = None) -> in
 
         for _channel, line in scanned_lines:
             low = line.lower()
-            hit = _token_hit(low, lowered) or account_match(line) or profile_id_match(line, ids or set())
+            account = account_match(line)
+            hit = _token_hit(low, lowered) or account or profile_id_match(line, ids or set())
             if hit:
                 # The SHA and nothing else. Echoing the line would publish the very
                 # thing being suppressed, in a log that is itself public.
-                print(f"::error::commit {sha[:9]} introduces a contributor "
-                      f"identifier; it is in the history and a push publishes it")
+                # A leaked key is named as one: it has to be revoked, not only removed.
+                print(f"::error::commit {sha[:9]} introduces {account or 'a contributor identifier'}; "
+                      f"it is in the history and a push publishes it")
                 found += 1
                 break
     print(f"  history: {len(shas)} commit(s) in {rng} scanned against "

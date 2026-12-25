@@ -93,3 +93,19 @@ def test_no_workflow_searches_for_the_key_itself():
         pytest.skip("workflows are not shipped")
     for f in flows:
         assert not re.search(r"grep[^\n]*" + NAME, f.read_text(encoding="utf-8")), f.name
+
+
+@pytest.mark.parametrize("line", [
+    'KEYS = ("' + NAME + '", "X4_NO_PYTHON_FALLBACK")',
+    NAME + '="${' + NAME + '_FROM_SECRET}"',
+    "Set `" + NAME + "` (tools/x4validate/x4modlist reads it).",
+], ids=["list-of-names", "from-another-variable", "path-after-it"])
+def test_a_long_name_or_path_beside_the_variable_is_not_a_key(scan, line):
+    r = scan(line)
+    assert r.returncode == 0, r.stdout + r.stderr
+
+
+def test_a_key_in_the_history_is_named_as_a_key(scan):
+    """It has to be revoked, which "a contributor identifier" does not tell anyone."""
+    scan(NAME + "=" + KEY)
+    assert "introduces a Nexus API key" in scan("gone", "--history", "HEAD~2..HEAD").stdout
