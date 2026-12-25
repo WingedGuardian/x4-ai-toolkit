@@ -66,6 +66,21 @@ def test_element_replace_carries_prior_lineage():
     assert chain[-1].op == "replace"
 
 
+def test_replacing_part_of_a_mod_added_ware_never_names_base():
+    """The replaced <price> has no record of its own: its history is its ware's, which modA
+    added. The base game never had this ware."""
+    tree, rec = _wares(), Recorder()
+    _merge.apply_diff(tree, _diff(
+        b'<add sel="//wares"><ware id="new"><price average="7"/></ware></add>'),
+        recorder=rec, source="modA")
+    _merge.apply_diff(tree, _diff(
+        b'<replace sel="//ware[@id=\'new\']/price"><price average="9"/></replace>'),
+        recorder=rec, source="modB")
+    price = tree.xpath("//ware[@id='new']/price")[0]
+    assert [f"{o.source} {o.op}" for o in rec.attr_chain(price, "average")] == \
+        ["modA add", "modB replace"]
+
+
 def test_union_replace_carries_entity_chain():
     tree, rec = _wares(), Recorder()
     overlay = etree.fromstring(

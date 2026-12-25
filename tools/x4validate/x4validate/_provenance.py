@@ -58,8 +58,12 @@ class Recorder:
         self._elem[el] = list(prior_chain or []) + [origin]
 
     def elem_replaced(self, old: etree._Element, new: etree._Element, origin: Origin) -> None:
-        """*new* took *old*'s place: new's chain continues old's."""
-        prior = self._elem.pop(old, None) or self._implicit(old)
+        """*new* took *old*'s place: new's chain continues old's.
+
+        Called with *new* already in the tree and *old* detached from it, so an inherited
+        history is read from *new*'s parent: *old* has none, and would answer "base" for a
+        node a mod added."""
+        prior = self._elem.pop(old, None) or self._implicit(new)
         self._elem[new] = prior + [origin]
         # attr-level history inside the clobbered subtree is intentionally dropped
         # (documented: chains restart at a union-replace / element-replace).

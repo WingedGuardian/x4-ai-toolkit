@@ -14,6 +14,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
 from x4validate import _check, _merge
 
 REL = "assets/units/size_xl/macros/ship_x_macro.xml"
@@ -228,9 +230,9 @@ def test_a_later_index_replace_to_a_second_copier_is_followed_everywhere(tmp_pat
 
 
 def test_TWIN_with_no_copy_merged_the_stored_file_is_read_as_before(tmp_path):
-    """Clause `a copy merged`: with only a DIFF re-pointing the component, the plain-path
-    document is base+diff, but check_connections reads components AS STORED (its documented
-    scope limit) -- this rule does not widen that."""
+    """Clause `a copy merged`: with only a DIFF re-pointing the macro's component ref, the
+    plain-path document is base+diff, but check_connections reads the MACRO as stored -- this
+    rule does not widen that. (The component itself is read with its patches applied.)"""
     d, cfg = _world(tmp_path, copier=False, repoint_back=False)
     ref = cfg.reference
     _w(ref / "assets/units/size_xl/ship_y.xml", _component("ship_y", "c_z"))
@@ -716,3 +718,65 @@ def test_TWIN_a_readable_file_records_no_read_skip(tmp_path):
     cfg = _merge.Config(reference=ref, include_packed_dlc=False, overlays=(r,))
     _resolve.build_index(cfg, [], _resolve.MACRO_INDEX, rep)
     assert not [s for s in rep.skipped if "could not be read" in s.why], rep.skipped
+
+
+# --- ordinary patches of the component -------------------------------------------------------
+
+def _loadout_errors(tmp_path, *, patch: str, port: str, by_other_mod: bool = False,
+                    owner: str | None = None):
+    """Validate d_lo, whose loadout uses *port*, with *patch* applied to component ship_x by
+    d_lo itself or by another active mod. *owner*: the mod that ships ship_x, else the game."""
+    d, cfg = _world(tmp_path, copier=False, repoint_back=False)
+    roots = []
+    vpath = COMP
+    if owner:
+        o = tmp_path / "extensions" / owner
+        _manifest(o, owner)
+        (cfg.reference / COMP).rename(o / "ship_x.xml")
+        _w(o / COMP, (o / "ship_x.xml").read_text(encoding="utf-8"))
+        _w(cfg.reference / "index" / "components.xml", "<index/>")
+        _w(o / "index" / "components.xml",
+           '<diff><add sel="/index"><entry name="ship_x" '
+           rf'value="extensions\{owner}\assets\units\size_xl\ship_x"/></add></diff>')
+        roots.append(o)
+        vpath = f"extensions/{owner}/{COMP}"
+    patcher = d
+    if by_other_mod:
+        patcher = tmp_path / "extensions" / "b_patch"
+        _manifest(patcher, "b_patch")
+        roots.append(patcher)
+    _w(patcher / vpath, f"<diff>{patch}</diff>")
+    _w(d / "libraries" / "loadouts.xml",
+       '<loadouts><loadout id="lo_x" macro="ship_x_macro"><macros>'
+       f'<engine macro="engine_x_macro" path="../{port}"/></macros></loadout></loadouts>')
+    rep = _check.validate(d, _merge.replace(cfg, overlays=tuple(roots)))
+    return _connection_errors(rep), rep
+
+
+_ADD_CONN = ("<add sel=\"//component[@name='ship_x']/connections\">"
+             '<connection name="c_new" tags="engine"/></add>')
+_REMOVE_CONN = "<remove sel=\"//connection[@name='c_a']\"/>"
+
+
+@pytest.mark.parametrize("by_other_mod", [False, True], ids=["own patch", "another mod's patch"])
+@pytest.mark.parametrize("owner", [None, "a_ship"], ids=["game component", "mod component"])
+def test_a_connection_a_patch_adds_is_on_the_component(tmp_path, by_other_mod, owner):
+    errs, rep = _loadout_errors(tmp_path, patch=_ADD_CONN, port="c_new",
+                                by_other_mod=by_other_mod, owner=owner)
+    assert errs == [], rep.findings
+
+
+@pytest.mark.parametrize("by_other_mod", [False, True], ids=["own patch", "another mod's patch"])
+@pytest.mark.parametrize("owner", [None, "a_ship"], ids=["game component", "mod component"])
+def test_a_connection_a_patch_removes_is_an_error(tmp_path, by_other_mod, owner):
+    errs, rep = _loadout_errors(tmp_path, patch=_REMOVE_CONN, port="c_a",
+                                by_other_mod=by_other_mod, owner=owner)
+    assert len(errs) == 1 and "'c_a'" in errs[0].message, rep.findings
+
+
+@pytest.mark.parametrize("owner", [None, "a_ship"], ids=["game component", "mod component"])
+def test_an_unreadable_patch_of_the_component_is_a_skip_not_a_verdict(tmp_path, owner):
+    errs, rep = _loadout_errors(tmp_path, patch="<add sel=", port="c_new", by_other_mod=True,
+                                owner=owner)
+    assert errs == []
+    assert any("component 'ship_x'" in s.why and s.degraded for s in rep.skipped), rep.skipped
