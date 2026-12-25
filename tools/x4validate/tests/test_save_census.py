@@ -320,3 +320,14 @@ def test_cli_a_known_class_filtered_to_nothing_is_still_an_absence(tmp_path, cap
     rc = _savecli.main(["census", str(_save(tmp_path)), "--class", "station", "--owner", "argon"])
     out = capsys.readouterr().out
     assert rc == 1 and "this is an absence" in out and "has class" not in out
+
+
+def test_cli_a_zero_names_the_elements_it_did_not_count(tmp_path, capsys):
+    """Other elements carry macros too: a missile in flight or an item is no <component>."""
+    doc = _DOC.replace(b"<md/>", b'<md/><item macro="missile_arg_light_macro"/>')
+    rc = _savecli.main(["census", str(_save(tmp_path, doc)), "--macro", "missile_*"])
+    out = capsys.readouterr().out
+    assert rc == 1 and f"NO MATCH: 0 of {_TOTAL:,} components" in out
+    assert "Only <component> elements are counted" in out
+    for element in ("item", "unit", "launched", "entry", "field"):
+        assert element in out.split("Only <component>")[1]

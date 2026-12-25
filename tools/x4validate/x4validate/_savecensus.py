@@ -282,6 +282,8 @@ def cmd_census(path: Path, *, classes, owners, macros, parent_classes, parent_an
               "decompressed bytes" + ("" if unknown else
                                       " -- the whole save was read, so this is an absence, not a non-answer"),
               file=out)
+        others = ", ".join(e for e in _savecli._REF_ELEMENTS if e != "component")
+        print(f"  Only <component> elements are counted: macros on {others} elements are not", file=out)
         for line in unknown:
             print(f"  {line}", file=out)
         if res.no_class:
