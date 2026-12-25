@@ -217,6 +217,36 @@ def test_a_keyboard_interrupt_still_closes(tmp_path):
     assert any("closed" in n for n in getattr(exc.value, "__notes__", []))
 
 
+@pytest.mark.parametrize("raised, propagates", [(KeyboardInterrupt, True), (RuntimeError, False)])
+def test_an_error_in_the_step_before_the_close_still_closes_once(tmp_path, raised, propagates):
+    fake, store = _world(tmp_path)
+
+    class Loader:
+        profile_id = "9000000"
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            pass
+
+        def load(self, state):
+            return "loaded"
+
+        def before_close(self, state):
+            raise raised("simulated")
+
+    if propagates:
+        with pytest.raises(raised) as exc:
+            _cycle(fake, store, world_loader=Loader())
+        assert "x4run: the game was closed afterwards" in exc.value.__notes__
+    else:
+        rep = _cycle(fake, store, world_loader=Loader())
+        assert any("the step before the close failed" in note for note in rep.notes)
+    assert len(fake.close_calls) == 1
+    assert fake.table == [STEAM] and not store.path.exists()
+
+
 def test_a_keyboard_interrupt_in_the_probe_still_closes(tmp_path):
     fake, store = _world(tmp_path)
 
