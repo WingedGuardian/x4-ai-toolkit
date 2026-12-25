@@ -1251,3 +1251,13 @@ def test_5_refs_help_declares_its_scope(capsys):
     assert "bullet/@class" in out and "$variable" in out
     # The full statement, not just its keywords: the module docstring names them too.
     assert " ".join(ask.REFS_SCOPE.split()) in " ".join(out.split())
+
+
+def test_a_document_the_builder_lost_is_named_in_the_refusal(monkeypatch, capsys):
+    """It is in neither count, so "10 of 10 indexed" alone would name no reason."""
+    _fake_basex(monkeypatch, "")
+    monkeypatch.setattr(ask, "load_coverage", lambda db: {
+        "status": "unexplained", "supports_negative_claim": False, "expected": {"total": 10}, "indexed": {"total": 10},
+        "failed_documents": ["libraries/lost.xml: write failed: disk full"]})
+    assert ask.main(["xq", "//nothing", "--db", "x4eff"]) == 4
+    assert "libraries/lost.xml: write failed" in capsys.readouterr().out
