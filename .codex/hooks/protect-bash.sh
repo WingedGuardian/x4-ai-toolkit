@@ -537,6 +537,14 @@ if [ "$_x4_cfgm" = 1 ]; then
     [ -n "$_cf" ] || continue
     _cfacts=$( { emit_roots "$_cf"; printf '%s' "$INPUT"; } \
                | "$PY" "${X4_PYI[@]}" "$HOOK_DIR/hook_facts.py" 2>/dev/null)
+    _cfrc=$?
+    if [ "$_cfrc" != 0 ]; then
+      # The first pass judged this command, so a failure here is this pass's own (a slow or failed
+      # PowerShell start): no verdict, never an allow.
+      x4_guard_check_inert
+      _X4_UNRELAXED=1
+      deny "This command names the toolkit's path config, and the guard could not check whether it writes or deletes that file (the analyser exited $_cfrc), so that rule was NEVER checked. Retry the same command; if it keeps failing, do not touch the config and ask the user. Command: $COMMAND"
+    fi
     _cfacts="${_cfacts%%$SENT*}"
     case $'\n'"${_cfacts//$'\r'/}"$'\n' in
       *$'\nwrites_reference\t1\n'*|*$'\nrm_targets_reference\t1\n'*)
