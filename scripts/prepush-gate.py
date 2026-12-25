@@ -167,13 +167,14 @@ NOT_A_REFERENCE = {
 def _tests_named_after(path):
     """Test files for one changed module. A package module's leading underscore is not part of its tests' names, so
     `_debugcli` also matches test_debugcli.py, by whole words: `_cat` must not match test_application.py. A package
-    module no test is named after gets the tests whose text names the module."""
+    module no test is named after gets the tests whose text names the module. Not `__init__`: that word is in every
+    test with a class, and a version bump would select more files than the local limit and so run none."""
     stem = Path(path).stem.replace("-", "_")
     tests = sorted((PKG / "tests").glob("test_*.py"))
     bare = stem.lstrip("_")
     found = [f for f in tests if re.fullmatch("test_.*" + re.escape(stem) + ".*", f.stem)
              or (bare != stem and re.fullmatch("test_(.*_)?" + re.escape(bare) + "(_.*)?", f.stem))]
-    if not found and bare != stem:
+    if not found and bare != stem and not stem.endswith("__"):
         word = re.compile(r"(?<!\w)" + re.escape(stem) + r"(?!\w)")
         found = [f for f in tests if word.search(f.read_text(encoding="utf-8", errors="replace"))]
     return [f.relative_to(REPO).as_posix() for f in found]

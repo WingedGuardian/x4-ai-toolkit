@@ -842,3 +842,9 @@ def test_the_changed_file_step_reports_its_skips(recording, capsys):
 def test_a_missing_skip_report_is_said_not_read_as_no_skips(tmp_path, capsys):
     _module().report_skips(tmp_path / "absent.xml", ["tests/test_a.py"])
     assert "skips NOT known" in capsys.readouterr().out
+
+
+def test_the_package_init_does_not_select_every_test_with_a_class(selecting):
+    """A version bump edits it; selecting every constructor passed the local limit, so nothing ran."""
+    (selecting.PKG / "tests" / "test_other.py").write_text("class A:\n    def __init__(self): pass\n", encoding="utf-8")
+    assert selecting.tests_for(["tools/x4validate/x4validate/__init__.py"]) == []
