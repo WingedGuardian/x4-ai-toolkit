@@ -193,6 +193,9 @@ class SaveLoader:
             self._blocked = f"the helper refused to read the start menu: {observed.get('reason') or 'no reason given'}"
         elif observed.get("status") == "OBSERVED" and observed.get("page") not in (None, "main"):
             self._blocked = f"the start menu stayed on the page '{observed.get('page')}', not the main page"
+        elif observed.get("status") in ("UNAVAILABLE", "UNKNOWN"):      # e.g. a page too large for one reply
+            self._blocked = (f"the helper could not report the start menu ({observed['status']}): "
+                             f"{observed.get('reason') or 'no reason given'}")
         else:
             self._blocked = None
 

@@ -99,3 +99,20 @@ def test_a_failure_before_seta_was_requested_says_it_did_not_start(loader):
     said = _with_seta(loader, game, sampler)
     assert said.startswith("SETA not started") and game.dispatched == []
     assert _seta_rows(loader) == ["not_started"]
+
+
+# ------------------------------------------------------------------------------- why the start menu was not ready
+@pytest.mark.parametrize("status, reason", [("UNAVAILABLE", "response exceeds wire bounds"),
+                                            ("UNKNOWN", "simulated menu read error")])
+def test_the_timeout_names_why_the_start_menu_could_not_be_read(loader, status, reason):
+    loader._note_blocking(loader.journal, {"status": status, "reason": reason})
+    with pytest.raises(_x4runload.SaveLoadUnavailable, match=f"{status}.*{reason}"):
+        loader._remaining(deadline=0.0)
+
+
+def test_a_readable_main_page_leaves_no_reason_behind(loader):
+    loader._note_blocking(loader.journal, {"status": "UNAVAILABLE", "reason": "response exceeds wire bounds"})
+    loader._note_blocking(loader.journal, {"status": "OBSERVED", "page": "main"})
+    with pytest.raises(_x4runload.SaveLoadUnavailable) as caught:
+        loader._remaining(deadline=0.0)
+    assert "wire bounds" not in str(caught.value)
