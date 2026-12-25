@@ -5174,6 +5174,12 @@ class TestLinkNamesGitBashSpellsDifferently(unittest.TestCase):
         self.assertTrue(got["writes_reference"])
         self.assertFalse(got["links_unresolved"])
 
+    def test_two_spellings_that_collapse_to_one_folder_list_it_once(self):
+        # `<W>/s /../refj$X`: both spellings collapse to `<W>`. Listing it twice returned the link twice and spent
+        # two of the resolution budget on one folder (independent review of the dot dot change).
+        self.mkdir("s ")                   # the workspace already holds the junction refj (setUp)
+        self.assertEqual(len(H.link_entries_matched(self.W + "/s /../refj$X/libraries/wares.xml")), 1)
+
     def test_TWIN_the_same_head_with_no_link_adds_nothing(self):
         self.mkdir("s ")
         self.mkdir("s " + BS + "refq")

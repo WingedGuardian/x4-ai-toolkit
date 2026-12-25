@@ -450,8 +450,9 @@ def link_entries_matched(p: str, refuse: bool = True) -> list:
         # Win32 reaches the folder `s ` (MEASURED 2026-12-25).
         win32 = "//?/" + os.path.normpath(_win_alias(head)).replace(chr(92), "/")
         heads = [win32]
-        if _msys_spelling(head) != _win_alias(head):
-            heads.append("//?/" + os.path.normpath(_msys_spelling(head)).replace(chr(92), "/"))
+        written = "//?/" + os.path.normpath(_msys_spelling(head)).replace(chr(92), "/")
+        if _msys_spelling(head) != _win_alias(head) and written != win32:   # one folder is listed once
+            heads.append(written)
     rest = "/".join(parts[i + 1:])
     out = []
     for listed in heads:
