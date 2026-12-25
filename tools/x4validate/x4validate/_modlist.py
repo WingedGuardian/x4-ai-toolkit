@@ -737,7 +737,7 @@ def _refresh_rows(mods, args, today, checked: set[str]) -> tuple:
 
 
 def cmd_dashboard(args) -> int:
-    reg_path = Path(args.registry) if args.registry else None
+    reg_path = _registry_path(args)
     reg = _registry.load_registry(reg_path)
     dash = _registry.write_dashboard(reg, _dash_path(reg_path))
     print(f"dashboard regenerated: {dash}")
@@ -760,13 +760,25 @@ def _registry_path(args) -> Path:
         # proceeds on the legitimately-not-yet-created file).
         return _registry.require(_registry.DEFAULT_REGISTRY, "the registry location",
                                  "set X4_MODS (or X4_REGISTRY), or pass --registry")
-    path = Path(args.registry)
+    path = _registry._registry_file(Path(args.registry))
     if not path.is_file():
         print(f"error: --registry is not a file: {path}", file=sys.stderr)
         print("       (an empty registry would make every id below look untracked)",
               file=sys.stderr)
         raise SystemExit(2)
     return path
+
+
+def _refuse_empty(reg, reg_path) -> bool:
+    """True, with the reason on stderr, when the registry has no active mod to answer about.
+
+    "Nothing needs review" is a statement about mods that were looked at."""
+    if any(_registry._active(m) for m in reg["mods"]):
+        return False
+    print(f"error: no active mods in the registry ({reg_path}), so there was nothing to check",
+          file=sys.stderr)
+    print("       (run `x4modlist ingest` to scan the installed mods)", file=sys.stderr)
+    return True
 
 
 def _find(reg, content_id):
@@ -777,7 +789,10 @@ def _find(reg, content_id):
 
 
 def cmd_needs_review(args) -> int:
-    reg = _registry.load_registry(Path(args.registry) if args.registry else None)
+    reg_path = _registry_path(args)
+    reg = _registry.load_registry(reg_path)
+    if _refuse_empty(reg, reg_path):
+        return 2
     review = _registry.needs_review(reg)
     if not review:
         print("nothing needs spot-check")
@@ -967,6 +982,7 @@ def cmd_tracked(args) -> int:
     endpoint returned 1,616 rows across 9 games for 413 x4foundations ones, so a
     bare "413 tracked" would hide three quarters of the payload.
     """
+    reg_path = _registry_path(args) if args.registry else None   # refuse a typo before the network call
     try:
         t = _nexus.fetch_tracked(args.domain)
     except _nexus.NexusError as exc:
@@ -997,7 +1013,10 @@ def cmd_tracked(args) -> int:
         print(f"  ⚠ {args.domain!r} appears in NONE of the {t.total} rows — check the "
               f"domain name against: {', '.join(sorted(t.domains))}")
 
-    reg = _registry.load_registry(Path(args.registry) if args.registry else None)
+    reg = _registry.load_registry(reg_path)
+    if not any(_registry._active(m) for m in reg["mods"]):
+        print("  ⚠ the registry has NO active mods, so every list below is about an empty "
+              "install: run `x4modlist ingest` first")
     installed: dict[int, str] = {}
     unidentified = 0
     for m in reg["mods"]:
@@ -1038,8 +1057,10 @@ def cmd_tracked(args) -> int:
 
 def cmd_verify(args) -> int:
     """The identity burn-down list, with the denominator stated."""
-    reg_path = Path(args.registry) if args.registry else None
+    reg_path = _registry_path(args)
     reg = _registry.load_registry(reg_path)
+    if _refuse_empty(reg, reg_path):
+        return 2
     if getattr(args, "rescore", False):
         promoted, left = _rescore(reg)
         _registry.save_registry(reg, reg_path)

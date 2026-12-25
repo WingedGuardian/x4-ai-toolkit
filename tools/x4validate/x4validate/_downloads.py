@@ -486,6 +486,9 @@ def _sort_key(row: dict) -> tuple:
 
 def _registry_flags(registry_path) -> tuple[dict[str, bool], str | None]:
     """{mod id: custom_edited}, read-only. A registry that cannot be read costs the flag, not the run."""
+    where = registry_path or _registry.DEFAULT_REGISTRY
+    if where and not _registry._registry_file(Path(where)).is_file():
+        return {}, f"no registry file at {where}: the [custom] flag is unavailable"
     try:
         reg = _registry.load_registry(Path(registry_path) if registry_path else None)
     except Exception as exc:  # noqa: BLE001 - disclosed in the output as flags unavailable

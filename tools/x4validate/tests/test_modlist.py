@@ -590,3 +590,39 @@ def test_tracked_catches_a_nexus_error_cleanly_never_a_traceback(monkeypatch, ca
     combined = out.out + out.err
     assert "top-secret-key-do-not-print" not in combined, combined
     assert "Traceback" not in combined, combined
+
+
+# --- a registry that cannot answer is refused, never reported as clean -------------------
+
+@pytest.mark.parametrize("command", [["verify"], ["verify", "--rescore"], ["needs-review"],
+                                     ["dashboard"], ["tracked"]])
+def test_a_mistyped_registry_path_is_refused_and_writes_nothing(
+        tmp_path, monkeypatch, capsys, command):
+    monkeypatch.setattr(_nexus, "fetch_tracked", lambda domain: _nexus.Tracked([7], 1, 1, {domain: 1}, 0))
+    typo = tmp_path / "typo.yaml"
+    try:
+        rc = _modlist.main(["--registry", str(typo), *command])
+    except SystemExit as exc:
+        rc = exc.code
+    out, err = capsys.readouterr()
+    assert rc == 2, out
+    assert "typo.yaml" in err
+    assert list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.parametrize("command", [["verify"], ["verify", "--rescore"], ["needs-review"]])
+def test_a_registry_with_no_active_mods_is_not_a_clean_result(tmp_path, capsys, command):
+    regp = tmp_path / "modlist.yaml"
+    _registry.save_registry(_registry._new_registry(), regp)
+    assert _modlist.main(["--registry", str(regp), *command]) == 2
+    out, err = capsys.readouterr()
+    assert "no active mods" in err and "nothing" not in out
+
+
+def test_verify_still_reports_clean_when_every_active_mod_is_confirmed(tmp_path, capsys):
+    regp = tmp_path / "modlist.yaml"
+    reg = _registry._new_registry()
+    reg["mods"].append(_installed_entry("m1", nexus_id=1, id_state="exact"))
+    _registry.save_registry(reg, regp)
+    assert _modlist.main(["--registry", str(tmp_path), "verify"]) == 0   # a folder is accepted
+    assert "nothing unconfirmed" in capsys.readouterr().out

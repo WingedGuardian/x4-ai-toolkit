@@ -938,3 +938,13 @@ def test_the_combined_total_says_what_it_left_out(world, tmp_path, capsys, monke
     assert report["icons_combined"]["unknown"] == 1
     _, out, _ = _run(capsys, tmp_path)
     assert "1 whose count is unknown" in out
+
+
+def test_a_missing_registry_costs_the_custom_flag_and_says_so(world, monkeypatch, tmp_path, capsys):
+    monkeypatch.undo()
+    monkeypatch.setattr(_registry, "mods", lambda scope, *a, **k: world)
+    monkeypatch.setattr(_downloads, "icon_world", lambda active, config=None: {"note": "icons not checked"})
+    _zip(tmp_path, "a.zip", {"folder_a/content.xml": _manifest("mod_a", "200")})
+    _modlist.main(["--registry", str(tmp_path / "typo.yaml"), "downloads", str(tmp_path)])
+    out = capsys.readouterr().out
+    assert "typo.yaml" in out and "[custom] flag is unavailable" in out, out
