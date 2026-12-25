@@ -1253,6 +1253,11 @@ def _analyze_vpath(
             vpath, "FULL-OVERRIDE", vpath, fs, winner(fs),
             f"{len(fs)} mods ship a full non-diff file here — '{winner(fs)}' clobbers the rest"))
 
+    def changed_something(f: str, cid: str, *kinds: str) -> bool:
+        """False when every op of *f* on this node (of these *kinds*) matched nothing."""
+        return any((f, id(op)) not in no_effect and (not kinds or op.tag in kinds)
+                   for op in ops_at[f][cid])
+
     # 4. subtree clobbers (F18): _canonical gives an element and its own
     # attribute unrelated ids, so a mod replacing an ELEMENT and a mod patching
     # INSIDE that element never registered as colliding — though the later
@@ -1263,11 +1268,6 @@ def _analyze_vpath(
     # install: 184 raw pair-hits → 165 real clobbers, and the order filter
     # proved itself by correctly clearing ebi_m0_vro (its ws_ dependency on VRO
     # resolves, so it loads after the wipe it would otherwise be a victim of).
-    def changed_something(f: str, cid: str, *kinds: str) -> bool:
-        """False when every op of *f* on this node (of these *kinds*) matched nothing."""
-        return any((f, id(op)) not in no_effect and (not kinds or op.tag in kinds)
-                   for op in ops_at[f][cid])
-
     for a, amap in diff_targets.items():
         wipes = [cid for cid, tags in amap.items()
                  if ("replace" in tags or "remove" in tags) and "/@" not in cid
