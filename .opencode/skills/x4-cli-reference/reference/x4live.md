@@ -86,6 +86,64 @@ options:
                         to connect is the larger of this and 15 s
 ```
 
+## `x4live automation identity`
+
+```text
+usage: x4live automation identity [-h]
+
+options:
+  -h, --help  show this help message and exit
+```
+
+## `x4live automation query`
+
+```text
+usage: x4live automation query [-h] verb [arguments ...]
+
+positional arguments:
+  verb
+  arguments
+
+options:
+  -h, --help  show this help message and exit
+```
+
+## `x4live automation prepare`
+
+```text
+usage: x4live automation prepare [-h] request
+
+positional arguments:
+  request     JSON: id,provider,action,arguments,binding; session is measured
+
+options:
+  -h, --help  show this help message and exit
+```
+
+## `x4live automation execute`
+
+```text
+usage: x4live automation execute [-h] request_id
+
+positional arguments:
+  request_id
+
+options:
+  -h, --help  show this help message and exit
+```
+
+## `x4live automation status`
+
+```text
+usage: x4live automation status [-h] request_id
+
+positional arguments:
+  request_id
+
+options:
+  -h, --help  show this help message and exit
+```
+
 ## `x4live dump`
 
 ```text

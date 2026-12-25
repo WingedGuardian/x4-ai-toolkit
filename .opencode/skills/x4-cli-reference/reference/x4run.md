@@ -164,3 +164,21 @@ positional arguments:
 options:
   -h, --help        show this help message and exit
 ```
+
+## `x4run context status`
+
+```text
+usage: x4run context status [-h]
+
+options:
+  -h, --help  show this help message and exit
+```
+
+## `x4run context recover`
+
+```text
+usage: x4run context recover [-h]
+
+options:
+  -h, --help  show this help message and exit
+```
