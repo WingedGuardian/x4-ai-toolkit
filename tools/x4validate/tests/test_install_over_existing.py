@@ -3980,7 +3980,7 @@ def test_a_STRAY_untracked_BUILD_INFO_in_a_checkout_keeps_the_TRACKED_SET_and_th
     assert "BUILD-INFO" not in got, "a stray BUILD-INFO (or the stale one) is in the destination: %s" % sorted(got)
 
 
-@pytest.mark.parametrize("installer", ["sh", "ps1"])
+@pytest.mark.parametrize("installer", ["sh", "ps1", "ps51"])
 @pytest.mark.parametrize("target", ["dangling", "real-file", "junction"])
 def test_a_BUILD_INFO_that_is_a_LINK_is_removed_itself_and_never_followed(installer, target, tmp_path):
     """6b review L6: install.sh tested `-e || -L` while PowerShell's Test-Path calls a dangling link absent, and the

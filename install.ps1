@@ -1664,7 +1664,13 @@ function Copy-Toolkit($dest) {
     $attrs = $null
     try { $attrs = [System.IO.File]::GetAttributes($stale) } catch { $attrs = $null }
     if ($null -ne $attrs) {
-      if ($attrs -band [System.IO.FileAttributes]::ReparsePoint) { Remove-Item -LiteralPath $stale -Force -Confirm:$false }
+      if ($attrs -band [System.IO.FileAttributes]::ReparsePoint) {
+        # NOT Remove-Item: on Windows PowerShell 5.1 it throws NullReferenceException on a directory JUNCTION and the
+        # link survives (issue #37). Directory.Delete(path, $false) is a bare RemoveDirectory, which unlinks a junction
+        # or directory symlink without touching its target; File.Delete unlinks a file symlink.
+        if ($attrs -band [System.IO.FileAttributes]::Directory) { [System.IO.Directory]::Delete($stale, $false) }
+        else { [System.IO.File]::Delete($stale) }
+      }
       else { Recycle-InstallerPaths @($stale) }
     }
   }

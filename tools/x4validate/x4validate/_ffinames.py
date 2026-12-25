@@ -117,6 +117,8 @@ class Census:
     unparsed: list[tuple[str, int]]
     #: vpaths enumerated but not readable -- never silently absent.
     unreadable: list[str] = field(default_factory=list)
+    #: every vpath read, so a count can be split by SOURCE (base vs DLC) instead of trusted as one total.
+    scanned: list[str] = field(default_factory=list)
 
 
 def census_from_texts(files: dict[str, str]) -> Census:
@@ -136,7 +138,7 @@ def census_from_texts(files: dict[str, str]) -> Census:
             names.setdefault(n, set()).add(vpath)
     return Census(names={n: sorted(v) for n, v in sorted(names.items())},
                   files_scanned=len(files), files_with_names=with_names,
-                  blocks=blocks_total, unparsed=unparsed)
+                  blocks=blocks_total, unparsed=unparsed, scanned=sorted(files))
 
 
 def census(config) -> Census:

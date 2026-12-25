@@ -128,13 +128,53 @@ from _layout import needs_reference_mark  # noqa: E402
 needs_reference = needs_reference_mark()
 
 
+#: Tried first when active (the mod the F71 measurement used); any other qualifying mod serves.
+_PREFERRED = ("moreroomsforships", "md/morerooms.xml")
+
+
+def _a_mod_owned_md_document():
+    """(mod folder, logical vpath) of a LOOSE `md/*.xml` that one ACTIVE mod ships alone as a
+    whole `<mdscript>` with no base counterpart, so the dump can only succeed through the
+    physical->logical reinterpretation under test; None when the modlist has none.
+
+    Issue #40: the test named one third-party mod and failed on every install without it."""
+    from lxml import etree
+    from x4validate import _effective, _merge
+    ordered = _effective.ordered_overlays(_effective.active_mods())
+    touch = _effective.build_touch_map(ordered)
+    ref = _merge.Config().reference
+    candidates = []
+    for m, root in ordered:
+        md = root / "md"
+        if not md.is_dir():
+            continue
+        for f in sorted(md.glob("*.xml")):
+            key = "md/" + f.name
+            if len(touch.get(key.lower(), ())) != 1 or (ref / key).exists():
+                continue
+            try:
+                tag = etree.parse(str(f)).getroot().tag
+            except (etree.XMLSyntaxError, OSError):
+                continue        # silent-ok: an unreadable file is only not a candidate here
+            if tag == "mdscript":
+                candidates.append((m["folder"], key))
+    for c in candidates:
+        if (c[0].lower(), c[1].lower()) == _PREFERRED:
+            return c
+    return candidates[0] if candidates else None
+
+
 @needs_reference
 def test_dump_resolves_physical_mod_path_and_discloses_the_reinterpretation(capsys):
     """rc 0, the document, AND a note -- resolving silently would be the other bug."""
-    rc = _effectivecli.main(
-        ["dump", "--chain", "extensions/moreroomsforships/md/morerooms.xml"])
+    pick = _a_mod_owned_md_document()
+    if pick is None:
+        pytest.skip("no ACTIVE mod ships a loose md/*.xml <mdscript> of its own (single toucher, no base "
+                    "counterpart), so there is no physical mod path to resolve with this modlist")
+    folder, logical = pick
+    rc = _effectivecli.main(["dump", "--chain", f"extensions/{folder}/{logical}"])
     out = capsys.readouterr().out
-    assert rc == 0, "physical form must resolve, not report a confident absence"
-    assert "md/morerooms.xml" in out, "the note must name the logical vpath it used"
-    assert "moreroomsforships" in out
+    assert rc == 0, f"physical form must resolve, not report a confident absence ({folder}: {logical})"
+    assert logical in out, "the note must name the logical vpath it used"
+    assert folder in out
     assert "<mdscript" in out, "the actual document must still be printed"
