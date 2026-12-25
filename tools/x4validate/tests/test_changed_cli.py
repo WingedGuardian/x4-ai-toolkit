@@ -372,3 +372,22 @@ def test_the_baseline_line_carries_the_date_of_the_baseline_file(install, tmp_pa
     assert install[1]("changed", "--since", "latest") == 0
     first = capsys.readouterr().out.splitlines()[0]
     assert first.startswith("baseline: snapshot") and "written 2026-07-2" in first, first
+
+
+def test_no_change_names_what_was_compared_and_how_many_files_were_not(install, capsys):
+    mod, run = install
+    (mod / "ship.xmf").write_bytes(b"a longer mesh")
+    capsys.readouterr()
+    assert run("changed", "--since", "latest") == 0
+    out = capsys.readouterr().out
+    assert "every installed mod's .cat/.dat/.lua/.xml files match" in out
+    assert "NOT compared: 1 other file(s)" in out
+    assert "file-for-file" not in out
+
+
+def test_the_files_left_out_are_counted_when_something_changed_too(install, capsys):
+    mod, run = install
+    (mod / "new.xml").write_text("<x/>", encoding="utf-8")
+    capsys.readouterr()
+    assert run("changed", "--since", "latest") == 1
+    assert "NOT compared: 1 other file(s)" in capsys.readouterr().out

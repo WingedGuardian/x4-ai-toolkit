@@ -37,6 +37,7 @@ exists to prevent.
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
 from datetime import datetime
@@ -316,12 +317,29 @@ def usn_supplement(folders: list[str]) -> list[str]:
 
 # --- rendering ----------------------------------------------------------------
 
+_COMPARED = "/".join(sorted(_freshness.ENGINE_FILE_SUFFIXES))
+
+
+def scope_lines(now: list[dict]) -> list[str]:
+    """What the comparison left out, over the installed mods in *now*."""
+    compared = sum(rec["files"] for rec in now)
+    unreadable = sum(rec["unreadable"] for rec in now)
+    on_disk = sum(len(files) for rec in now
+                  for _dir, _subdirs, files in os.walk(Path(rec["root"]) / rec["folder"]))
+    lines = [f"  compared: {compared} {_COMPARED} file(s). NOT compared: "
+             f"{max(0, on_disk - compared - unreadable)} other file(s) (meshes, textures, sounds, "
+             "UI bundles, ...), so a change to one of those does not show here."]
+    if unreadable:
+        lines.append(f"  could not be read, so not compared either: {unreadable} file(s)")
+    return lines
+
+
 def render(changes: list[dict], baseline_desc: str, show_files: bool) -> list[str]:
     lines = [f"baseline: {baseline_desc}"]
     if not changes:
         lines.append("")
-        lines.append("no change: every installed mod matches the baseline, "
-                     "file-for-file.")
+        lines.append(f"no change: every installed mod's {_COMPARED} files match the "
+                     "baseline in size and time.")
         return lines
     changes = sorted(changes, key=lambda c: (_ORDER.get(c["kind"], 9),
                                              c["folder"].lower()))
@@ -395,12 +413,16 @@ def cmd_changed(args) -> int:
     ref_moved = ref_then is not None and ref_then != ref_now
     if ref_moved and not changes:
         print(f"baseline: {desc}")
+        for line in scope_lines(now):
+            print(line)
         print("")
         print("no MOD changed -- but the REFERENCE (the unpacked base game) moved since the "
               f"baseline [{ref_then} -> {ref_now}]: a game update or a re-unpack. That is "
               "what marked your artifacts stale; rebuild them.")
         return 1
     for line in render(changes, desc, getattr(args, "files", False)):
+        print(line)
+    for line in scope_lines(now):
         print(line)
     if ref_moved:
         print(f"  and the REFERENCE (the unpacked base game) also moved [{ref_then} -> {ref_now}]")
