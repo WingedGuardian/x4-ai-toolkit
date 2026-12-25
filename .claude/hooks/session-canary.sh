@@ -288,7 +288,8 @@ case $RC in
     x4_bound "$(
       echo "[x4 canary] *** A TRACKED IRREPLACEABLE FILE HAS BEEN LOST ***"
       echo "            Recover it BEFORE doing anything else, and do not re-run"
-      echo "            whatever wrote it:  git -C <repo> checkout -- <path>"
+      echo "            whatever wrote it:  git -C <repo> checkout HEAD -- <path>"
+      echo "            (for a renamed file, <path> is the one after 'was')"
       echo "            (report from $CANARY)"
       [ -z "$_x4_prefix_context" ] || printf '%s\n' "$_x4_prefix_context"
       echo "$OUT" | sed 's/^/            /'
