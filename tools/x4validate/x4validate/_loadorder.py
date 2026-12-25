@@ -278,9 +278,16 @@ def compute_load_order(mods: list[dict], dropped: list[str] | None = None) -> li
 
 
 @lru_cache(maxsize=64)
-def _manifest_deps(folder: str, _mtime_ns: int) -> tuple[str, ...]:
-    """Dependency ids in *folder*'s content.xml, re-read when the file changes."""
-    return tuple(d.lower() for d in mod_deps(Path(folder))[1])
+def _manifest_deps(folder: str, _mtime_ns: int) -> tuple[str, ...] | None:
+    """Dependency ids in *folder*'s content.xml, re-read when the file changes. None when the
+    manifest cannot be read: `mod_deps` answers an unparseable one with NO dependencies, which
+    here would outrank the fallback table and move the DLC to the front without a word."""
+    unread: list[str] = []
+    try:
+        deps = mod_deps(Path(folder), unread)[1]
+    except OSError:
+        return None     # silent-ok: the caller falls back and reports a DLC with no source
+    return None if unread else tuple(d.lower() for d in deps)
 
 
 def dlc_order(folders: list[str], manifest_dirs: list[Path],
@@ -297,7 +304,7 @@ def dlc_order(folders: list[str], manifest_dirs: list[Path],
     jobs (`split_envoy`, `terran_envoy`) that only this order produces.
 
     *manifest_dirs* are the extensions folders to look for `<dlc>/content.xml` in, first
-    hit wins; a DLC with no manifest there takes its dependencies from *fallback*.
+    readable one wins; a DLC with none there takes its dependencies from *fallback*.
     A DLC with neither has no known dependencies, so its place is the folder order, which
     is a guess: it is reported through *undeclared* (the `dropped` convention of
     :func:`mod_deps`).
@@ -306,12 +313,18 @@ def dlc_order(folders: list[str], manifest_dirs: list[Path],
     have = {f.lower() for f in walk}
     waits: dict[str, set[str]] = {}
     for f in walk:
-        deps = fallback.get(f.lower())
+        deps = None
         for d in manifest_dirs:
             manifest = d / f / "content.xml"
-            if manifest.is_file():
-                deps = _manifest_deps(str(manifest.parent), manifest.stat().st_mtime_ns)
+            try:
+                stamp = manifest.stat().st_mtime_ns
+            except OSError:
+                continue        # silent-ok: no manifest in this folder; the next source is asked
+            deps = _manifest_deps(str(manifest.parent), stamp)
+            if deps is not None:
                 break
+        if deps is None:
+            deps = fallback.get(f.lower())
         if deps is None:
             deps = ()
             if undeclared is not None:

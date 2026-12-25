@@ -136,3 +136,22 @@ def test_an_unreadable_english_file_is_reported_and_the_neutral_one_is_not_used_
     res = _merge.build_language(_merge.Config(reference=ref), [m])
     assert res.tree.find("page") is None, res.sources
     assert len(res.skipped) == 1 and "0001-l044.xml" in res.skipped[0], res.skipped
+
+
+def test_a_later_complete_file_wins_over_an_earlier_diff_that_added_a_second_copy_of_the_page(tmp_path):
+    """Independent review of the #65 change: the merge wrote into the FIRST page of an id while the
+    table is read last-copy-wins, so a diff that adds a duplicate page hid every later override."""
+    ref = tmp_path / "reference"
+    (ref / "t").mkdir(parents=True)
+    (ref / "t" / "0001-l044.xml").write_bytes(
+        b'<language id="44"><page id="1"><t id="1">base</t></page></language>')
+    a, b = tmp_path / "a", tmp_path / "b"
+    for d in (a, b):
+        (d / "t").mkdir(parents=True)
+    (a / "t" / "0001.xml").write_bytes(
+        b'<diff><add sel="/language"><page id="1"><t id="1">A</t><t id="2">A2</t></page></add></diff>')
+    (b / "t" / "0001.xml").write_bytes(
+        b'<language><page id="1"><t id="1">B</t><t id="2">B2</t></page></language>')
+    res = _merge.build_language(_merge.Config(reference=ref, include_packed_dlc=False), [a, b])
+    table = {(p.get("id"), t.get("id")): t.text for p in res.tree.iter("page") for t in p.iter("t")}
+    assert table == {("1", "1"): "B", ("1", "2"): "B2"}, table

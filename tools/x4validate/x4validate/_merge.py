@@ -109,18 +109,23 @@ def order_dlc_dirs(dirs: list[Path], reference: Path) -> list[Path]:
     manifests = [Path(reference) / "extensions"]
     if is_configured_reference(reference):
         manifests.append(GAME_ROOT / "extensions")
-    by_name = {p.name: p for p in dirs}
+    # Every root given comes back: two roots may share a folder name (an unpacked and a packed copy,
+    # or spellings that differ only in case), and a dict keyed by name returned one of them.
+    by_name: dict[str, list[Path]] = {}
+    for p in dirs:
+        by_name.setdefault(p.name.lower(), []).append(p)
     undeclared: list[str] = []
-    order = _loadorder.dlc_order(list(by_name), manifests, _DLC_DEPS_9_00, undeclared)
+    order = _loadorder.dlc_order([ps[0].name for ps in by_name.values()], manifests,
+                                 _DLC_DEPS_9_00, undeclared)
     key = tuple(undeclared)
     if key and key not in _warned_dlc_order:
         _warned_dlc_order.add(key)
         logger.warning(
-            "DLC load order is a guess for %s: no content.xml under %s and no entry in "
+            "DLC load order is a guess for %s: no readable content.xml under %s and no entry in "
             "the built-in dependency table (game 9.00). Ordered by folder name; a patch "
             "it makes on another DLC, or another DLC makes on it, may be applied in the "
             "wrong order.", ", ".join(undeclared), " or ".join(map(str, manifests)))
-    return [by_name[n] for n in order]
+    return [p for n in order for p in by_name[n.lower()]]
 
 
 def is_configured_reference(ref: Path | None) -> bool:
@@ -1005,10 +1010,14 @@ def _union_text(tree: etree._Element, overlay: etree._Element,
 
     A page's own attributes (title, descr) stay the first supplier's: UNMEASURED, no consumer.
     Non-`<page>` children (none measured) are appended."""
+    # The LAST page of an id is the one merged into. A mod's `<add sel="/language"><page id=...>` puts a
+    # second copy of a base page in the document (39 base pages on one 236-mod list), and every reader of
+    # the table takes the last copy of a (page, t). Merging into the first copy let that diff hide every
+    # later complete file's entries.
     pages: dict[str, etree._Element] = {}
     for p in tree:
         if isinstance(p.tag, str) and p.tag == "page" and p.get("id") is not None:
-            pages.setdefault(p.get("id"), p)
+            pages[p.get("id")] = p
     for page in overlay:
         if not isinstance(page.tag, str):
             continue

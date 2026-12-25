@@ -117,3 +117,28 @@ def test_an_ad_hoc_reference_uses_the_engine_key(tmp_path):
     cfg = _merge.Config(reference=_ref(tmp_path))
     assert not _merge.is_configured_reference(cfg.reference)
     assert [p.name for p in cfg.dlc_dirs()] == _engine_order()
+
+
+def test_a_manifest_that_will_not_parse_falls_back_to_the_table_not_to_no_dependencies(tmp_path):
+    """Independent review of the #78 change: a truncated content.xml read as 'declares nothing',
+    which skipped the table and put Boron before Split with no warning."""
+    ext = tmp_path / "ref" / "extensions"
+    (ext / "ego_dlc_split").mkdir(parents=True)
+    (ext / "ego_dlc_boron").mkdir(parents=True)
+    (ext / "ego_dlc_boron" / "content.xml").write_text(
+        '<content id="ego_dlc_boron"><dependency id="ego_dlc_split"/>', encoding="utf-8")
+    cfg = _merge.Config(reference=tmp_path / "ref")
+    assert [p.name for p in cfg.dlc_dirs()] == ["ego_dlc_split", "ego_dlc_boron"]
+
+
+def test_dlc_roots_that_share_a_folder_name_are_all_kept(tmp_path):
+    """Same review: a dict keyed by folder name returned one path of two (also for names that
+    differ only in case). Every root given comes back, same-named ones together."""
+    ref = tmp_path / "ref"
+    paths = [tmp_path / "x" / "ego_dlc_split", tmp_path / "y" / "ego_dlc_split",
+             tmp_path / "x" / "ego_dlc_terran", tmp_path / "y" / "EGO_DLC_TERRAN"]
+    for p in paths:
+        p.mkdir(parents=True)
+    got = _merge.order_dlc_dirs(list(reversed(paths)), ref)
+    assert sorted(got) == sorted(paths)
+    assert [p.name.lower() for p in got] == ["ego_dlc_split"] * 2 + ["ego_dlc_terran"] * 2
