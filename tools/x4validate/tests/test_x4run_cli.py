@@ -7,8 +7,10 @@ seams are replaced in every test that gets past argument parsing.
 from __future__ import annotations
 
 import argparse
+import io
 import os
 import subprocess
+import sys
 import time
 from datetime import datetime
 from contextlib import contextmanager
@@ -549,6 +551,20 @@ def test_status_prints_the_recorded_run_and_the_live_list(tmp_path, capsys):
                  "2026-11-24T10:00:00Z", "started_at: 2026-11-24T10:00:01+00:00", "pid 1000"):
         assert want in out, want
     assert "X4.exe: 1 running" in out
+
+
+def test_status_prints_a_non_latin_name_to_a_cp1252_pipe(tmp_path, monkeypatch):
+    """Redirected output on Windows defaults to the ANSI code page, which has no Cyrillic."""
+    fake, store = _world(tmp_path)
+    name = "\u0418\u0432\u0430\u043d"
+    store.begin(X.RunState(
+        run_id="r1", approval=X.Approval(name, "menu-only", "main menu", "main", "2026-11-24T10:00:00Z"),
+        phase="running", process=GAME, started_at="2026-11-24T10:00:01+00:00"))
+    raw = io.BytesIO()
+    monkeypatch.setattr(sys, "stdout", io.TextIOWrapper(raw, encoding="cp1252"))
+    assert _main(fake, store, ["status"]) == 0
+    sys.stdout.flush()
+    assert f"approved by: {name}" in raw.getvalue().decode("utf-8")
 
 
 def test_status_with_a_failed_read_prints_unknown_never_none(tmp_path, capsys):

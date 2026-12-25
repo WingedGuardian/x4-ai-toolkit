@@ -702,6 +702,10 @@ def main(argv: list[str] | None = None, *, run=subprocess.run, sleep=time.sleep,
          clock=time.monotonic, game_root=None, store=None, ready_probe=None, out=None, capture=None,
          test_context=None) -> int:
     """The CLI entry point. Queue-owning Python runners can pass their prepared test context."""
+    try:
+        sys.stdout.reconfigure(encoding="utf-8")
+    except (AttributeError, ValueError):
+        pass  # silent-ok: console encoding shim. It changes how output LOOKS, never what was examined.
     raw = list(sys.argv[1:] if argv is None else argv)
     # The command is everything after the first `--`, split off BEFORE argparse sees it: an
     # `nargs="*"` positional would be matched empty ahead of the options that follow it.
