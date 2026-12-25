@@ -2641,6 +2641,8 @@ def render(report: CompatReport, show_soft: bool = False) -> str:
         f"x4compat: {report.mods_scanned} mods, {report.files_examined} shared files examined.",
         "Load order (winner = last): the engine's measured order (case-insensitive folders, "
         "dependencies in passes).",
+        "XML files only: Lua, sound, mesh and texture files that several mods ship are never "
+        "compared.",
     ]
     if report.scope_note:
         lines.append(f"Scope: {report.scope_note}")
@@ -2782,7 +2784,8 @@ def render(report: CompatReport, show_soft: bool = False) -> str:
         lines.append("")
     hard = report.hard
     if not hard and not shown_any:
-        lines.append("No HARD / FULL-OVERRIDE / SUBTREE / UNION-KEY collisions found."
+        lines.append("No HARD / FULL-OVERRIDE / SUBTREE / UNION-KEY collisions found in the "
+                     "XML files."
                      + (" (but see NOT CHECKED below — that clean result is partial)"
                         if report.unresolvable or report.skipped else ""))
     if report.skipped:

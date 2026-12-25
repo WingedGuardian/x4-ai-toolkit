@@ -112,3 +112,15 @@ def test_an_attribute_add_after_a_whole_replacement_adds_no_second_row(tmp_path)
         ("b", _set_attr("volume", 9)))
     rc, payload = _json(world)
     assert rc == 1 and len(_rows(payload, "HARD")) == 1, payload["collisions"]
+
+
+# --- what a clean result covers ---------------------------------------------------
+
+def test_a_clean_result_says_only_xml_was_compared(tmp_path):
+    world = _world(tmp_path, ("a", _set_attr("volume", 5)), ("b", "<diff/>"))
+    for mod in ("a", "b"):
+        _w(world / "ext" / mod / "ui" / "core" / "lua" / "same.lua", f"-- {mod}")
+    rc, out = _run(world)
+    assert rc == 0
+    assert "collisions found in the XML files" in out
+    assert "Lua" in out and "never compared" in out
