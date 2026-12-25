@@ -134,3 +134,23 @@ def test_crosscheck_takes_the_mod_name_from_the_current_folder(tmp_path, monkeyp
     assert _run(capsys, "crosscheck", ".", log, "--tier", "a") == full
     monkeypatch.chdir(folder / "libraries")
     assert _run(capsys, "crosscheck", os.pardir, log, "--tier", "a") == full
+
+
+# --- silent ops ------------------------------------------------------------------
+
+def test_a_silent_op_is_not_a_stale_prediction(tmp_path, capsys, mod):
+    rc, out, _ = _run(capsys, "crosscheck", mod(_LOUD, _QUIET), _log(tmp_path, _ONE), "--tier", "a")
+    assert rc == 0, out
+    assert "predicted only   : 0" in out
+    assert "not comparable   : 1" in out and "//ware[@id='q']" in out
+
+
+def test_an_ordinary_op_the_engine_did_not_log_is_still_a_stale_prediction(tmp_path, capsys, mod):
+    folder = mod(_LOUD, _QUIET, ("//ware[@id='other']", ""))
+    rc, out, _ = _run(capsys, "crosscheck", folder, _log(tmp_path, _ONE), "--tier", "a")
+    assert rc == 1 and "predicted only   : 1" in out
+
+
+def test_only_silent_predictions_leave_nothing_to_compare(tmp_path, capsys, mod):
+    rc, out, err = _run(capsys, "crosscheck", mod(_QUIET), _log(tmp_path, "clean\n"), "--tier", "a")
+    assert rc == 2 and "REFUSING" in err and "not comparable   : 1" in out
