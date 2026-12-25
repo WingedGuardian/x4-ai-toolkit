@@ -1022,31 +1022,43 @@ def cmd_tracked(args) -> int:
     if not any(_registry._active(m) for m in reg["mods"]):
         print("  ⚠ the registry has NO active mods, so every list below is about an empty "
               "install: run `x4modlist ingest` first")
-    installed: dict[int, str] = {}
+    installed: dict[int, list[str]] = {}     # one page can carry several mods (add-on files)
+    ignored: dict[int, list[str]] = {}       # on disk, but marked ignored in the registry
     unidentified = 0
     for m in reg["mods"]:
-        if not _registry._active(m):
+        if not m["auto"].get("installed"):
             continue
+        active = _registry._active(m)
         nid, _fid, state = _registry.identity(m)
         if nid is None:
-            unidentified += 1
+            unidentified += active
             continue
-        installed.setdefault(int(nid), m["id"])
+        label = m["id"] + ("" if state in _registry.TRUSTED_ID_STATES else " (unconfirmed id)")
+        (installed if active else ignored).setdefault(int(nid), []).append(label)
 
     tracked = set(t.ids)
     have = set(installed)
     untracked = sorted(have - tracked)
-    unowned = sorted(tracked - have)
+    ignored_only = sorted((tracked & set(ignored)) - have)
+    unowned = sorted(tracked - have - set(ignored))
 
-    print(f"\ninstalled with a known Nexus id: {len(have)}"
+    print(f"\ninstalled with a known Nexus id: {sum(map(len, installed.values()))} mod(s) "
+          f"on {len(have)} Nexus page(s); the counts below are pages"
           + (f"   (+{unidentified} active mod(s) with no id — NOT counted either way)"
              if unidentified else ""))
 
     print(f"\ninstalled but NOT tracked: {len(untracked)} — no update notification for these")
     for nid in untracked[:args.limit]:
-        print(f"   {nid:>7}  {installed[nid]}")
+        print(f"   {nid:>7}  {', '.join(installed[nid])}")
     if len(untracked) > args.limit:
         print(f"   … {len(untracked) - args.limit} more (--limit)")
+
+    if ignored_only:
+        print(f"\ntracked, installed and marked ignored: {len(ignored_only)}")
+        for nid in ignored_only[:args.limit]:
+            print(f"   {nid:>7}  {', '.join(ignored[nid])}")
+        if len(ignored_only) > args.limit:
+            print(f"   … {len(ignored_only) - args.limit} more (--limit)")
 
     print(f"\ntracked but NOT installed: {len(unowned)} — followed, never adopted")
     for nid in unowned[:args.limit]:
@@ -1183,9 +1195,13 @@ def _search_registry_marks(args) -> tuple[dict | None, str]:
         return None, f"the registry could not be read ({type(exc.__cause__ or exc).__name__})"
     trusted: dict[int, list[str]] = {}
     guessed: dict[int, list[str]] = {}
+    ignored: dict[int, list[str]] = {}
     active = unidentified = 0
     for m in reg["mods"]:
         if not _registry._active(m):
+            nid = _registry.identity(m)[0]
+            if nid is not None and m["auto"].get("installed"):
+                ignored.setdefault(int(nid), []).append(m["id"])
             continue
         active += 1
         nid, _fid, state = _registry.identity(m)
@@ -1195,7 +1211,7 @@ def _search_registry_marks(args) -> tuple[dict | None, str]:
             trusted.setdefault(int(nid), []).append(m["id"])
         elif state == "guess":
             guessed.setdefault(int(nid), []).append(m["id"])
-    return {"trusted": trusted, "guessed": guessed, "active": active,
+    return {"trusted": trusted, "guessed": guessed, "ignored": ignored, "active": active,
             "unidentified": unidentified, "ingested": _registry.ingested_on(reg)}, ""
 
 
@@ -1210,7 +1226,7 @@ def cmd_search(args) -> int:
 
     Read-only: it never writes the registry. Each candidate is marked against the ACTIVE
     registry (`have` = a pinned/exact id, `have?` = an unconfirmed guess, `new` = no
-    active mod carries it) -- or left unmarked, with the reason, when the registry
+    active mod carries it; `ignored_as` names an installed mod that is marked ignored) -- or left unmarked, with the reason, when the registry
     cannot be consulted. A key is required; the failure text is static, never the
     exception message.
     """
@@ -1231,6 +1247,7 @@ def cmd_search(args) -> int:
             row["local"], row["installed_as"] = "have?", marks["guessed"][row["mod_id"]]
         else:
             row["local"], row["installed_as"] = "new", []
+        row["ignored_as"] = marks["ignored"].get(row["mod_id"], []) if marks is not None else []
         row["installed_evidence"] = "registry" if marks is not None else "not_checked"
     result["installed_evidence"] = "registry" if marks is not None else "not_checked"
     result["registry"] = ({"status": "checked", "active_mods": marks["active"],
@@ -1251,6 +1268,9 @@ def cmd_search(args) -> int:
                 tag = f"  [have? unconfirmed id: {', '.join(row['installed_as'])}]"
             elif row["local"] == "new":
                 tag = "  [new]"
+            if row["ignored_as"]:
+                tag = (tag if row["local"] != "new" else "") + \
+                    f"  [installed, marked ignored: {', '.join(row['ignored_as'])}]"
             print(f"  [{row['mod_id']}] {row['name']}  v{row['version'] or '?'}  "
                   f"updated {row['updated_at'] or '?'}  status={row['status'] or '?'}{tag}")
             print(f"    {row['url']}")

@@ -696,3 +696,24 @@ def test_a_registry_whose_mods_key_is_empty_loads_as_an_empty_registry(tmp_path)
     regp.write_text("meta:\nmods:\n", encoding="utf-8")
     reg = _registry.load_registry(regp)
     assert (list(reg["mods"]), dict(reg["meta"])) == ([], {})
+
+
+def test_tracked_counts_and_names_every_installed_mod_that_shares_a_nexus_page(
+        tmp_path, monkeypatch, capsys):
+    regp = tmp_path / "modlist.yaml"
+    reg = _registry._new_registry()
+    reg["mods"].extend([
+        _installed_entry("core", nexus_id=50, id_state="exact"),
+        _installed_entry("addon", nexus_id=50, id_state="guess"),
+        _installed_entry("junk", nexus_id=60, id_state="exact"),
+    ])
+    reg["mods"][-1]["human"]["ignored"] = True
+    _registry.save_registry(reg, regp)
+    monkeypatch.setattr(_nexus, "fetch_tracked",
+                        lambda domain: _nexus.Tracked([60, 70], 2, 2, {domain: 2}, 0))
+    assert _modlist.main(["--registry", str(regp), "tracked"]) == 0
+    out = capsys.readouterr().out
+    assert "installed with a known Nexus id: 2 mod(s) on 1 Nexus page(s)" in out
+    assert "50  core, addon (unconfirmed id)" in out
+    assert "tracked, installed and marked ignored: 1" in out and "60  junk" in out
+    assert "tracked but NOT installed: 1" in out
