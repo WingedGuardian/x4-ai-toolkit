@@ -279,3 +279,65 @@ def test_K6_a_shell_action_without_cwd_never_borrows_the_entry_process_directory
     assert reply["result"]["preservation"] == "verified" and reply["transactions"], reply
     reply = check(dict(shell, command="echo hello"))
     assert reply["result"]["decision"] == "allow", reply
+
+
+@pytest.fixture
+def entry(tmp_path):
+    """The installed entry with fixture roots: (run(argv, action) -> (exit status, JSON), the fixture folder)."""
+    root = tmp_path / "toolkit"
+    for rel in ("tools/x4_harness", "tools/modding_harness"):
+        shutil.copytree(REPO / rel, root / rel, ignore=shutil.ignore_patterns("__pycache__"))
+    shutil.copy2(REPO / "tools/agent-harness.py", root / "tools/agent-harness.py")
+    config = root / ".modding-agent-harness/config.json"
+    config.parent.mkdir()
+    config.write_text(json.dumps({"save_reserve_bytes": 0}))
+    for folder in ("reference/libraries", "work", "profile/save", "game"):
+        (tmp_path / folder).mkdir(parents=True)
+    (tmp_path / "reference/libraries/wares.xml").write_text("<a/>\n", encoding="utf-8")
+    env = dict(os.environ, X4_TOOLKIT=str(root), X4_PROFILE=str(tmp_path / "profile"),
+               X4_SAVES=str(tmp_path / "profile/save"), X4_CONFIG="/nonexistent", X4_GAME=str(tmp_path / "game"),
+               X4_REFERENCE=str(tmp_path / "reference"), X4_MODS=str(tmp_path / "work"))
+    for name in ("X4_GUARD", "X4_GUARD_CHECK", "X4_BASH"):
+        env.pop(name, None)
+
+    def run(argv, action=None):
+        done = subprocess.run([sys.executable, "-B", str(root / "tools/agent-harness.py"), *argv],
+                              input=json.dumps(action).encode() if action else None, env=env,
+                              capture_output=True, timeout=60)
+        return done.returncode, json.loads(done.stdout)
+    return run, tmp_path
+
+
+def _shell_action(cwd, command, shell="bash"):
+    return {"api_version": 1, "host": "future-coder", "tool": "shell", "surface": "shell", "cwd": str(cwd),
+            "shell": shell, "session_id": "s", "command": command}
+
+
+def _patch(header, body=""):
+    return "*** Begin Patch\n" + header + "\n" + body + "*** End Patch"
+
+
+@pytest.mark.parametrize("operation,body", [("Delete", ""), ("Add", "+x\n")])
+@pytest.mark.parametrize("form", ["heredoc", "codex argument", "after cd"])
+def test_a_patch_run_through_the_shell_is_judged_by_the_files_it_changes(entry, operation, body, form):
+    run, base = entry
+
+    def command(folder):
+        name = "wares.xml" if operation == "Delete" else "new.xml"
+        if form == "after cd":
+            return "cd '%s' && apply_patch <<'EOF'\n%s\nEOF" % (folder.as_posix(), _patch(f"*** {operation} File: {name}", body))
+        text = _patch(f"*** {operation} File: {(folder / name).as_posix()}", body)
+        return ("apply_patch <<'EOF'\n%s\nEOF" if form == "heredoc" else "codex --codex-run-as-apply-patch '%s'") % text
+
+    _, reply = run(["check"], _shell_action(base / "work", command(base / "reference/libraries")))
+    assert reply["result"]["decision"] == "deny" and reply["result"]["evaluation"] == "evaluated", reply
+    _, reply = run(["check"], _shell_action(base / "work", command(base / "work")))
+    assert reply["result"]["decision"] == "allow", reply
+
+
+def test_a_shell_patch_that_cannot_be_read_is_refused_with_its_reason(entry):
+    run, base = entry
+    _, reply = run(["check"], _shell_action(base / "work", "apply_patch"))
+    assert reply["result"]["decision"] == "deny" and "patch could not be read" in reply["result"]["reason"], reply
+    _, reply = run(["check"], _shell_action(base / "work", "echo apply_patch"))
+    assert reply["result"]["decision"] == "allow", reply
