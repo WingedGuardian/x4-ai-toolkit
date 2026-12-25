@@ -4,6 +4,8 @@ from pathlib import Path
 
 from lxml import etree
 
+import pytest
+
 from x4validate import _check, _merge
 
 
@@ -581,6 +583,32 @@ def test_like_without_entity_is_also_a_DEGRADED_skip(tmp_path):
     report = _check.validate(mod, cfg, like="ware:ore")
     assert report.degraded
     assert any("--entity" in s.why for s in report.degraded)
+
+
+def _run_completeness_cli(tmp_path, entity, like):
+    """rc of the real CLI on a mod with no other finding and no other degraded skip."""
+    from x4validate import _cli
+    mod, cfg = _minimal_mod(tmp_path)
+    for name in ("macros", "components"):
+        _write(cfg.reference / f"index/{name}.xml", "<index/>")
+    _write(mod / "libraries/wares.xml", '<diff><add sel="/wares"><ware id="probe"/></add></diff>')
+    return _cli.main([str(mod), "--reference", str(cfg.reference), "--entity", entity, "--like", like])
+
+
+@pytest.mark.parametrize("entity, like", [
+    ("probe", "ore"),                 # no type at all
+    ("ware:probe", "ore"),            # the likeliest typo: one of the two lacks it
+    ("macro:probe", "macro:ore"),     # a type this check does not support
+])
+def test_a_completeness_target_that_cannot_be_checked_exits_3(tmp_path, capsys, entity, like):
+    rc = _run_completeness_cli(tmp_path, entity, like)
+    out = capsys.readouterr().out
+    assert rc == 3, out
+    assert "ware:<id>" in out, "say what form the flags take"
+
+
+def test_a_completeness_target_that_can_be_checked_exits_0(tmp_path, capsys):
+    assert _run_completeness_cli(tmp_path, "ware:probe", "ware:ore") == 0, capsys.readouterr().out
 
 
 def test_NEITHER_flag_is_not_a_skip(tmp_path):

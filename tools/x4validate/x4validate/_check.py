@@ -2985,8 +2985,11 @@ def check_completeness(
     # ware / ship / module are all <ware> entries; the analogue defines the footprint.
     entity_types = {"ware", "ship", "module"}
     if etype not in entity_types or ltype not in entity_types:
-        report.add("info", "completeness",
-                   f"completeness supports {sorted(entity_types)}; got '{etype}'/'{ltype}'")
+        # A check the caller asked for and did not get: degraded, like half a request.
+        report.skip("completeness",
+                    f"--entity '{entity}' and --like '{like}' were not compared: each must be "
+                    f"<type>:<id>, for example ware:<id>, with type one of {sorted(entity_types)}",
+                    degraded=True)
         return
     mod_overlay = [mod_dir]
     wares = _merge.build_effective(WARES_FILE, config, extra_overlays=mod_overlay)
