@@ -2176,7 +2176,7 @@ def check_file_existence(mod_dir: Path, config: _merge.Config, report: Report) -
     mod_overlay = [mod_dir]
     macro_index = _resolve.build_index(config, mod_overlay, _resolve.MACRO_INDEX, report)
     component_index = _resolve.build_index(config, mod_overlay, _resolve.COMPONENT_INDEX, report)
-    seen: set[str] = set()
+    seen: set[str] = set()   # lower-cased: the engine reads two spellings as one name
     docs = EngineDocs(config, mod_dir, report,
                       {"macro": macro_index, "component": component_index})
     for vpath, diff_root in iter_diff_files(mod_dir):
@@ -2185,9 +2185,9 @@ def check_file_existence(mod_dir: Path, config: _merge.Config, report: Report) -
                 continue   # never applied; the selector check has already said so for this op
             for comp in holder.xpath("//component[@ref]"):
                 macro = comp.get("ref")
-                if macro in seen:
+                if macro.lower() in seen:
                     continue
-                seen.add(macro)
+                seen.add(macro.lower())
                 # The effective index (build_index) already names the engine's FILE, and a
                 # merged document's first node is the game's -- the same file. Only an
                 # unbuildable merged document changes the answer: then nothing is judged.
@@ -2222,9 +2222,9 @@ def check_file_existence(mod_dir: Path, config: _merge.Config, report: Report) -
     def _follow_sub_macro(sub, vpath: str, inactive: str = "") -> None:
         """Judge one `<connection><macro ref=...>`: registered, and every file behind it there."""
         macro = sub.get("ref")
-        if macro in seen:
+        if macro.lower() in seen:
             return
-        seen.add(macro)
+        seen.add(macro.lower())
         if macro not in macro_index:
             if any(fnmatch.fnmatchcase(macro.lower(), w) for w in wild):
                 wildcard_only.append(macro)
@@ -2253,8 +2253,8 @@ def check_file_existence(mod_dir: Path, config: _merge.Config, report: Report) -
             continue
         for mac in root.xpath("/macros/macro[@name]"):
             name = mac.get("name")
-            if name in macro_index and name not in seen:
-                seen.add(name)
+            if name in macro_index and name.lower() not in seen:
+                seen.add(name.lower())
                 for comp in mac.xpath("component[@ref]")[:1]:
                     for msg in _resolve._component_link(name, comp.get("ref"), component_index):
                         _link(msg, vpath, comp.sourceline or 0)
@@ -2494,7 +2494,8 @@ def check_connections(mod_dir: Path, config: _merge.Config, report: Report) -> N
                         f"macro '{macro_name}' ({mf.display.name}): will not parse ({exc}), "
                         "its loadout targets were not verified")
             return None
-        refs = mr.xpath(f"//macro[@name={_resolve._xq(macro_name)}]/component/@ref")
+        node = _resolve.named_macro(mr, macro_name)
+        refs = node.xpath("./component/@ref") if node is not None else []
         return refs[0] if refs else None
 
     def check_loadout(lo, comp_ref, vpath, label):
@@ -2625,11 +2626,11 @@ def check_fitting_compatibility(mod_dir: Path, config: _merge.Config, report: Re
             mr = _merge.parse_bytes(mf.data)
         except etree.XMLSyntaxError:
             return None, "", f"file ({mf.display.name}) will not parse"
-        node = mr.xpath(f"//macro[@name={_resolve._xq(macro_name)}]")
-        if not node:
+        node = _resolve.named_macro(mr, macro_name)
+        if node is None:
             return None, "", f"file ({mf.display.name}) does not define it"
-        refs = node[0].xpath("./component/@ref")
-        return (refs[0] if refs else None), node[0].get("class") or "", "" if refs else "has no <component ref>"
+        refs = node.xpath("./component/@ref")
+        return (refs[0] if refs else None), node.get("class") or "", "" if refs else "has no <component ref>"
 
     # Hull-level coverage (v4.1.1 review): a hull whose component cannot be resolved used to drop out with
     # no record, so its leaves, groups and refs were never judged and a clean run said nothing about it.

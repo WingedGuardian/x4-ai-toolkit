@@ -248,3 +248,44 @@ def test_a_sub_macro_in_an_op_whose_guard_is_false_is_not_followed(tmp_path):
     rep = _check.Report()
     rep.guarded_off.add(("assets/v/vanilla_shield_macro.xml", 0))
     assert _file_findings(mod, ref, rep) == []
+
+
+# --- the engine ignores letter case in macro and component names -------------------------------
+
+def _case_world(tmp_path: Path, *, component_file: bool = True):
+    """Index, macro file and component ref each spell the storage's name their own way."""
+    ref = _ref(tmp_path)
+    mod = _mod(tmp_path, "MY_Storage_Macro",
+               register={"My_Storage_Macro": r"extensions\mod\assets\s\my_storage_macro"},
+               files={"assets/s/my_storage_macro.xml":
+                      '<macros><macro name="my_storage_MACRO"><component ref="MY_Storage"/></macro></macros>',
+                      "index/components.xml":
+                      '<diff><add sel="/index"><entry name="my_storage" '
+                      r'value="extensions\mod\assets\s\my_storage"/></add></diff>'})
+    if component_file:
+        _w(mod / "assets/s/my_storage.xml", '<components><component name="my_storage"/></components>')
+    return mod, ref
+
+
+def test_a_sub_macro_spelled_in_another_case_is_registered(tmp_path):
+    mod, ref = _case_world(tmp_path)
+    assert _file_findings(mod, ref) == []
+
+
+def test_a_missing_file_behind_a_name_in_another_case_is_still_an_error(tmp_path):
+    """The chain is followed through every spelling, so the break at its end is seen."""
+    mod, ref = _case_world(tmp_path, component_file=False)
+    found = _file_findings(mod, ref)
+    assert [f.severity for f in found] == ["error"], found
+    assert "component 'MY_Storage' registered but file missing" in found[0].message
+
+
+def test_a_library_loadout_for_a_macro_in_another_case_is_judged(tmp_path):
+    """check_connections finds the ship's component through the same index and file lookup."""
+    mod, ref = _case_world(tmp_path)
+    _w(mod / "libraries/loadouts.xml",
+       '<loadouts><loadout macro="MY_STORAGE_macro"><macros>'
+       '<engine macro="e" path="../con_nowhere"/></macros></loadout></loadouts>')
+    rep = _check.Report()
+    _check.check_connections(mod, _merge.Config(reference=ref), rep)
+    assert ["con_nowhere" in f.message for f in rep.errors] == [True], rep.findings
