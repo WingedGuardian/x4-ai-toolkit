@@ -116,3 +116,11 @@ def test_a_readable_main_page_leaves_no_reason_behind(loader):
     with pytest.raises(_x4runload.SaveLoadUnavailable) as caught:
         loader._remaining(deadline=0.0)
     assert "wire bounds" not in str(caught.value)
+
+
+@pytest.mark.parametrize("before", [[gt("9000.000")], []], ids=["after-one-good-read", "from-the-first-read"])
+def test_a_helper_whose_game_time_reads_fail_is_never_taken_for_an_older_one(loader, before):
+    failing = [*before, *[Reply(1, "ERR", "C.GetCurrentGameTime raised: boom")] * 40]
+    with pytest.raises(_x4runload.SaveLoadUnavailable, match="game-time read .*failed") as caught:
+        _settle(loader, *failing, deadline=9.0)
+    assert "older build" not in str(caught.value)

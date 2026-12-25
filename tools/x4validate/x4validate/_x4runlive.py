@@ -13,7 +13,7 @@ States, decided in this order:
   hung      the window is hung                                   x4run stops at once
   paused    pausestate says paused                               waits; x4run never unpauses
   unknown   game time cannot be read (an older helper)           ready, reported as UNKNOWN, never as running
-  unknown   the second read failed, or game time ran backwards   reads again until the deadline
+  unknown   a read failed, or game time ran backwards            reads again until the deadline
   running   game time advanced                                   ready; the rate is reported (1.0 = normal speed)
   held      game time frozen and pausestate says NOT paused      waits, then fails naming it
   stopped   game time frozen and the pause state is unreadable   waits, then fails naming it
@@ -43,9 +43,9 @@ class Reading:
 
     @property
     def ready(self):
-        """Whether x4run may use the world now. UNKNOWN counts only for a helper that cannot read game time at
-        all, where waiting cannot help; one that just answered can be asked again."""
-        return self.state == RUNNING or (self.state == UNKNOWN and self.raw.get("first") is None)
+        """Whether x4run may use the world now. UNKNOWN counts only for a helper that has no `gametime` verb,
+        where waiting cannot help; a read that failed can be asked again."""
+        return self.state == RUNNING or (self.state == UNKNOWN and self.raw.get("unsupported", False))
 
 
 def _header(reply):
@@ -90,11 +90,11 @@ def parse_gametime(reply):
 _OWNER = {"us": "paused by THIS channel", "other": "paused, not by this channel; only the player can undo it"}
 
 
-def classify(*, window, pause, first, second, host_elapsed):
+def classify(*, window, pause, first, second, host_elapsed, unsupported=False):
     window = dict(window or {})
     paused, owner = pause
     raw = {"window": window, "paused": paused, "owner": owner, "first": first, "second": second,
-           "host_elapsed": host_elapsed}
+           "host_elapsed": host_elapsed, "unsupported": unsupported}
     notes = []
     if window.get("hung") is None:
         notes.append("window check unavailable" + (f" ({window['why']})" if window.get("why") else ""))
@@ -109,9 +109,11 @@ def classify(*, window, pause, first, second, host_elapsed):
         return reading(HUNG, "the game window is not responding (Windows' hung-window check)")
     if paused is True:
         return reading(PAUSED, "the game is " + _OWNER.get(owner, f"paused (owner {owner})"))
-    if first is None:
-        return reading(UNKNOWN, "game time cannot be read (the helper answers no `gametime`: an older build?), "
+    if unsupported:
+        return reading(UNKNOWN, "game time cannot be read (the helper answers no `gametime`: an older build), "
                                 "so running and held cannot be told apart")
+    if first is None:
+        return reading(UNKNOWN, "the game-time read (`gametime`) failed")
     if second is None:
         return reading(UNKNOWN, f"game time was read once ({first[0]:.3f}), but the second read failed")
     delta_game = second[0] - first[0]
@@ -137,13 +139,15 @@ def observe(world, *, flags, clock, sleep, window=WINDOW_S):
     """One reading over an open world pipe. Waits `window` seconds between the two game-time reads; an older
     helper that cannot read game time is not waited for."""
     started = clock()
-    first = parse_gametime(world.ask("gametime"))
+    reply = world.ask("gametime")
+    first = parse_gametime(reply)
     pause = parse_pause(world.ask("pausestate"))
     second = None
     if first is not None:
         sleep(window)
         second = parse_gametime(world.ask("gametime"))
-    return classify(window=flags(), pause=pause, first=first, second=second, host_elapsed=clock() - started)
+    return classify(window=flags(), pause=pause, first=first, second=second, host_elapsed=clock() - started,
+                    unsupported=reply.status == "ERR" and reply.payload.startswith("unknown verb"))
 
 
 def window_flags(process):

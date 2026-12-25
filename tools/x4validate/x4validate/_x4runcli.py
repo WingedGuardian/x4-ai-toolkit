@@ -1,7 +1,7 @@
 r"""`x4run` -- start X4 through Steam, run a command, close X4 again (the command line).
 
 ONLY `--mode load-save` HAS RUN AGAINST THE REAL GAME END TO END (since 2026-12-05; before that,
-one menu-only run on 2026-11-25). The other modes and the terminate step never have: treat their
+one menu-only run on 2026-11-25). `new-game` and the terminate step never have: treat their
 results as unverified. Every test drives `main()` with a scripted fake in place of the process
 runner.
 

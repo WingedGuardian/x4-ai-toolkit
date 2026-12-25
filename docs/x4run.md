@@ -3,7 +3,7 @@
 > **Status: only `--mode load-save` has run against the real game end to end** (since
 > 2026-12-05: load a named save, confirm the world runs, run a check, close), after one
 > menu-only measuring run on 2026-11-25; see "Measured" below. It is a handful of runs on one
-> machine. The other modes and the terminate fallback have never run, so treat their results as
+> machine. `--mode new-game` and the terminate fallback have never run, so treat their results as
 > unverified. Tests fake Steam and X4 process operations. Every launch needs its own approval.
 
 `x4run` is a command line (`x4validate/_x4run.py` holds the logic, `_x4runcli.py` the command
@@ -291,7 +291,7 @@ window's hung ("not responding") and minimized flags. The ready line names the r
 |---|---|---|
 | running | game time advanced | ready |
 | unknown | the helper cannot read game time (a build older than 59e5b06f) | ready, said as unknown, never as running |
-| unknown | the second game-time read failed, or game time went backwards | reads again until the timeout, then fails naming it |
+| unknown | a game-time read failed, or game time went backwards | reads again until the timeout, then fails naming it |
 | paused | `pausestate` says paused | waits until the timeout, then fails naming who paused it; never unpauses |
 | held | not paused, game time did not advance | waits until the timeout, then fails naming it |
 | stopped | game time did not advance, pause state unreadable | waits until the timeout, then fails naming it |
