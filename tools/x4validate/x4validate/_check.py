@@ -749,6 +749,11 @@ class Report:
     #: Work that was NOT done. See the Skipped docstring — this is the channel
     #: whose absence caused every "nothing examined rendered as OK" defect.
     skipped: list[Skipped] = field(default_factory=list)
+    #: (lower-cased vpath, position among the diff's ops) of every op whose `if=` guard is
+    #: false: the engine does not apply it, so what it would add is not in the game.
+    #: Written by the selector check, which evaluates each guard against the patch-time
+    #: tree; read by the checks that judge added content.
+    guarded_off: set[tuple[str, int]] = field(default_factory=set)
 
     @property
     def errors(self) -> list[Finding]:
@@ -965,13 +970,14 @@ def _check_ops(diff_root, tree, vpath: str, report: Report) -> None:
                     degraded=True)
         return
 
-    for op, a in zip(ops, applied):
+    for i, (op, a) in enumerate(zip(ops, applied)):
         if a.ok and not a.skipped_if:
             continue
         cond = op.get("if")
         if a.skipped_if:
             # A guarded op whose guard is false is a DESIGNED no-op — the idiom for
             # targeting content from a mod that may not be installed. Never an error.
+            report.guarded_off.add((vpath.lower(), i))
             report.add("info", "sel",
                        f"<{op.tag}> skipped: if= is false ({cond}) — "
                        "guarded no-op, sel= not evaluated", vpath, a.line)
@@ -1968,14 +1974,17 @@ def check_sel_resolution_one(file_path: Path, mod_dir: Path,
 
 
 def _added_subtrees(diff_root: etree._Element):
-    """Wrap each <add>'s children in a throwaway root so refs can be scanned."""
-    for op in diff_root:
-        if isinstance(op.tag, str) and op.tag == "add":
+    """Wrap each <add>'s children in a throwaway root so refs can be scanned.
+
+    Yields (position among the diff's ops, wrapper); the position is the key of
+    `Report.guarded_off`."""
+    for i, op in enumerate(o for o in diff_root if isinstance(o.tag, str)):
+        if op.tag == "add":
             holder = etree.Element("_added")
             for child in op:
                 if isinstance(child.tag, str):
                     holder.append(child)  # move into holder; fine, diff_root is discarded
-            yield holder
+            yield i, holder
 
 
 def _ref_severity(vpath: str, config: _merge.Config) -> tuple[str, str]:
@@ -2109,7 +2118,8 @@ def check_references(mod_dir: Path, config: _merge.Config, report: Report) -> No
                        f"bought or equipped in game", vpath, u.line)
         if root.tag == "diff":
             diff_files += 1
-            for holder in _added_subtrees(root):
+            for i, holder in _added_subtrees(root):
+                guarded = (vpath.lower(), i) in report.guarded_off
                 # entity_defs, NOT macro_def_set: `<component ref>` is namespace-dependent
                 # (gotcha #11) and checking it against the macro index alone cost 23 FALSE
                 # gating errors on the live modlist — `standardzone` and `standardregion`
@@ -2118,6 +2128,9 @@ def check_references(mod_dir: Path, config: _merge.Config, report: Report) -> No
                 for d in _refs.find_dangling(holder, ware_def_set, text_def_set, entity_defs,
                                              where=vpath, expressions=expressions):
                     sev, why = _sev_for(vpath)
+                    if guarded:
+                        sev, why = "info", (" [the op's if= is false, so the engine does not "
+                                            "apply it -- not a defect in this game]")
                     report.add(sev, "ref",
                                f"introduced {d.kind} reference does not resolve: {d.ref}{why}",
                                vpath, d.line)
@@ -2153,7 +2166,9 @@ def check_file_existence(mod_dir: Path, config: _merge.Config, report: Report) -
     docs = EngineDocs(config, mod_dir, report,
                       {"macro": macro_index, "component": component_index})
     for vpath, diff_root in iter_diff_files(mod_dir):
-        for holder in _added_subtrees(diff_root):
+        for i, holder in _added_subtrees(diff_root):
+            if (vpath.lower(), i) in report.guarded_off:
+                continue   # never applied; the selector check has already said so for this op
             for comp in holder.xpath("//component[@ref]"):
                 macro = comp.get("ref")
                 if macro in seen:
