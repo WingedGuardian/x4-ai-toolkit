@@ -169,6 +169,9 @@ def main() -> int:
         print(f"REFUSING: {exc}", file=sys.stderr)
         return 2
     gaps = sorted({c for g in per_file.values() for c in g})
+    shipped = REPO_ROOT / "CLAUDE.md"
+    if not shipped.is_file():
+        print(f"NOT CHECKED: the shipped {shipped} is missing", file=sys.stderr)
 
     # Subcommand coverage is INFO, never gating: uncalibrated, and a gate that
     # floods is worse than no gate ("sub-90% buys a MEASUREMENT, not a gate").
@@ -191,6 +194,10 @@ def main() -> int:
         print("  A cold session must search for these instead of looking them up.",
               file=sys.stderr)
         return 1
+    if not shipped.is_file():
+        print("REFUSING: the file every install receives was not checked, so this is not "
+              "a pass.", file=sys.stderr)
+        return 2
     print(f"  all {len(clis)} routed in every file checked")
     return 0
 

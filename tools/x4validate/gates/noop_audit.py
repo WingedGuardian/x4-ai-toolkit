@@ -17,8 +17,8 @@ to "must change something".
 
 Run:  uv run python gates/noop_audit.py [--limit=N] [--verbose]
 Exit: 0 clean, 1 any false OK / false alarm, 2 could not look -- any mod XML or
-      catalog was UNREADABLE (its ops were never audited), or no op was checked at
-      all. Findings outrank the refusal: a real false OK is rc 1 even beside an
+      catalog was UNREADABLE (its ops were never audited), or no op applied to its
+      base. Findings outrank the refusal: a real false OK is rc 1 even beside an
       unreadable catalog. (AUDIT-2026-09-24 GT-1: the UNREADABLE list used to be
       collected and never read, so an unreadable catalog audited as clean, rc 0.)
 """
@@ -159,7 +159,8 @@ def is_idempotent_replace(op: etree._Element, base: etree._Element) -> bool:
 def main() -> int:
     van = vanilla_index()
     false_ok, false_alarm, unparseable = [], [], []
-    stats = Counter()
+    # Preset, so a zero is printed. An op that did not apply tests only the FALSE ALARM side.
+    stats = Counter({"ops checked": 0, "ops applied": 0, "ops not applied": 0})
     mods = [d for d in sorted(EXT.iterdir()) if d.is_dir()]
     mods_by_name = {d.name.lower(): d for d in mods}
     if LIMIT:
@@ -217,7 +218,9 @@ def main() -> int:
                 stats["ops checked"] += 1
                 if getattr(rec, "skipped_if", False):
                     stats["if= guard skipped (by design)"] += 1
-                elif rec.ok and not changed and is_structural(op):
+                    continue
+                stats["ops applied" if rec.ok else "ops not applied"] += 1
+                if rec.ok and not changed and is_structural(op):
                     if is_idempotent_replace(op, base):
                         stats["replace with an identical payload (by design)"] += 1
                     else:
@@ -259,8 +262,8 @@ def main() -> int:
               "so their ops were never compared. rc 2 (could not look), not 0.",
               file=sys.stderr)
         return 2
-    if not stats["ops checked"]:
-        return _env.nothing_checked("noop_audit", "no diff op was applied and compared")
+    if not stats["ops applied"]:
+        return _env.nothing_checked("noop_audit", "no diff op applied to its base document")
     return 0
 
 

@@ -115,6 +115,23 @@ def _lookup(macro, prop: str) -> str | None:
         return None
 
 
+#: A component's connection slot; `#1` is the second connection of that name.
+_SLOT = re.compile(r"connection\[(?P<name>.+?)(?:#(?P<nth>\d+))?\]\.(?P<attr>[^.\]]+)")
+
+
+def _lookup_component(component, prop: str) -> str | None:
+    """Resolve a store prop of a component: `@attr` or `connection[<name>].attr`."""
+    if prop.startswith("@"):
+        return component.get(prop[1:])
+    m = _SLOT.fullmatch(prop)
+    if m is None:
+        return None
+    slots = [c for c in component.findall("connections/connection")
+             if c.get("name") == m["name"]]
+    nth = int(m["nth"] or 0)
+    return slots[nth].get(m["attr"]) if nth < len(slots) else None
+
+
 def from_merge(vpath: str, name: str, prop: str) -> str | None:
     # Must use the SAME overlay set the store was built with. A default Config()
     # is Tier A (base+DLC only), so comparing against it just re-discovers that
@@ -138,12 +155,15 @@ _DUPLICATE = object()
 
 
 def _one_macro(tree, name: str, prop: str):
-    """*prop* of the ONE macro named *name* in *tree*; `_DUPLICATE` when there are
-    several, None when there is none."""
-    hits = [m for m in tree.iter("macro") if m.get("name") == name]
-    if len(hits) > 1:
-        return _DUPLICATE
-    return _lookup(hits[0], prop) if hits else None
+    """*prop* of the ONE macro -- or, in a component file, component -- named *name* in
+    *tree*; `_DUPLICATE` when there are several, None when there is none."""
+    for tag, lookup in (("macro", _lookup), ("component", _lookup_component)):
+        hits = [e for e in tree.iter(tag) if e.get("name") == name]
+        if len(hits) > 1:
+            return _DUPLICATE
+        if hits:
+            return lookup(hits[0], prop)
+    return None
 
 
 def from_dump(vpath: str, name: str, prop: str) -> str | None:

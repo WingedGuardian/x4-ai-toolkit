@@ -20,8 +20,9 @@ This is deliberately slow (it compiles md.xsd AND aiscripts.xsd, ~220s once) —
 that is the price of proving the fast path, and it is paid here rather than by
 the user on every run.
 
-Run:  uv run python gates/xsd_fast_parity.py [--limit N]
-Exit: 0 exact parity, 1 any difference, 2 nothing was compared.
+Run:  uv run python gates/xsd_fast_parity.py [--limit=N]
+Exit: 0 exact parity, 1 any difference, 2 nothing was compared (no file, or no
+      finding of this class on either side).
 """
 from __future__ import annotations
 
@@ -41,11 +42,13 @@ EXT = _env.extensions()
 REQ = "is required but missing"
 
 
-def script_docs(mod: Path):
-    """(display, parsed root) for a mod's md/ + aiscripts/ files, loose AND packed."""
+def script_docs(mod: Path, unreadable: list):
+    """(display, parsed root) for a mod's md/ + aiscripts/ files, loose AND packed.
+    A file that will not parse is appended to *unreadable*."""
     prefixes = tuple(f"{s}/" for s in _xsd.SCRIPT_DIRS)
     for vpath, root in _scan.iter_mod_xml(
-            mod, lambda v: v.lower().startswith(prefixes) and v.lower().count("/") == 1, None):
+            mod, lambda v: v.lower().startswith(prefixes) and v.lower().count("/") == 1,
+            unreadable):
         yield vpath, root
 
 
@@ -70,14 +73,20 @@ def main() -> int:
                   f"required attrs; {_xsd.ambiguous_element_names(str(sp))} ambiguous "
                   f"(intersection applied)")
 
-    files = 0
+    files = n_fast = n_full = 0
     uncompared: list[tuple[str, str, str]] = []
+    unread: list[tuple[str, str, str]] = []
     false_pos, missed = [], []
     for mod in mods:
-        for display, root in script_docs(mod):
+        lost: list = []
+        for display, root in script_docs(mod, lost):
             fast = {(f.line, f.message) for f in
                     _xsd.required_attr_findings(root, display, lib)}
             fnds, reason = _xsd._validate_doc(etree.ElementTree(root), display, lib)
+            if reason is None:
+                # Reported as a finding on the file, but no file was validated.
+                reason = next((f.message for f in fnds
+                               if f.message.startswith("could not compile ")), None)
             if reason is not None:
                 # The FULL path did not validate this file (e.g. no bundled schema), so
                 # an empty `full` set is a non-answer. Counting it as agreement made
@@ -86,19 +95,30 @@ def main() -> int:
                 continue
             files += 1
             full = {(f.line, f.message) for f in fnds if REQ in f.message}
+            n_fast += len(fast)
+            n_full += len(full)
             for row in sorted(fast - full):
                 false_pos.append((mod.name, display, row))
             for row in sorted(full - fast):
                 missed.append((mod.name, display, row))
+        unread.extend((mod.name, u.vpath, u.why) for u in lost)
 
     print(f"\n  script files compared : {files}"
           + (f"   (NOT compared -- full validation skipped: {len(uncompared)})"
              if uncompared else ""))
     for m, d, why in uncompared[:5]:
         print(f"     {m}  {d}  {why[:90]}")
+    if unread:
+        print(f"  UNREADABLE scripts, compared by neither path: {len(unread)}")
+    for m, d, why in unread:
+        print(f"     {m}  {d}  {why[:90]}")
     if not files:
         return _env.nothing_checked("xsd_fast_parity",
                                     "no script file was validated by the full schema path")
+    print(f"  findings compared     : fast {n_fast}, schema {n_full}")
+    if not n_fast and not n_full:
+        return _env.nothing_checked("xsd_fast_parity",
+                                    "no missing-attribute finding on either side")
     print(f"  FALSE POSITIVES (fast says required-missing, schema does not): {len(false_pos)}")
     for m, d, (line, msg) in false_pos[:10]:
         print(f"     {m}  {d}:{line}  {msg[:90]}")
@@ -110,7 +130,8 @@ def main() -> int:
     if false_pos or missed:
         print(f"PARITY BROKEN: {len(false_pos)} false positive(s), {len(missed)} miss(es)")
         return 1
-    print("Exact parity — the fast table reproduces libxml2 on this class, corpus-wide.")
+    print(f"Exact parity — the fast table reproduces libxml2's {n_full} finding(s) of this "
+          f"class over {files} file(s).")
     return 0
 
 

@@ -56,6 +56,13 @@ def verdict(cfg, name):
 
 
 def main():
+    # Asked first: both trees below are built from what is installed NOW, so a miss logged
+    # by a launch of a different modlist can neither convict nor clear them.
+    stale = _env.modlist_staleness(LOG).reasons()
+    if stale:
+        print(f"REFUSING: {LOG.name} does not describe the current modlist -- "
+              + "; ".join(stale) + ". " + _env.STALE_ADVICE, file=sys.stderr)
+        return 2
     entries = [e for e in _debuglog.parse_debug(LOG) if e.lookup]
     names = sorted({e.lookup for e in entries})
     hits = Counter(e.lookup for e in entries)

@@ -160,16 +160,20 @@ def main() -> int:
     # switched the gate off. An absent STORE raised out of sqlite3.connect as an
     # uncaught traceback, rc 1, which reads as FINDINGS. rc 2 is the
     # not-configured code this toolkit uses everywhere else.
-    if not _claims().is_file():
-        print(f"REFUSING: no claims file at {_claims()}, so nothing was verified. "
+    try:
+        claims, store = _claims(), _store()
+    except _paths.Unconfigured as exc:
+        _env.skip("no claims could be read", str(exc))
+    if not claims.is_file():
+        print(f"REFUSING: no claims file at {claims}, so nothing was verified. "
               f"That is a NON-ANSWER, not a pass.", file=sys.stderr)
         return 2
-    if not _store().is_file():
-        print(f"REFUSING: no effective store at {_store()}, so no claim could be "
+    if not store.is_file():
+        print(f"REFUSING: no effective store at {store}, so no claim could be "
               f"evaluated.", file=sys.stderr)
         return 2
     try:
-        con = sqlite3.connect(f"file:{_store()}?mode=ro", uri=True)
+        con = sqlite3.connect(f"file:{store}?mode=ro", uri=True)
     except sqlite3.Error as exc:
         print(f"REFUSING: could not open the effective store: {exc}",
               file=sys.stderr)

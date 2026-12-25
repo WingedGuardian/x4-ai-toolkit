@@ -141,6 +141,23 @@ def test_a_shell_command_is_collected_with_its_date(tmp_path):
     assert s.files == 1 and s.unreadable == []
 
 
+def test_a_subagent_transcript_is_scanned_and_counted_apart(tmp_path):
+    """Agents write theirs in subfolders; more than half of all commands can be there."""
+    def write(path, command):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({
+            "timestamp": "2026-08-28T10:00:00Z",
+            "message": {"role": "assistant", "content": [
+                {"type": "tool_use", "name": "Bash", "input": {"command": command}}]}}) + "\n",
+            encoding="utf-8")
+    write(tmp_path / "s.jsonl", "x4diff a b")
+    write(tmp_path / "s" / "subagents" / "agent-1.jsonl", "x4similar")
+    s = tu.scan(tmp_path)
+    assert [c for _d, c in s.commands] == ["x4similar", "x4diff a b"]
+    assert "2 transcript(s) (1 from subagents)" in s.banner()
+    assert "2 shell command(s) (1 from subagents)" in s.banner()
+
+
 def test_an_unparseable_line_is_recorded_not_swallowed(tmp_path):
     good = {"timestamp": "2026-08-28T10:00:00Z",
             "message": {"role": "assistant",

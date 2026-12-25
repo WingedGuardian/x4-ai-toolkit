@@ -68,7 +68,7 @@ CLI_RE = re.compile(r'^DEFAULT_VAR\s*=\s*"([^"]+)"', re.M)
 
 #: The mod half. `ui.xml` declares the lua global the probe writes.
 MOD_GLOB = "*/ui.xml"
-MOD_RE = re.compile(r'<savedvariable\s+name="([^"]+)"')
+MOD_RE = re.compile(r'<savedvariable\b[^>]*?\sname="([^"]+)"')
 
 
 def committed(repo: Path, rel: str) -> str | None:
@@ -88,6 +88,28 @@ def committed(repo: Path, rel: str) -> str | None:
         # artifact that ships.
         return None
     return out.stdout.decode("utf-8", errors="replace") if out.returncode == 0 else None
+
+
+def committed_files(repo: Path) -> list[str] | None:
+    """Every path in HEAD, or None if it cannot be listed. HEAD and not the index: a
+    staged deletion has not shipped, so the file it removes still has to be judged."""
+    try:
+        out = subprocess.run(["git", "ls-tree", "-r", "-z", "--name-only", "HEAD"], cwd=repo,
+                             capture_output=True, timeout=30)
+    except (OSError, subprocess.SubprocessError):
+        return None  # silent-ok: both callers refuse (rc 2) or fail on None
+    if out.returncode != 0:
+        return None
+    return [rel for rel in out.stdout.decode("utf-8", "replace").split("\0") if rel]
+
+
+def lua_writers(repo: Path, ui_rel: str, var: str) -> tuple[int, int]:
+    """(committed Lua files in the mod that declares *var*, those that assign it)."""
+    folder = ui_rel.rpartition("/")[0] + "/"
+    lua = [rel for rel in committed_files(repo) or ()
+           if rel.startswith(folder) and rel.lower().endswith(".lua")]
+    assigns = re.compile(rf"^\s*{re.escape(var)}\s*=(?!=)", re.M)
+    return len(lua), sum(bool(assigns.search(committed(repo, rel) or "")) for rel in lua)
 
 
 def _rel_to_repo(repo: Path, path: Path) -> str | None:
@@ -144,22 +166,14 @@ def candidate_ui_rels(repo: Path, mods: Path) -> list[str]:
     the committed blob -- an uncommitted candidate is reported as such and FAILS.
     """
     rels: set[str] = set()
-    git_listed = False
-    try:
-        out = subprocess.run(["git", "ls-files", "--", MOD_GLOB], cwd=repo,
-                             capture_output=True, timeout=30)
-        if out.returncode == 0:
-            git_listed = True
-            for ln in out.stdout.decode("utf-8", "replace").splitlines():
-                rel = ln.strip()
-                if rel and MOD_RE.search(committed(repo, rel) or ""):
-                    rels.add(rel)
-    except (OSError, subprocess.SubprocessError):
-        # NOT silent-ok. Falling through with git_listed False is the CHANNEL: the
-        # caller REFUSES (rc 2). Degrading quietly to the tree-only population would
-        # restore the exact defect this function exists to remove, and it would do it
-        # invisibly -- the gate would print a normal PASS about the working tree.
-        git_listed = False
+    # git_listed False is the CHANNEL: the caller REFUSES (rc 2). Degrading quietly to the
+    # tree-only population would restore the exact defect this function exists to remove,
+    # and it would do it invisibly -- the gate would print a normal PASS about the tree.
+    in_head = committed_files(repo)
+    git_listed = in_head is not None
+    for rel in in_head or ():
+        if rel.endswith("/ui.xml") and MOD_RE.search(committed(repo, rel) or ""):
+            rels.add(rel)
     for ui in find_mod_uis(mods):
         rel = _rel_to_repo(repo, ui)
         if rel is not None:
@@ -168,8 +182,8 @@ def candidate_ui_rels(repo: Path, mods: Path) -> list[str]:
 
 
 def main(argv=None) -> int:
-    print("LOCKSTEP — the mod's savedvariable vs the CLI's DEFAULT_VAR, "
-          "both from COMMITTED blobs")
+    print("LOCKSTEP — the mod's savedvariable and the Lua that writes it vs the CLI's "
+          "DEFAULT_VAR, all from COMMITTED blobs")
     print("=" * 78)
 
     # ---- CLI half ------------------------------------------------------------
@@ -249,6 +263,12 @@ def main(argv=None) -> int:
             continue
         for var in found:
             rows.append((rel, var))
+            n_lua, n_writers = lua_writers(mod_repo, rel, var)
+            if not n_lua:
+                print(f"  NOT CHECKED  {rel}: no committed Lua to compare {var} with")
+            elif not n_writers:
+                bad.append((rel, f"declares {var}, but no committed Lua file of that mod "
+                                 f"({n_lua} read) assigns it", None))
 
     for rel, var in rows:
         mark = "ok " if var == cli_var else "!! "
@@ -259,10 +279,10 @@ def main(argv=None) -> int:
     print()
     if bad:
         for rel, why, _ in bad:
-            print(f"  UNREADABLE  {rel}: {why}", file=sys.stderr)
+            print(f"  PROBLEM  {rel}: {why}", file=sys.stderr)
     if mismatched or bad:
         print(f"MISMATCH: {len(mismatched)} of {len(rows)} committed mod declaration(s) "
-              f"disagree with the CLI, {len(bad)} unreadable.", file=sys.stderr)
+              f"disagree with the CLI, {len(bad)} other problem(s).", file=sys.stderr)
         print("  The two halves ship together. Commit BOTH sides of the rename, then "
               "re-run -- and note that checking your working tree will show them "
               "agreeing, which is how F87 survived two verifications.", file=sys.stderr)

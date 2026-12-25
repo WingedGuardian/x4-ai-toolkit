@@ -409,6 +409,24 @@ def test_gt1_unreadable_is_named_and_rc_2_and_a_false_ok_outranks_it(gate_instal
     assert na.main() == 1, capsys.readouterr().out
 
 
+@pytest.mark.parametrize("sels, rc, applied, missed", [
+    (["/root/gone"], 2, 0, 1), (["/root/gone", "/root/a"], 0, 1, 1)])
+def test_noop_audit_states_what_applied_and_refuses_when_nothing_did(
+        gate_install, monkeypatch, capsys, sels, rc, applied, missed):
+    na = gate_install.load("noop_audit")
+    (gate_install.ref / "libraries").mkdir()
+    (gate_install.ref / "libraries" / "x.xml").write_bytes(b"<root><a/></root>")
+    mod = gate_install.ext / "somemod" / "libraries"
+    mod.mkdir(parents=True)
+    ops = "".join(f'<add sel="{s}"><b/></add>' for s in sels)
+    (mod / "x.xml").write_text(f"<diff>{ops}</diff>", encoding="utf-8")
+    assert na.main() == rc
+    out, err = capsys.readouterr()
+    assert re.search(rf"ops applied\s+{applied}$", out, re.M), out
+    assert re.search(rf"ops not applied\s+{missed}$", out, re.M), out
+    assert ("REFUSING (noop_audit)" in err) == (rc == 2), err
+
+
 # ============================================================================ GT-2 determinism_audit
 
 def test_gt2_a_command_that_fails_twice_is_not_deterministic_output(gate_install, monkeypatch, capsys):
@@ -456,6 +474,41 @@ def test_gt2_with_build_a_failed_build_is_a_failure(gate_install, monkeypatch, c
 
 
 # ============================================================================ GT-3 floors
+
+@pytest.mark.parametrize("change", [
+    "UPDATE attrs SET value = CASE entity_id WHEN 1 THEN '5300' ELSE '4400' END",
+    "UPDATE attrs SET chain = 'base > mod_b' WHERE entity_id = 1",
+    "UPDATE entities SET chain = 'base > mod_b' WHERE id = 1",
+    "UPDATE texts SET text = ''",
+    "DELETE FROM removed",
+    "UPDATE mods SET rank = 7"], ids=lambda s: s[:22])
+def test_a_store_that_differs_in_any_table_has_another_fingerprint(gate_install, monkeypatch,
+                                                                   tmp_path, change):
+    """The first change only swaps two ships' hull values: every value is still present."""
+    from x4validate import _effective
+    da = gate_install.load("determinism_audit")
+
+    def build(name, *extra):
+        db = tmp_path / name
+        con = sqlite3.connect(db)
+        con.executescript(_effective._SCHEMA)
+        con.executescript("""
+            INSERT INTO mods VALUES('mod_a', 'mod_a', 'A', '1', 1, 1, 0);
+            INSERT INTO entities VALUES(1, 'macro', 'ship_a', 'ship_s', 'a.xml', 'base', '');
+            INSERT INTO entities VALUES(2, 'macro', 'ship_b', 'ship_s', 'b.xml', 'base', '');
+            INSERT INTO attrs VALUES(1, 'hull.max', '4400', 4400, 'base', 'base');
+            INSERT INTO attrs VALUES(2, 'hull.max', '5300', 5300, 'base', 'base');
+            INSERT INTO removed VALUES('a.xml', '/macros/macro[2]', 'mod_a', 3);
+            INSERT INTO texts VALUES('1001', '1', 'Hull');""")
+        for sql in extra:
+            assert con.execute(sql).rowcount
+        con.commit()
+        con.close()
+        monkeypatch.setattr(da._env, "effective_db", lambda: db)
+        return da.store_fingerprint()
+    assert build("one.sqlite") == build("same.sqlite")
+    assert build("one_again.sqlite") != build("changed.sqlite", change)
+
 
 def test_gt3_similar_audit_over_zero_pairs_is_not_a_pass(tmp_path, monkeypatch, capsys):
     _env = import_gate("_env", module_level=False)
@@ -549,6 +602,51 @@ def test_gt3_xsd_parity_over_files_with_no_schema_is_not_parity(gate_install, tm
     assert rc == 2, f"the only file had no schema to compare against, and it read as parity:\n{out}"
 
 
+_MD_XSD = ('<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"><xs:element name="mdscript">'
+           '<xs:complexType><xs:attribute name="name" type="%s" use="required"/>'
+           '</xs:complexType></xs:element></xs:schema>')
+
+
+def _xsd_parity(gate_install, monkeypatch, capsys, scripts, name_type="xs:string"):
+    """main() over one mod's md/ *scripts*, against a one-element md.xsd."""
+    xfp = gate_install.load("xsd_fast_parity")
+    lib = gate_install.ref / "libraries"
+    lib.mkdir()
+    (lib / "md.xsd").write_text(_MD_XSD % name_type, encoding="utf-8")
+    md = gate_install.ext / "somemod" / "md"
+    md.mkdir(parents=True)
+    for name, text in scripts.items():
+        (md / name).write_text(text, encoding="utf-8")
+    monkeypatch.setattr(xfp._merge, "Config",
+                        lambda *a, **k: types.SimpleNamespace(reference=gate_install.ref))
+    rc = xfp.main()
+    return rc, *capsys.readouterr()
+
+
+def test_xsd_parity_with_no_finding_on_either_side_is_not_parity(gate_install, monkeypatch, capsys):
+    rc, out, err = _xsd_parity(gate_install, monkeypatch, capsys,
+                               {"clean.xml": '<mdscript name="a"/>'})
+    assert rc == 2, out
+    assert "no missing-attribute finding on either side" in err
+
+
+def test_xsd_parity_states_what_it_compared_and_names_an_unreadable_script(
+        gate_install, monkeypatch, capsys):
+    rc, out, _err = _xsd_parity(gate_install, monkeypatch, capsys,
+                                {"bad.xml": "<mdscript/>", "torn.xml": "<mdscript"})
+    assert rc == 0, out
+    assert re.search(r"findings compared\s*: fast 1, schema 1$", out, re.M), out
+    assert "somemod  md/torn.xml" in out
+
+
+def test_xsd_parity_a_schema_that_does_not_compile_compared_nothing(gate_install, monkeypatch,
+                                                                    capsys):
+    rc, out, _err = _xsd_parity(gate_install, monkeypatch, capsys,
+                                {"clean.xml": '<mdscript name="a"/>'}, name_type="no_such_type")
+    assert rc == 2 and "script files compared : 0" in out, out
+    assert "could not compile md.xsd" in out
+
+
 # ============================================================================ GT-4 rc handling
 
 def test_gt4_edge_sweep_does_not_pass_hostile_inputs_that_all_exit_0(monkeypatch, capsys):
@@ -558,6 +656,25 @@ def test_gt4_edge_sweep_does_not_pass_hostile_inputs_that_all_exit_0(monkeypatch
     rc = es.main()
     assert rc != 0, ("`x4validate <missing dir>` exiting 0 with 'OK' is the confident wrong "
                      "answer the docstring promises to catch:\n" + capsys.readouterr().out[-800:])
+
+
+@pytest.mark.parametrize("argv, out, status", [
+    (["x4gone", "--x"], "error: Failed to spawn: `x4gone`\n  Caused by: program not found\n",
+     "FAIL"),
+    (["x4xref", "who-calls-renamed", ""],
+     "x4xref: error: argument cmd: invalid choice: 'who-calls-renamed' (choose from ...)\n",
+     "FAIL"),
+    (["x4xref", "who-calls", ""], "REFUSED: an empty name is not a question\n", "ok"),
+    (["x4compat", "nosuchcmd"],
+     "x4compat: error: argument cmd: invalid choice: 'nosuchcmd' (choose from ...)\n", "ok"),
+    (["x4validate", "mod", "--tier", "z"],
+     "x4validate: error: argument --tier: invalid choice: 'z' (choose from a, b)\n", "ok")])
+def test_edge_sweep_tells_a_refusal_from_a_command_that_does_not_exist(monkeypatch, argv, out,
+                                                                       status):
+    """All five exit 2; only a command that ran can have refused its input."""
+    es = import_gate("edge_sweep", module_level=False)
+    monkeypatch.setattr(es, "run", lambda *a, **k: (2, out))
+    assert es.check("cell", argv)[0] == status
 
 
 def test_gt4_stress_sweep_names_a_corpus_it_could_not_read(tmp_path, monkeypatch, capsys):
@@ -938,10 +1055,28 @@ def _diff_headline(changed: int, attrs: int) -> str:
             f"total attr changes: {attrs}\n")
 
 
+def _diff_detail(rel: str, n: int) -> str:
+    """x4diff's --detail section for *rel* with *n* identical changes, in its real shape."""
+    return f"  ~ {rel}  ({n} changes)\n" + "      /r/a @max: 1 -> 7332.5\n" * n
+
+
+def test_diff_truth_a_change_reported_under_another_file_is_not_found(capsys):
+    dt = import_gate("diff_truth", module_level=False)
+    planted = [("libraries/a.xml", "max", "1", "7332.5"), ("libraries/b.xml", "min", "2", "7333.5")]
+
+    def out(first, second):
+        return (_diff_headline(2, 2) + f"  ~ {first}  (1 changes)\n      /r/a @max: 1 -> 7332.5\n"
+                f"  ~ {second}  (1 changes)\n      /r/a @min: 2 -> 7333.5\n")
+    assert dt.judge(out("libraries/a.xml", "libraries/b.xml"), planted, 2) is True
+    capsys.readouterr()
+    assert dt.judge(out("libraries/b.xml", "libraries/a.xml"), planted, 2) is False
+    assert "found in --detail: 0/2" in capsys.readouterr().out
+
+
 def test_gt6_diff_truth_changed_files_mismatch_fails_not_notes():
     dt = import_gate("diff_truth", module_level=False)
     planted = {("a.xml", "max", "1", "7332.5")}
-    detail = "a.xml  max  1 -> 7332.5\n"
+    detail = _diff_detail("a.xml", 1)
     assert dt.judge(_diff_headline(1, 1) + detail, planted, 1) is True     # control
     assert dt.judge(_diff_headline(2, 1) + detail, planted, 1) is False, (
         "x4diff reported 2 changed files for 1 mutated file -- that was only a NOTE")
@@ -1081,8 +1216,7 @@ def test_diff_truth_counts_identical_planted_changes_as_a_multiset(tmp_path, mon
     monkeypatch.setattr(dt, "N_MUTATIONS", 2)
     planted, by_tree = dt.plant(tmp_path, random.Random(1))
     assert len(planted) == 2, planted
-    row = "a.xml  max  1 -> 7332.5\n"
-    assert dt.judge(_diff_headline(1, 2) + row + row, planted, 1) is True
+    assert dt.judge(_diff_headline(1, 2) + _diff_detail("a.xml", 2), planted, 1) is True
 
 
 def test_TWIN_diff_truth_still_fails_when_one_of_two_identical_changes_is_missing(tmp_path,
@@ -1093,8 +1227,7 @@ def test_TWIN_diff_truth_still_fails_when_one_of_two_identical_changes_is_missin
     f.write_bytes(b'<r><a max="1"/><a max="1"/></r>')
     monkeypatch.setattr(dt, "N_MUTATIONS", 2)
     planted, _ = dt.plant(tmp_path, random.Random(1))
-    row = "a.xml  max  1 -> 7332.5\n"
-    assert dt.judge(_diff_headline(1, 2) + row, planted, 1) is False, (
+    assert dt.judge(_diff_headline(1, 2) + _diff_detail("a.xml", 1), planted, 1) is False, (
         "the detail shows ONE of the two planted changes")
 
 

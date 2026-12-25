@@ -2,6 +2,7 @@
 
 A REPORT, not a regression bar: there is no baseline, so it never fails on what it
 finds (rc 0), and its only non-zero exit is rc 2 for examining zero mods. gates/README
+zero mods to examine. gates/README
 said otherwise by implication until 2026-09-25 (AUDIT-2026-09-24 GT-6).
 
 Sweeps every mod source folder under `$X4_MODS`, plus any INSTALLED extension
@@ -23,9 +24,15 @@ EXT = _env.extensions()
 # Leading "_" marks a workspace folder, not a mod (_registry, _reports). They have
 # no content.xml, so since 2026-08-01 they are correctly reported as degraded —
 # which is the right verdict about the wrong input. Excluding the whole prefix
-# rather than naming folders one at a time, which is how _reports slipped in.
-mods = [p for p in sorted(DEV.iterdir()) if p.is_dir() and not p.name.startswith("_")]
-mods += [p for p in (EXT / n for n in sys.argv[1:]) if p.is_dir()]
+# rather than naming folders one at a time, which is how _reports slipped in. A leading
+# "." is a tool's own folder (.git, .claude), for the same reason.
+mods = [p for p in sorted(DEV.iterdir()) if p.is_dir() and not p.name.startswith(("_", "."))]
+named = [EXT / n for n in sys.argv[1:]]
+unknown = [p.name for p in named if not p.is_dir()]
+if unknown:
+    print(f"REFUSING: not installed under {EXT}: {', '.join(unknown)}", file=sys.stderr)
+    raise SystemExit(2)
+mods += named
 
 # ADVISORY, and it says so -- there is no baseline here to regress against, so per-mod
 # error counts are a report rather than a verdict. What it must NOT do is sit in gates/
