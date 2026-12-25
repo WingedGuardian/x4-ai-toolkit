@@ -29,6 +29,8 @@ import hashlib
 
 from lxml import etree
 
+import pytest
+
 from x4validate import _check, _merge, _refs, _scan
 
 
@@ -526,3 +528,26 @@ def test_a_false_guard_excuses_only_its_own_op(tmp_path):
     assert [f.severity for f in found if "other_missing_macro" in f.message] == ["error"], found
     assert [f.severity for f in found if "'missing_macro" in f.message
             or ": missing_macro" in f.message] == ["info"], found
+
+
+@pytest.mark.parametrize("guard, severities", [("/loadouts/nope", []), ("/loadouts", ["error"])])
+def test_a_loadout_is_judged_only_when_its_guard_lets_the_op_apply(tmp_path, guard, severities):
+    ref = tmp_path / "reference"
+    for rel, text in {
+        "libraries/wares.xml": "<wares/>", "libraries/loadouts.xml": "<loadouts/>",
+        "index/macros.xml": '<index><entry name="ship_x_macro" value="assets/ship_x_macro"/></index>',
+        "index/components.xml": '<index><entry name="ship_x" value="assets/ship_x"/></index>',
+        "assets/ship_x_macro.xml": '<macros><macro name="ship_x_macro"><component ref="ship_x"/></macro></macros>',
+        "assets/ship_x.xml": '<components><component name="ship_x"><connections><connection name="c_ok"/>'
+                             "</connections></component></components>",
+    }.items():
+        (ref / rel).parent.mkdir(parents=True, exist_ok=True)
+        (ref / rel).write_text(text, encoding="utf-8")
+    mod = tmp_path / "mod"
+    (mod / "libraries").mkdir(parents=True)
+    (mod / "content.xml").write_text('<content id="mod" version="1"/>', encoding="utf-8")
+    (mod / "libraries/loadouts.xml").write_text(
+        f'<diff><add sel="/loadouts" if="{guard}"><loadout id="x" macro="ship_x_macro"><macros>'
+        '<engine macro="e" path="../c_bad"/></macros></loadout></add></diff>', encoding="utf-8")
+    rep = _check.validate(mod, _merge.Config(reference=ref, include_packed_dlc=False))
+    assert [f.severity for f in rep.findings if "c_bad" in f.message] == severities, rep.findings

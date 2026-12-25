@@ -289,3 +289,27 @@ def test_a_library_loadout_for_a_macro_in_another_case_is_judged(tmp_path):
     rep = _check.Report()
     _check.check_connections(mod, _merge.Config(reference=ref), rep)
     assert ["con_nowhere" in f.message for f in rep.errors] == [True], rep.findings
+
+
+def test_the_same_missing_file_in_an_inactive_patch_does_not_hide_the_error(tmp_path, monkeypatch):
+    """`extensions/<absent>/` is walked before `units/`, so its harmless note came first."""
+    ref = _ref(tmp_path)
+    monkeypatch.setattr(_check, "_inactive_target_reason",
+                        lambda vpath, config: "target not installed" if vpath.startswith("extensions/") else None)
+    other = tmp_path / "other_mod"
+    _w(other / "content.xml", '<content id="other_mod" name="o" version="1"/>')
+    mod = _patch_mod(tmp_path, _ADD_CONNECTION.format("my_storage_macro"),
+                     register={"my_storage_macro": r"extensions\patchmod\assets\s\my_storage_macro"})
+    _w(mod / "extensions/absent_mod/assets/a_macro.xml",
+       "<diff>" + _ADD_CONNECTION.format("my_storage_macro") + "</diff>")
+    found = _file_findings(mod, ref, overlays=(other, mod))
+    assert sorted(f.severity for f in found) == ["error", "info"], found
+
+
+@pytest.mark.parametrize("op", [
+    '<replace sel="//connection[1]/macro/@ref">nobody_registered_macro</replace>',
+    '<add sel="//connection[1]/macro[1]" type="@ref">nobody_registered_macro</add>',
+])
+def test_a_sub_macro_swapped_through_its_ref_attribute_is_followed(tmp_path, op):
+    found = _file_findings(_patch_mod(tmp_path, op), _ref(tmp_path))
+    assert len(found) == 1 and "nobody_registered_macro" in found[0].message, found

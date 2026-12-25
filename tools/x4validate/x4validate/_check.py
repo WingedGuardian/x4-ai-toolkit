@@ -2169,6 +2169,26 @@ def check_references(mod_dir: Path, config: _merge.Config, report: Report) -> No
         + f", {unobtainable} reference(s) to them here")
 
 
+#: A diff target that is the @ref of a `<connection>`'s `<macro>`: the one place a macro has one.
+_DIFF_MACRO_REF = re.compile(r"(?:^|/)macro(?:\[[^\]]*\])*/@ref\s*$")
+
+
+def _attribute_target(op: etree._Element) -> str:
+    """The op's `sel`, with the attribute an `<add type="@x">` writes put at its end."""
+    kind = op.get("type") or ""
+    return f"{op.get('sel') or ''}/{kind}" if kind.startswith("@") else op.get("sel") or ""
+
+
+def _in_guarded_off_op(el: etree._Element, vpath: str, report: Report) -> bool:
+    """Does *el* sit in a diff op whose `if=` guard is false, so the engine never applies it?"""
+    top = next((a for a in (el, *el.iterancestors())
+                if a.getparent() is not None and a.getparent().tag == "diff"), None)
+    if top is None:
+        return False
+    ops = [o for o in top.getparent() if isinstance(o.tag, str)]
+    return (vpath.lower(), ops.index(top)) in report.guarded_off
+
+
 def check_file_existence(mod_dir: Path, config: _merge.Config, report: Report) -> None:
     """For each <component ref="X_macro"> the mod introduces, and each sub-macro its macro
     files or patches attach with <connection><macro ref>, verify the whole chain resolves
@@ -2177,6 +2197,7 @@ def check_file_existence(mod_dir: Path, config: _merge.Config, report: Report) -
     macro_index = _resolve.build_index(config, mod_overlay, _resolve.MACRO_INDEX, report)
     component_index = _resolve.build_index(config, mod_overlay, _resolve.COMPONENT_INDEX, report)
     seen: set[str] = set()   # lower-cased: the engine reads two spellings as one name
+    seen_inactive: set[str] = set()   # apart, or an unloaded patch would hide a loaded file's error
     docs = EngineDocs(config, mod_dir, report,
                       {"macro": macro_index, "component": component_index})
     for vpath, diff_root in iter_diff_files(mod_dir):
@@ -2219,35 +2240,38 @@ def check_file_existence(mod_dir: Path, config: _merge.Config, report: Report) -
         report.add(sev, "file",
                    msg + (inactive or (unregistered_hint if unreg else "")), vpath, line)
 
-    def _follow_sub_macro(sub, vpath: str, inactive: str = "") -> None:
+    def _follow_sub_macro(macro: str, line: int, vpath: str, inactive: str = "") -> None:
         """Judge one `<connection><macro ref=...>`: registered, and every file behind it there."""
-        macro = sub.get("ref")
-        if macro.lower() in seen:
+        judged = seen_inactive if inactive else seen
+        if macro.lower() in judged:
             return
-        seen.add(macro.lower())
+        judged.add(macro.lower())
         if macro not in macro_index:
             if any(fnmatch.fnmatchcase(macro.lower(), w) for w in wild):
                 wildcard_only.append(macro)
                 return
             _link(f"macro '{macro}' (referenced from a connection) is not registered in "
-                  "index/macros.xml", vpath, sub.sourceline or 0, inactive)
+                  "index/macros.xml", vpath, line, inactive)
             return
         if docs.node("macro", macro) is EngineDocs.UNKNOWN:
             return   # the skip is recorded; no link verdict from a guess
         for msg in _resolve.macro_component_links(macro, macro_index, component_index):
-            _link(msg, vpath, sub.sourceline or 0, inactive)
+            _link(msg, vpath, line, inactive)
 
     for vpath, root in iter_mod_xml_roots(mod_dir):
         if root.tag == "diff":
-            # The same references brought in by a patch: a whole <connection>, or a <macro ref>
-            # put straight into an existing one.
-            subs = [sub for i, op in enumerate(o for o in root if isinstance(o.tag, str))
-                    if op.tag in ("add", "replace") and (vpath.lower(), i) not in report.guarded_off
+            # The same references brought in by a patch: a whole <connection>, a <macro ref> put
+            # straight into an existing one, or a new value for the @ref of one that is there.
+            ops = [op for i, op in enumerate(o for o in root if isinstance(o.tag, str))
+                   if op.tag in ("add", "replace") and (vpath.lower(), i) not in report.guarded_off]
+            subs = [(sub.get("ref"), sub.sourceline or 0) for op in ops
                     for sub in op.xpath(".//connection/macro[@ref] | ./macro[@ref]")]
+            subs += [((op.text or "").strip(), op.sourceline or 0) for op in ops
+                     if _DIFF_MACRO_REF.search(_attribute_target(op)) and (op.text or "").strip()]
             # A patch of a mod that is not active is never loaded, so nothing in it is a defect.
             sev, why = _ref_severity(vpath, config) if subs and config.overlays else ("error", "")
-            for sub in subs:
-                _follow_sub_macro(sub, vpath, why if sev == "info" else "")
+            for macro, line in subs:
+                _follow_sub_macro(macro, line, vpath, why if sev == "info" else "")
             continue
         if root.tag != "macros":
             continue
@@ -2259,7 +2283,7 @@ def check_file_existence(mod_dir: Path, config: _merge.Config, report: Report) -
                     for msg in _resolve._component_link(name, comp.get("ref"), component_index):
                         _link(msg, vpath, comp.sourceline or 0)
         for sub in root.xpath("//connection/macro[@ref]"):
-            _follow_sub_macro(sub, vpath)
+            _follow_sub_macro(sub.get("ref"), sub.sourceline or 0, vpath)
     if wildcard_only:
         report.skip("sub-macro file links",
                     f"{len(wildcard_only)} sub-macro(s) are registered only by a wildcard index entry "
@@ -2514,10 +2538,12 @@ def check_connections(mod_dir: Path, config: _merge.Config, report: Report) -> N
             crefs = macro.xpath("./component/@ref")
             comp_ref = crefs[0] if crefs else None
             for lo in macro.xpath(".//loadout"):
-                check_loadout(lo, comp_ref, vpath, f"in {macro.get('name')}")
+                if not _in_guarded_off_op(lo, vpath, report):   # the selector check has said so
+                    check_loadout(lo, comp_ref, vpath, f"in {macro.get('name')}")
         # Centralized loadouts.xml: <loadout macro="M">
         for lo in root.xpath("//loadout[@macro]"):
-            check_loadout(lo, component_of_macro(lo.get("macro")), vpath, f"for {lo.get('macro')}")
+            if not _in_guarded_off_op(lo, vpath, report):
+                check_loadout(lo, component_of_macro(lo.get("macro")), vpath, f"for {lo.get('macro')}")
 
 
 #: Loadout leaves whose `macro=` is equipment with an attachment connection (BLIND-SPOTS F363).
@@ -2536,9 +2562,7 @@ def _edits_loadout_attribute(op: etree._Element) -> bool:
     """Does this `<add>`/`<replace>` change which equipment goes where in an existing loadout?
 
     It writes an attribute and inserts no element, so a search for inserted leaves cannot see it."""
-    target = op.get("sel") or ""
-    if (op.get("type") or "").startswith("@"):
-        target = f"{target}/{op.get('type')}"
+    target = _attribute_target(op)
     hit = _DIFF_LOADOUT_ATTR.search(target)
     return hit is not None and (hit.group(1) != "*" or "loadout" in target)
 
