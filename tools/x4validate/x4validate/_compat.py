@@ -613,7 +613,7 @@ def _analyze_vpath(
     add_child_keys: dict[str, dict[str, list[str]]] = {}  # folder -> {parent_id: [childkeys]}
     union_keys: dict[str, set[str]] = {}
     union_roots: dict[str, etree._Element] = {}   # folder -> its full union file (F276)
-    diff_add_doc_keys: dict[str, set[str]] = {}  # folder -> doc-wide added keys (F12)
+    diff_add_doc_keys: dict[str, set[tuple[str, str]]] = {}  # folder -> {(parent id, key)} (F12)
     overriders: list[str] = []
     # Issue #17: nested full copies of a mod-owned macro file, which MERGE.
     merge_copy = (_merge._nested_on_mod(vpath)
@@ -743,7 +743,7 @@ def _analyze_vpath(
                 continue
             node_map: dict[str, list[str]] = defaultdict(list)
             child_map: dict[str, list[str]] = defaultdict(list)
-            doc_keys: set[str] = set()
+            doc_keys: set[tuple[str, str]] = set()
             for idx, op in enumerate(_op_list(root)):
                 if op.tag not in _OPS:
                     continue
@@ -768,15 +768,18 @@ def _analyze_vpath(
                                 _guard_skip_why(op, why))
                 # Document-wide registry keys (F12): the engine's uniqueness is
                 # per-DOCUMENT (WareDB/GroupDB import), but the same-anchor check
-                # below only compares adds under one parent cid — two mods adding
-                # the same ware anchored at DIFFERENT siblings never met. A guarded
+                # below only compares adds at one anchor — two mods adding the same
+                # ware anchored at DIFFERENT siblings never met. The key is held with
+                # its PARENT: one param name in two different jobs is no clash. A guarded
                 # add takes part exactly when its guard does not switch it off
                 # (issue #8: it used to be excluded outright, so a TRUE guard was a
                 # false negative).
                 tracked = traced[(folder, idx)]
                 if op.tag == "add" and (tracked.applied or state == _G_UNEVAL):
+                    parents = [t.rpartition("/")[0] if op.get("pos") in ("before", "after") else t
+                               for t in (tracked.targets or tracked.potential or ())]
                     for k in _added_child_keys(op):
-                        doc_keys.add(k)
+                        doc_keys.update((parent, k) for parent in parents)
                         if note:
                             notes[(folder, k)].append(note)
                 actual_ops[(folder, id(op))] = tracked.applied
@@ -836,7 +839,7 @@ def _analyze_vpath(
                 # display text; keying on it matched production stages of
                 # UNRELATED wares in the measurement).
                 diff_add_doc_keys[folder] = {
-                    k for k in doc_keys
+                    (parent, k) for parent, k in doc_keys
                     if "*" not in k and not _TEXTREF_KEY.search(k)}
         elif is_union and base_tree is not None and root.tag == base_tree.tag:
             union_keys[folder] = _child_keys(root)
@@ -1144,18 +1147,23 @@ def _analyze_vpath(
     # anchored at different siblings — invisible to both the same-anchor HARD
     # check and the full-file-only comparison here. Keys pass 1 already
     # reported as HARD duplicates are skipped (one finding per fact).
-    key_to_mods: dict[str, list[str]] = defaultdict(list)
-    for source in (union_keys, diff_add_doc_keys):
+    entry_to_mods: dict[tuple[str, str], list[str]] = defaultdict(list)
+    key_to_mods: dict[str, list[str]] = defaultdict(list)   # any parent (guarded-off notes)
+    top = f"/{base_tree.tag}" if base_tree is not None else ""
+    for source in ({f: {(top, k) for k in keys} for f, keys in union_keys.items()},
+                   diff_add_doc_keys):
         for folder, keys in source.items():
             # `keys` is a set, and set iteration order varies between processes
             # (hash randomization). Unsorted, that leaked into key_to_mods'
             # insertion order and out into the report, so two identical runs
             # emitted the same 419 collisions in different orders — enough to
             # make a baseline diff look like a change.
-            for k in sorted(keys):
-                if folder not in key_to_mods[k]:
-                    key_to_mods[k].append(folder)
-    for k, fs_ in sorted(key_to_mods.items()):
+            for entry in sorted(keys):
+                if folder not in entry_to_mods[entry]:
+                    entry_to_mods[entry].append(folder)
+                if folder not in key_to_mods[entry[1]]:
+                    key_to_mods[entry[1]].append(folder)
+    for (parent, k), fs_ in sorted(entry_to_mods.items(), key=lambda kv: (kv[0][1], kv[0][0])):
         if (len(fs_) < 2 or set(fs_) <= hard_dup_keys.get(k, set())
                 or set(fs_) <= one_slot_keys.get(k, set())):
             continue
@@ -1181,10 +1189,16 @@ def _analyze_vpath(
                         f"its texture set could not be enumerated ({why}), so whether its "
                         f"expansion duplicates another mod's {k} expansion is NOT CHECKED")
             continue
+        # A complete file REPLACES an entry it shares; an <add> puts a second copy beside it.
+        two_copies = any((parent, k) in diff_add_doc_keys.get(f, ()) for f in fs[1:])
         collisions.append(Collision(
             vpath, "UNION-KEY", k, fs, winner(fs),
-            f"same registry entry {k} defined by {len(fs)} mods — '{winner(fs)}' wins"
-            + gnote((f, k) for f in fs)))
+            f"same registry entry {k} defined by {len(fs)} mods"
+            + (f" under {_shown_path(final_paths.get(parent, ''), '', parent)}"
+               if parent != top else "")
+            + (f" — an <add> never replaces an existing entry; '{winner(fs)}' loads last -- "
+               "survivor not engine-measured" if two_copies else f" — '{winner(fs)}' wins")
+            + gnote((f, k) for f in fs), winner_qualified=not two_copies))
 
     # 3a. nested full copies that MERGE (issue #17): every child key a copy shares with
     # the owner's document (or an earlier copy) now exists twice, so an un-indexed

@@ -207,3 +207,50 @@ def test_two_real_writers_keep_their_row_without_the_mod_inserting_beside(tmp_pa
     world = _world(tmp_path, ("a", _replace_ice()), ("b", _beside("after")), ("c", _replace_ice()))
     rc, payload = _json(world)
     assert rc == 1 and [c["mods"] for c in _rows(payload, "HARD")] == [["a", "c"]]
+
+
+# --- registry keys: same parent or not --------------------------------------------
+
+_JOBS = "libraries/jobs.xml"
+_TWO_JOBS = '<jobs><job id="one"><order/></job><job id="two"><order/></job></jobs>'
+
+
+def test_one_name_under_two_different_entries_is_no_shared_registry_entry(tmp_path):
+    param = '<param name="pursue" value="false"/>'
+    world = _world(tmp_path,
+                   ("a", _diff(f'<add sel="//job[@id=\'one\']/order">{param}</add>')),
+                   ("b", _diff(f'<add sel="//job[@id=\'two\']/order">{param}</add>')),
+                   vpath=_JOBS, base=_TWO_JOBS)
+    rc, payload = _json(world)
+    assert rc == 0 and not _rows(payload, "UNION-KEY"), payload["collisions"]
+
+
+def test_a_duplicate_entry_added_at_two_anchors_claims_no_live_winner(tmp_path):
+    job = '<job id="new"/>'
+    world = _world(tmp_path,
+                   ("a", _diff(f'<add sel="//job[@id=\'one\']" pos="after">{job}</add>')),
+                   ("b", _diff(f'<add sel="//job[@id=\'two\']" pos="after">{job}</add>')),
+                   vpath=_JOBS, base=_TWO_JOBS)
+    assert len(_live(world, "a", "b", vpath=_JOBS).xpath("//job[@id='new']")) == 2
+    rows = _rows(_json(world)[1], "UNION-KEY")
+    assert [(r["target"], r["mods"]) for r in rows] == [("job#new", ["a", "b"])]
+    assert rows[0]["winner_qualified"] is False
+    assert "survivor not engine-measured" in rows[0]["detail"] and "wins" not in rows[0]["detail"]
+
+
+def test_a_duplicate_param_at_two_anchors_of_one_entry_is_still_reported(tmp_path):
+    param = '<param name="pursue" value="false"/>'
+    base = '<jobs><job id="one"><order><x/><y/></order></job></jobs>'
+    world = _world(tmp_path, ("a", _diff(f'<add sel="//order/x" pos="after">{param}</add>')),
+                   ("b", _diff(f'<add sel="//order/y" pos="after">{param}</add>')),
+                   vpath=_JOBS, base=base)
+    assert [r["target"] for r in _rows(_json(world)[1], "UNION-KEY")] == ["param#pursue"]
+
+
+def test_two_complete_files_defining_one_entry_still_name_the_winner(tmp_path):
+    full = '<jobs><job id="new" n="{}"/></jobs>'
+    world = _world(tmp_path, ("a", full.format(1)), ("b", full.format(2)),
+                   vpath=_JOBS, base=_TWO_JOBS)
+    assert _live(world, "a", "b", vpath=_JOBS).xpath("//job[@id='new']/@n") == ["2"]
+    row = _rows(_json(world)[1], "UNION-KEY")[0]
+    assert row["winner"] == "b" and row["winner_qualified"] is True
