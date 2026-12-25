@@ -180,7 +180,7 @@ POPULATION as the finding.
 | you want | use | not |
 |---|---|---|
 | every XML a mod owns | `_scan.iter_mod_xml` / `iter_mod_xml_bytes` (loose THEN packed) | `_cat.mod_vfs` — catalogs only, returns `{}` for a loose mod |
-| every base+DLC vpath | `_effective.base_vpaths` | `reference.rglob("*.xml")` — loose-only, so both mini-DLC are invisible |
+| every base+DLC vpath | `_effective.base_vpaths` | `reference.rglob("*.xml")` — loose-only, so a DLC your reference folder holds only packed, or not at all, is invisible |
 | scan EVERY installed mod | `_scan.iter_corpus_xml(ext, report)` + `CorpusScan.verdict()` | a hand-rolled `for mod in extensions.iterdir()` loop |
 | does this vpath exist LIVE, and who supplies it? | `x4effective dump --chain <vpath>` | `_effective.base_has` — base+DLC only, so a mod-supplied file reads as a confident *absent* |
 
