@@ -348,7 +348,8 @@ def windows_path_bash_sites(ctx: Ctx) -> list[str]:
 
     READ from the hook definitions, never assumed: Claude Code runs a hook command in its Git
     Bash unless the hook names another `shell`, so only such a hook resolves `bash` from the
-    Windows PATH; Codex runs `commandWindows` (else `command`) through cmd.exe on Windows."""
+    Windows PATH; on Windows Codex runs `commandWindows` (else `command`) through cmd.exe
+    (0.160.0) or its own PowerShell (0.179.0), and neither is Git Bash."""
     out = []
     if ctx.targets.get("claude"):
         for name in ("settings.json", "settings.local.json"):
@@ -1923,7 +1924,9 @@ def _windows_codex_pretooluse(ctx: Ctx) -> Check:
         quoted = str(probe).replace("'", "''")
         system = Path(ctx.env.get("SystemRoot", r"C:\Windows"))
         cmd = system / "System32" / "cmd.exe"
-        # A native command line preserves the quoting inside commandWindows, including its shell fallback.
+        # A native command line preserves the quoting inside commandWindows. This starts the hook through
+        # cmd.exe only: it does not show whether the command parses under Windows PowerShell 5.1 (issue #81;
+        # tests/test_gen_codex_tree.py checks that with 5.1's parser).
         argv = f'"{cmd}" /d /s /v:off /c "{command}"'
         controls = (("protected", f"Remove-Item -LiteralPath '{quoted}'"),
                     ("harmless", "Write-Output x4doctor"))

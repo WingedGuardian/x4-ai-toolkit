@@ -12,9 +12,11 @@
 # exits 0: the adapter's own answer when it is well-formed, otherwise a fail-closed deny
 # (PreToolUse) or an advisory (other events) that names the cause.
 #
-# Why PowerShell and not bash on Windows (MEASURED): Codex runs hooks through cmd.exe, and
-# when Codex is launched from PowerShell `bash` resolves to the WSL stub, which cannot run the
-# guard: the hook fails and the command runs. Runs on Windows PowerShell 5.1 and pwsh 7.
+# Why PowerShell and not bash on Windows (MEASURED): when Codex is launched from PowerShell,
+# `bash` resolves to the WSL stub, which cannot run the guard: the hook fails and the command
+# runs. Which shell starts the hook command depends on the Codex version: cmd.exe on 0.160.0,
+# Codex's own PowerShell (7, or 5.1 when 7 is absent) on 0.179.0. Runs on Windows PowerShell
+# 5.1 and pwsh 7.
 #
 # Test-only knobs: X4_WRAPPER_TIMEOUT_S (default 50; 25 for session_start), and
 # X4_NO_PYTHON_FALLBACK=1 (use X4_PYTHON only, so a missing interpreter is really missing).
