@@ -141,11 +141,6 @@ def main() -> int:
         print(f"DLC entries left out of the sequences (base game, never a mod): {n_dlc}")
     print(f"active mods: {len(order)}   in the log: {len(s.mods_covered)} compared "
           f"(+{len(s.unknown_folders)} logged folder(s) not in the active set)")
-    print(f"file classes compared: {s.classes}   ordered pairs: {s.pairs}   "
-          f"inverted by compute_load_order: {s.inversions}")
-    for rel, n, inv, seq in s.bad[:10]:
-        print(f"  {rel}  mods={n}  inverted pairs={inv}  engine order: {', '.join(seq[:8])}"
-              + (" ..." if len(seq) > 8 else ""))
 
     # DOES THE LOG DESCRIBE THE CURRENT MODLIST? Decided BEFORE any verdict: a log of a
     # different modlist can neither convict the code nor clear it (release review
@@ -172,6 +167,14 @@ def main() -> int:
     logged, aged, gone = st.logged, st.aged, st.gone
     excluded = sorted(f for f in logged - active if f in installed)
     mismatch = st.reasons()
+
+    # The score is a measurement only against a log of this modlist, so a refusal prints none.
+    if not mismatch:
+        print(f"file classes compared: {s.classes}   ordered pairs: {s.pairs}   "
+              f"inverted by compute_load_order: {s.inversions}")
+        for rel, n, inv, seq in s.bad[:10]:
+            print(f"  {rel}  mods={n}  inverted pairs={inv}  engine order: "
+                  + ", ".join(seq[:8]) + (" ..." if len(seq) > 8 else ""))
 
     # A mod WE exclude that the engine LOGGED is our active rule disagreeing with the
     # engine -- a FINDING (rc 1), distinct from a folder that is simply gone. It needs a
