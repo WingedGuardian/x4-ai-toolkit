@@ -374,7 +374,8 @@ def content_detail(reference: Path, dirs, profile=_UNSET) -> list[dict]:
             # probe case a). Defaulting an absent entry to True hashed "no entry" and
             # "enabled=true" identically for a manifest-disabled mod -- which the engine
             # does NOT load in the first case and DOES in the second.
-            rec["enabled_in_profile"] = decisions.get(rec["manifest_id"],
+            # A manifest with no id is known by its folder name, as in `scan_installed`.
+            rec["enabled_in_profile"] = decisions.get(rec["manifest_id"] or d.name,
                                                       rec.get("manifest_enabled", True))
             rec["entries"] = entries
             out.append(rec)
