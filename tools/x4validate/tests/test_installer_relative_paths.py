@@ -71,3 +71,11 @@ def test_TWIN_an_absolute_path_is_written_as_it_was_given(installer, tmp_path):
     r = _install(installer, tmp_path, dest, "--agent", "claude", source=src)
     assert r.returncode == 0, _ok(r)
     assert _config(dest)["X4_GAME"] == (tmp_path / "game").as_posix()
+
+
+@INSTALLERS
+def test_a_bare_XRCatTool_name_is_left_for_the_PATH_lookup(installer, tmp_path):
+    src, dest = _agent_source(tmp_path), _fresh(tmp_path)
+    r = _install(installer, tmp_path, dest, "--xrcattool", "XRCatTool.exe", "--agent", "claude", source=src, cwd=dest)
+    assert r.returncode == 0, _ok(r)
+    assert _config(dest)["XRCATTOOL"] == "XRCatTool.exe"

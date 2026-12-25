@@ -2640,7 +2640,8 @@ $Toolkit    = Get-SettledPath $Toolkit
 $Mods       = Get-SettledPath $Mods
 $Reference  = Get-SettledPath $Reference
 $Extensions = Get-SettledPath $Extensions
-$XRCatTool  = Get-SettledPath $XRCatTool
+# A bare tool name is looked up on PATH by bin/xrcat; made absolute, it would name nothing.
+if ($XRCatTool -match '[\\/]' -or ($XRCatTool -and (Test-Path -LiteralPath $XRCatTool))) { $XRCatTool = Get-SettledPath $XRCatTool }
 
 # B1 (install red-team 2026-10-04): Git Bash, resolved ONCE, BEFORE the dispatch. On a stock
 # Windows PATH `bash` is the WSL stub (Git for Windows adds only <Git>\cmd), so the OpenCode

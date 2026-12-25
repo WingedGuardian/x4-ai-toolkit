@@ -2332,6 +2332,8 @@ settle_paths() {   # VARIABLE...
   local v old new
   for v in "$@"; do
     old="$(strip_trailing_sep "${!v}")"
+    # A bare tool name is looked up on PATH by bin/xrcat; made absolute, it would name nothing.
+    if [ "$v" = XRCAT ] && [ ! -e "$old" ]; then case "$old" in */*|*\\*) ;; *) printf -v "$v" '%s' "$old"; continue ;; esac; fi
     new="$(abs_path "$old")"
     [ "$old" = "$new" ] || echo "  [note] relative path '$old' means $new"
     printf -v "$v" '%s' "$new"
