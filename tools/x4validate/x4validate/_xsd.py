@@ -802,9 +802,21 @@ def validate_nested_scripts(mod_dir: Path, config, mod_dirs: dict[str, Path]
                 # -- a silent no-op the engine reports nothing about. MEASURED in the
                 # live set: ship_variation_expansion_vro patches spawnclaymore.xml,
                 # and ship_variation_expansion ships 7 md files, none of them that.
-                skips.append((vpath, f"target mod '{target[0]}' is installed but "
-                                     f"does not supply '{target[1]}' — this patch "
-                                     f"never applies (probable stale patch)"))
+                # A target that ships the file as a <diff>, or unreadably, also gives no
+                # tree, and "does not supply" would be false for it.
+                unread: list[str] = []
+                own = _merge.overlay_root(base_overlays[0], target[1], unread)
+                if own is not None and own.tag == "diff":
+                    why = (f"target mod '{target[0]}' ships '{target[1]}' as a <diff>, and "
+                           "the engine never opens a nested patch of a <diff> — this patch "
+                           f"never applies; patch '{target[1]}' at its own path instead")
+                elif unread:
+                    why = (f"target mod '{target[0]}' ships '{target[1]}', but it could not "
+                           f"be read ({unread[0]})")
+                else:
+                    why = (f"target mod '{target[0]}' is installed but does not supply "
+                           f"'{target[1]}' — this patch never applies (probable stale patch)")
+                skips.append((vpath, why))
             else:
                 skips.append((vpath, f"no base or DLC document at '{vpath}' "
                                      f"— this patch never applies"))
