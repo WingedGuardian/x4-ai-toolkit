@@ -111,3 +111,37 @@ def test_a_hang_that_CANNOT_be_rechecked_stays_a_finding(corpus_sweep):
     hung, why = corpus_sweep.confirm_hang("m", "b", run=explode)
     assert hung is True
     assert "unconfirmed" in why.lower()
+
+
+# --- main(): what the second run did still counts -------------------------------
+
+def _sweep(gate_install, monkeypatch, *runs):
+    """main() over one mod and one tier; each of *runs* is an exit code, or None = timeout."""
+    cs = gate_install.load("corpus_sweep")
+    (gate_install.ext / "somemod").mkdir()
+    monkeypatch.setattr(cs, "TIER", "a")
+    left = list(runs)
+
+    def fake_run(argv, **kw):
+        rc = left.pop(0)
+        if rc is None:
+            raise cs.subprocess.TimeoutExpired(argv, 1200)
+        return cs.subprocess.CompletedProcess(argv, rc, "", "")
+    monkeypatch.setattr(cs.subprocess, "run", fake_run)
+    return cs.main()
+
+
+def test_a_timeout_whose_second_run_CRASHES_is_reported(gate_install, monkeypatch, capsys):
+    assert _sweep(gate_install, monkeypatch, None, LOADER_FAILURE) == 1
+    assert "CRASHES/HANGS: 1" in capsys.readouterr().out
+
+
+def test_a_timeout_whose_second_run_is_clean_passes_and_is_counted(gate_install, monkeypatch,
+                                                                   capsys):
+    assert _sweep(gate_install, monkeypatch, None, 0) == 0
+    assert "tier a  exit 0: 1" in capsys.readouterr().out
+
+
+def test_an_empty_extensions_folder_is_a_refusal(gate_install, capsys):
+    assert gate_install.load("corpus_sweep").main() == 2
+    assert "REFUSING (corpus_sweep)" in capsys.readouterr().err
