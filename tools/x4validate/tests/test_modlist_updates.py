@@ -494,3 +494,33 @@ def test_refresh_names_an_id_that_is_not_in_the_registry_and_fetches_nothing(
     err = capsys.readouterr().err
     assert "'no_such_mod'" in err and "mod_1" not in err
     assert regp.read_bytes() == before
+
+
+# --- a corrected identity and the once-a-day limit ------------------------------------------
+
+def _nexus_answers(monkeypatch, uploaded="2026-07-01"):
+    """Every mod page exists and its MAIN file was uploaded on *uploaded*."""
+    monkeypatch.setenv("X4_NEXUS_KEY", "test-key-not-real")
+    files = {"files": [{"file_id": 11, "name": "main", "version": "2.0", "category_name": "MAIN",
+                        "uploaded_time": uploaded + "T10:00:00.000+00:00"}]}
+    monkeypatch.setattr(_nexus.urllib.request, "urlopen", lambda req, timeout=None: _Resp(
+        json.dumps(files if req.full_url.endswith("/files.json") else _META_BODY).encode()))
+
+
+def test_a_refresh_on_the_day_of_a_resolve_judges_the_update_again(tmp_path, monkeypatch, capsys):
+    _nexus_answers(monkeypatch)
+    regp = _one_pinned_row(tmp_path)
+    cli = ["--registry", str(regp)]
+    assert _modlist.main([*cli, "refresh"]) == 0          # stamps the row as checked today
+    assert _modlist.main([*cli, "resolve", "cool_mod", "22"]) == 0
+    assert _modlist.main([*cli, "refresh"]) == 0
+    assert _registry.load_registry(regp)["mods"][0]["auto"]["update"] == "available"
+
+
+def test_refresh_says_how_many_rows_it_skipped_as_checked_today(tmp_path, monkeypatch, capsys):
+    _nexus_answers(monkeypatch)
+    cli = ["--registry", str(_one_pinned_row(tmp_path)), "refresh"]
+    _modlist.main(cli)
+    assert "already checked today" not in capsys.readouterr().out
+    _modlist.main(cli)
+    assert "1 row(s) skipped: already checked today" in capsys.readouterr().out

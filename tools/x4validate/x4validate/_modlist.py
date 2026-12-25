@@ -550,6 +550,7 @@ def cmd_refresh(args) -> int:
     if getattr(args, "dry_run", False):
         return _print_refresh_plan(mods, args, today)
 
+    already = sum(_refresh_plan_row(m, args, today) == "skip-today" for m in mods)
     resolved = fetched = errors = skipped = 0
     fatal: _nexus.NexusFatal | None = None
     checked: set[str] = set()     # rows whose update verdict was produced THIS run
@@ -564,6 +565,8 @@ def cmd_refresh(args) -> int:
     unconfirmed = len(_registry.needs_review(reg))
     print(f"refresh: {fetched} fetched, {resolved} newly id-resolved, {errors} errors, "
           f"{skipped} off-nexus (not searched) ({len(mods)} processed)")
+    if already:
+        print(f"         {already} row(s) skipped: already checked today (--force includes them)")
     if unconfirmed:
         # Never let a refresh read as "everything is up to date" while a chunk of
         # what it just fetched was fetched against a guessed identity.
@@ -850,7 +853,8 @@ def cmd_resolve(args) -> int:
     a["id_state"] = "pinned"
     a["resolve"] = "manual"
     a.pop("candidates", None)
-    _clear_update(a)        # judged against the OLD id; the next refresh recomputes it
+    _clear_update(a)        # judged against the OLD id; the next refresh recomputes it,
+    a["checked_at"] = None  # and would skip a row that reads as checked today
 
     try:
         meta = _nexus.fetch_mod(nexus_id)
@@ -873,7 +877,6 @@ def cmd_resolve(args) -> int:
     else:
         a["version"], a["updated"] = meta.version, meta.updated
         a.pop("upstream_file", None)
-    a["checked_at"] = today.isoformat()
     a["upstream_from"] = "exact"
     a["classification"], a["settled"] = _classify(
         meta if fmeta is None else _file_as_meta(meta, fmeta), today,
