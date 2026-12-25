@@ -47,3 +47,41 @@ def test_a_relocated_transcript_folder_behind_a_link_is_denied(guard, tmp_path, 
     link(tmp_path / "work" / "link", tmp_path / "config" / "projects")
     assert decision(g, tmp_path / "work" / "link" / "p1" / "session.jsonl") == "deny"
     assert decision(g, tmp_path / "work" / "p1" / "session.jsonl") == "allow"
+
+
+@pytest.mark.parametrize("folder", ["memory", "plans", "backups", "projects"])
+def test_a_link_in_an_agent_folder_does_not_carry_its_exemption(guard, tmp_path, folder):
+    g, r = guard
+    agent = tmp_path / "home" / ".claude" / folder
+    for name, target, verdict in (("game", r["X4_GAME"], "deny"), ("mod", r["X4_EXTENSIONS"] / "mymod", "deny"),
+                                  ("profile", r["X4_PROFILE"], "ask")):
+        link(agent / name, target)
+        assert decision(g, target / "config.xml") == verdict
+        assert decision(g, agent / name / "config.xml") == verdict, name
+
+
+def test_agent_notes_behind_a_link_to_an_ordinary_folder_stay_allowed(guard, tmp_path):
+    g, r = guard
+    link(r["X4_GAME"] / ".claude" / "memory", tmp_path / "notes")
+    assert decision(g, r["X4_GAME"] / ".claude" / "memory" / "today.md") == "allow"
+    assert decision(g, r["X4_GAME"] / ".claude" / "plans" / "today.md") == "allow"
+
+
+def test_another_accounts_profile_behind_a_link_asks(guard, tmp_path):
+    g, _ = guard
+    account = tmp_path / "elsewhere" / "Egosoft" / "X4" / "99"
+    link(tmp_path / "work" / "account", account)
+    assert decision(g, account / "config.xml") == "ask"
+    assert decision(g, tmp_path / "work" / "account" / "config.xml") == "ask"
+    link(tmp_path / "work" / "plain", tmp_path / "elsewhere" / "Egosoft")
+    assert decision(g, tmp_path / "work" / "plain" / "config.xml") == "allow"
+
+
+def test_a_locked_reference_behind_a_link_to_its_subfolder_is_denied(guard, tmp_path):
+    g, _ = guard
+    locked = tmp_path / "old-reference"
+    link(tmp_path / "work" / "libs", locked / "libraries")
+    assert decision(g, tmp_path / "work" / "libs" / "wares.xml") == "allow"
+    (locked / ".unpacked-and-locked").write_text("locked", encoding="utf-8")
+    assert decision(g, locked / "libraries" / "wares.xml") == "deny"
+    assert decision(g, tmp_path / "work" / "libs" / "wares.xml") == "deny"
