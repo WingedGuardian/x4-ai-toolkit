@@ -153,15 +153,27 @@ def main(argv=None) -> int:
 
     written = 0
     merge_skips: list[str] = []
+    # Files the engine never opens because the effective index sends the name elsewhere, and
+    # documents whose model is not fully measured. Neither is in the tree's nodes, so both
+    # are carried in the manifest.
+    never_opened: list[str] = []
+    unmeasured: list[str] = []
+    _merge.EffectiveIndex.clear()   # one index per build, never an earlier build's
     for v in sorted(contested):
         try:
-            res = _merge.build_effective(v, config)
+            # index_roots: without it a ship file a mod copied keeps the plain-path edits
+            # the engine never opens, and x4eff disagrees with x4effective.
+            res = _merge.build_effective(v, config, index_roots=overlays)
         except Exception as exc:  # noqa: BLE001
             failures.append(f"{v}: build_effective raised {type(exc).__name__}: {exc}")
             continue
         merge_skips.extend(f"{v}: {s}" for s in res.skipped)
+        never_opened.extend(f"{v}: {s}" for s in res.never_opened)
+        unmeasured.extend(res.unmeasured)
         if res.tree is None:
-            failures.append(f"{v}: no effective tree (base absent and no overlay parsed)")
+            why = ("the engine never opens a nested patch here" if res.never_opened
+                   else "base absent and no overlay parsed")
+            failures.append(f"{v}: no effective tree ({why})")
             continue
         target = out / v
         try:
@@ -223,12 +235,17 @@ def main(argv=None) -> int:
             "documents_total": written + copied,
             "failures": len(failures),
             "merge_skips": len(merge_skips),
+            "never_opened": len(never_opened),
+            "unmeasured": len(unmeasured),
         },
         "seconds": {"merge": round(merged_secs, 1), "total": round(total_secs, 1)},
         "failures": failures,
         # Overlays _merge itself could not parse — they are absent from the
         # effective tree, so any query over it is that much less complete.
         "merge_skips": merge_skips[:500],
+        # "<vpath>: <mod>:<kind>(unopened:index)" -- shipped by an active mod, in no document.
+        "never_opened": never_opened,
+        "unmeasured": unmeasured,
     }
     (out.parent / "effective-manifest.json").write_text(
         json.dumps(manifest, indent=2), encoding="utf-8")
@@ -243,6 +260,16 @@ def main(argv=None) -> int:
     print(f"merged  {written} vpaths in {merged_secs:.1f}s")
     print(f"copied  {copied} base-only documents ({copied_packed} materialized from catalogs)")
     print(f"TOTAL   {written + copied} documents in {total_secs:.1f}s")
+    if never_opened:
+        print(f"  {len(never_opened)} mod file(s) are NOT in the tree: the engine never opens "
+              "them, because the effective index names another document (manifest: never_opened)")
+        for s in never_opened[:10]:
+            print(f"     {s}")
+        if len(never_opened) > 10:
+            print(f"     ... and {len(never_opened) - 10} more")
+    if unmeasured:
+        print(f"  {len(unmeasured)} note(s) on documents whose merge model is not fully "
+              "measured (manifest: unmeasured)")
     if merge_skips:
         print(f"  !! {len(merge_skips)} overlay(s) could not be parsed and are MISSING "
               "from the effective tree")
