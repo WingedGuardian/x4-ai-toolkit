@@ -167,6 +167,9 @@ def cmd_extensions(path: str | None, scope: str, out=None) -> int:
         # "the engine listed, our registry did not" -- the engine's list is an
         # inventory with an enabled flag, not the load set. Say why (F139).
         left_out = _registry.dropped_note(active)
+        assumed = _registry.model_note(active)
+        if assumed:
+            print(f"  note: {assumed}", file=out)
     else:
         ours = {m["id"]: m for m in _registry.mods("installed")}
         theirs = {e["id"]: e for e in mods}

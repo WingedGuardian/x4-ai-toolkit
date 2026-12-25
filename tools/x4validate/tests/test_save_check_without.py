@@ -165,3 +165,13 @@ def test_running_out_of_memory_is_no_finding(world, monkeypatch, capsys):
     assert _savecli.main(["check", str(save(["base_macro"]))]) == 2
     err = capsys.readouterr().err
     assert "ran out of memory" in err and "not a result" in err
+
+
+@pytest.mark.parametrize("extra", [[], ["--without", "modA"]], ids=["check", "check --without"])
+def test_a_profile_that_cannot_be_read_is_said_beside_the_answer(world, capsys, extra):
+    """Every mod then counts as on, so a reference to a switched-off mod's content reads as fine."""
+    save, _ext, prof = world
+    path = save(["base_macro"])
+    prof.write_text("<content><extension id='mo", encoding="utf-8")
+    _savecli.main(["check", str(path), *extra])
+    assert "could not be read" in capsys.readouterr().out
