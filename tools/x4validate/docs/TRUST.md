@@ -113,18 +113,14 @@ fooled by our assumptions.
   test and a `debug.txt` read. The reference/completeness catalog is partial.
 - **BaseX indexes are discovery instruments.** Use the effective store for claims
   about live values.
-- **Windows is the tested platform, and on Linux there is a specific unfixed gap —
-  do not read a green Linux test run as a Linux guarantee.** X4's own filesystem
-  folds case; NTFS does too, so the toolkit never had to. Four lookups compare
-  paths case-sensitively, and on a case-sensitive filesystem a mod shipping `MD/`
-  or `AIScripts/` resolves to nothing. **One of the four fails silently** — the
-  subtree simply contributes zero files and nothing says so, which by this
-  document's own standard is worse than the three that fail loudly. Note the
-  inconsistency this produces: packed archives ARE read case-insensitively, so on
-  Linux a packed mod resolves while its loose twin does not.
-  Linux CI runs and is expected to pass, but it is **informational, not gating**,
-  precisely because passing tests do not close that gap. It will be promoted to a
-  gate when the case-folding work lands, not before.
+- **Windows is the tested platform. Linux is best effort and not device-tested —
+  do not read a green Linux test run as a Linux guarantee.** The Linux CI leg gates
+  since 2026-09-09: a change that fails there does not ship. Since 4.2.0, loose `MD/`,
+  `AIScripts/` and `Extensions/` folders in another capitalisation are found on a
+  case-sensitive filesystem too, as packed ones already were. A mod folder holding two
+  spellings of one path is refused, because which one the engine loads is not measured.
+  That behaviour is inferred from the lookup and its tests, never observed in a running
+  Linux game.
 
 ## How to check any of this yourself
 
