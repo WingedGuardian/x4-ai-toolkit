@@ -915,8 +915,11 @@ def _oracle_over(con, entries, out, show_derived, store_freshness) -> int:
                     "declared unit transform is probably wrong" if suspect else "")
             print(f"      {macro}\n        engine {f} = {ev}\n"
                   f"        store  {prop} = {sv}{note}", file=out)
-    else:
+    elif match:
         print("\n  no disagreement on any directly-comparable field.", file=out)
+    else:
+        print("\n  NON-ANSWER: no field could be compared, so this says nothing about whether the "
+              "model agrees.", file=out)
     if absent_rows:
         print("\n  MAPPED BUT ABSENT FROM THE STORE - the engine has a value, we have "
               "none:", file=out)
@@ -950,6 +953,8 @@ def _oracle_over(con, entries, out, show_derived, store_freshness) -> int:
           "Weaker than it looks", file=out)
     print("  wherever a field is UI-facing. (Raised by a peer session, 2026-08-29.)",
           file=out)
+    if not match and not diffs:
+        return 3
     return 1 if diffs else 0
 
 

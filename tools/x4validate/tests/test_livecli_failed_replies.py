@@ -1,4 +1,4 @@
-"""A failed reply recorded in a groundtruth file is a non-answer, never an engine value."""
+"""The oracle reports a non-answer when a reply failed or nothing could be compared."""
 from __future__ import annotations
 
 import io
@@ -59,3 +59,14 @@ def test_mappings_leaves_failed_replies_out_and_says_so(tmp_path, monkeypatch):
     out = io.StringIO()
     _livecli.cmd_mappings(None, out=out, groundtruth=str(path))
     assert "1 failed replies" in out.getvalue(), out.getvalue()
+
+
+def test_an_oracle_run_that_compared_no_field_is_a_non_answer(tmp_path, monkeypatch):
+    path = tmp_path / "gt.tsv"
+    path.write_text(TAB.join(ALL_FIELDS) + "\n", encoding="utf-8")
+    _stub_store_for(monkeypatch, tmp_path, _fresh)
+    monkeypatch.setattr(_livecli, "_store_props", lambda con, macro: None)
+    out = io.StringIO()
+    rc = _livecli.cmd_oracle(None, out=out, groundtruth=str(path))
+    assert rc == 3, out.getvalue()
+    assert "NON-ANSWER" in out.getvalue() and "no disagreement on any" not in out.getvalue()

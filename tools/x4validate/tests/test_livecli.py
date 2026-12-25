@@ -312,7 +312,7 @@ def test_engine_DERIVED_fields_are_counted_and_listed_separately(capsys, monkeyp
 
     rc = C.cmd_oracle(None, show_derived=True)
     out = capsys.readouterr().out
-    assert rc == 0
+    assert rc == 3, "neither field could be compared"
     assert "engine-DERIVED (F72)    1" in out, "sustaineddps must land in the DERIVED bucket"
     assert "not mapped yet          1" in out, "an unknown field is NOT 'derived'"
     assert "290.9" in out, "--show-derived must print the engine's ground-truth value"
@@ -346,7 +346,7 @@ def test_a_traversal_that_REFUSES_gets_its_own_bucket_not_the_unmapped_one(capsy
 
     rc = C.cmd_oracle(None)
     out = capsys.readouterr().out
-    assert rc == 0
+    assert rc == 3, "neither field could be compared"
     assert "derivation REFUSED      1" in out, (
         "a traversal that declined must be named, not folded into 'not mapped yet'")
     assert "not mapped yet          1" in out, (
