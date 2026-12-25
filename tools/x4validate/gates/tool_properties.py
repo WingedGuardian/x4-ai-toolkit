@@ -160,25 +160,22 @@ def check_x4xref() -> None:
     random.seed(20260809)
     checked = bad = unresolved = 0
     for r in random.sample(defined, min(60, len(defined))):
-        base = REF if r.source == "base" else EXT / r.source
-        path = base / r.file
-        if not path.is_file():
-            unresolved += 1          # packed or DLC-owned; not a citation error
-            continue
-        try:
-            tree = etree.parse(str(path))
-        except (etree.XMLSyntaxError, OSError):
+        cues = _cues_in(r.source, r.file)
+        if cues is None:
             unresolved += 1
             continue
-        hit = any(el.get("name") == r.name and el.sourceline == r.line
-                  for el in tree.iter("cue"))
+        hit = (r.name, r.line) in cues
         checked += 1
         if not hit:
             bad += 1
             if bad <= 3:
                 print(f"          mis-cited: {r.name} claimed at {r.file}:{r.line}")
-    note(bad == 0, "citations resolve to the exact line",
-         f"{checked - bad}/{checked} exact ({unresolved} not loose-resolvable)")
+    if checked:
+        note(bad == 0, "citations resolve to the exact line",
+             f"{checked - bad}/{checked} exact ({unresolved} unreadable)")
+    else:
+        skip("citations resolve to the exact line",
+             f"none of the {unresolved} sampled file(s) could be read")
 
     # -- completeness, WITH a denominator ------------------------------------
     indexed = {(r.name, r.file) for r in defined}
@@ -528,6 +525,28 @@ def _xref_source_root(source: str) -> Path:
     return EXT / source
 
 
+def _cues_in(source: str, vfile: str) -> set[tuple[str | None, int]] | None:
+    """{(name, line)} of the cues in the file an index row cites, loose or packed.
+    None = the file could not be read or parsed."""
+    base = _xref_source_root(source)
+    data = None
+    pth = base / vfile
+    if pth.is_file():
+        try:
+            data = pth.read_bytes()
+        except OSError:
+            pass  # silent-ok: falls through to the packed read, then to None
+    if data is None and source != "base":
+        data = _cat.read_path(base, vfile)
+    if data is None:
+        return None
+    try:
+        root = etree.fromstring(data)
+    except etree.XMLSyntaxError:
+        return None  # silent-ok: both callers count None as unreadable and print it
+    return {(el.get("name"), el.sourceline) for el in root.iter("cue")}
+
+
 def check_x4xref_exhaustive() -> None:
     """EVERY cuedef row, packed and DLC included — not a sample."""
     print("\nx4xref (exhaustive)")
@@ -538,26 +557,10 @@ def check_x4xref_exhaustive() -> None:
         by_file[(r.source, r.file)].append(r)
     ok = bad = unreadable = 0
     for (source, vfile), items in sorted(by_file.items()):
-        base = _xref_source_root(source)
-        data = None
-        pth = base / vfile
-        if pth.is_file():
-            try:
-                data = pth.read_bytes()
-            except OSError:
-                pass  # silent-ok: falls through to the packed read; if that also
-                # fails the rows count as UNREADABLE, which FAILS the check
-        if data is None and source != "base":
-            data = _cat.read_path(base, vfile)
-        if data is None:
-            unreadable += len(items)
+        present = _cues_in(source, vfile)
+        if present is None:
+            unreadable += len(items)     # which FAILS the check
             continue
-        try:
-            root = etree.fromstring(data)
-        except etree.XMLSyntaxError:
-            unreadable += len(items)
-            continue
-        present = {(el.get("name"), el.sourceline) for el in root.iter("cue")}
         for r in items:
             if (r.name, r.line) in present:
                 ok += 1
