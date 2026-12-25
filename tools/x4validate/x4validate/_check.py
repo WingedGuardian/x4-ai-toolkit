@@ -2437,6 +2437,22 @@ _FIT_LEAF_KINDS = ("engine", "shield", "turret", "weapon")
 _FIT_GROUP_KINDS = {"engines": "engine", "shields": "shield", "turrets": "turret"}
 #: A diff `sel` that targets a connection's `ref` attribute (`.../connection[@ref='x']/@ref`).
 _DIFF_REF_ATTR = re.compile(r"connection(\[[^\]]*\])*/@ref\s*$")
+#: A diff target that is a fitting attribute of a loadout leaf or group entry
+#: (`.../macros/engine[...]/@macro`). The step name is captured: `*` counts only inside a loadout.
+_DIFF_LOADOUT_ATTR = re.compile(
+    r"(?:^|/)(" + "|".join((*_FIT_LEAF_KINDS, *_FIT_GROUP_KINDS))
+    + r"|\*)(?:\[[^\]]*\])*/@(?:macro|path|group)\s*$")
+
+
+def _edits_loadout_attribute(op: etree._Element) -> bool:
+    """Does this `<add>`/`<replace>` change which equipment goes where in an existing loadout?
+
+    It writes an attribute and inserts no element, so a search for inserted leaves cannot see it."""
+    target = op.get("sel") or ""
+    if (op.get("type") or "").startswith("@"):
+        target = f"{target}/{op.get('type')}"
+    hit = _DIFF_LOADOUT_ATTR.search(target)
+    return hit is not None and (hit.group(1) != "*" or "loadout" in target)
 
 
 def check_fitting_compatibility(mod_dir: Path, config: _merge.Config, report: Report) -> None:
@@ -2470,7 +2486,8 @@ def check_fitting_compatibility(mod_dir: Path, config: _merge.Config, report: Re
     attachment (unregistered, missing, or ambiguous), and a hull whose component cannot be resolved
     (unregistered, file missing, or no `<component ref>`) are each recorded once with `report.skip`, and
     what hangs off them is not judged. Leaves, group entries and macro `<connection ref>`s (elements, or
-    a `ref` attribute added/replaced by `sel=.../connection.../@ref` or `type="@ref"`) inside diff ops
+    a `ref` attribute added/replaced by `sel=.../connection.../@ref` or `type="@ref"`), and edits of a
+    leaf's or group entry's own `@macro`, `@path` or `@group`, inside diff ops
     that patch an EXISTING macro or loadout are recorded as "diff fragment not judged", once per file. `report.notes` carries
     the denominator: macros judged (or "0 examined"), macros skipped, group entries not tag-judged, diff
     files with unjudged fragments.
@@ -2671,11 +2688,14 @@ def check_fitting_compatibility(mod_dir: Path, config: _merge.Config, report: Re
             refs += [op for op in root.xpath("./add | ./replace")
                      if _DIFF_REF_ATTR.search(op.get("sel") or "")
                      or (op.get("type") == "@ref" and "connection" in (op.get("sel") or ""))]
-            if frag or refs:
+            swaps = [op for op in root.xpath("./add | ./replace") if _edits_loadout_attribute(op)]
+            if frag or swaps or refs:
                 fragment_files += 1
                 what = []
                 if frag:
                     what.append(f"{len(frag)} loadout leaf/group element(s)")
+                if swaps:
+                    what.append(f"{len(swaps)} loadout attribute edit(s) (@macro/@path/@group)")
                 if refs:
                     what.append(f"{len(refs)} macro connection ref(s)")
                 report.skip("fitting checks", f"{vpath}: {' and '.join(what)} inside diff ops that patch an "
