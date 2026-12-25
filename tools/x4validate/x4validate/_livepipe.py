@@ -974,6 +974,7 @@ class LivePipe:
         win32pipe, _win32file, winerror = _win32()
         window = self.connect_timeout if timeout is None else timeout
         deadline = time.monotonic() + window
+        hung_up = False
         while True:
             try:
                 win32pipe.ConnectNamedPipe(self._h, None)
@@ -988,6 +989,11 @@ class LivePipe:
                     raise LiveQueryDegraded(
                         f"the pipe {self.path} failed unexpectedly: {exc}"
                     ) from exc
+                if code == winerror.ERROR_NO_DATA:
+                    # A client connected and closed again. It holds the only pipe instance until
+                    # we disconnect, so the next client would get "all pipe instances are busy".
+                    hung_up = True
+                    win32pipe.DisconnectNamedPipe(self._h)
             if time.monotonic() >= deadline:
                 # THREE distinct states, and the middle one is the trap. Until
                 # 2026-08-29 this said "not running, or not deployed" for ALL of
@@ -1017,7 +1023,9 @@ class LivePipe:
                 raise LiveQueryUnavailable(
                     _no_connection_reason(self.path, window, running, loaded, deployed,
                                           minimized, not_loaded=not_loaded,
-                                          ui_safe_mode_at_load=safe_mode))
+                                          ui_safe_mode_at_load=safe_mode)
+                    + (" MEASURED: a client connected and hung up during this wait, before any "
+                       "question was sent; no client stayed." if hung_up else ""))
             time.sleep(0.05)
 
     # -- exchange ----------------------------------------------------------- #

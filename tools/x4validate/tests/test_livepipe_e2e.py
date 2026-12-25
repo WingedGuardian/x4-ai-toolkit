@@ -351,6 +351,43 @@ def test_the_three_messages_are_ACTUALLY_DIFFERENT(monkeypatch):
     assert len(set(msgs)) == 3, "two of the three states are worded identically"
 
 
+def _connect_and_hang_up(path):
+    win32file.CloseHandle(win32file.CreateFile(
+        path, win32file.GENERIC_READ | win32file.GENERIC_WRITE, 0, None, win32file.OPEN_EXISTING, 0, None))
+
+
+@pytest.mark.parametrize("kind", ["live", "startup"])
+def test_a_client_that_hangs_up_at_once_does_not_block_the_next_one(kind):
+    from x4validate._livestartmenu import UIStartPipe
+
+    if kind == "live":
+        pipe = lp.LivePipe(name=_unique("hangup"), timeout=5.0)
+    else:
+        pipe = UIStartPipe(timeout=5.0)
+        pipe.name = _unique("hangup_startup")
+        pipe.path = r"\\.\pipe" + "\\" + pipe.name
+    pipe.open()
+    try:
+        _connect_and_hang_up(pipe.path)
+        FakeGame(pipe.path).start()
+        pipe.wait_for_game()
+        if kind == "live":
+            assert pipe.ask("ping").status == "OK"
+    finally:
+        pipe.close()
+
+
+def test_a_client_that_only_hung_up_is_named_when_the_wait_ends():
+    pipe = lp.LivePipe(name=_unique("hangup_only"), timeout=0.3)
+    pipe.open()
+    try:
+        _connect_and_hang_up(pipe.path)
+        with pytest.raises(LiveQueryUnavailable, match="connected and hung up"):
+            pipe.wait_for_game()
+    finally:
+        pipe.close()
+
+
 def test_CONNECTED_THEN_SILENT_is_reported_as_not_executing_not_as_not_loaded():
     """The distinction a sibling project's probe collapsed, and was wrong about for
     three releases: it hung in exactly the case it existed to detect.
