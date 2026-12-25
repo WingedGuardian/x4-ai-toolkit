@@ -83,6 +83,19 @@ def test_scene_moments_bounds_and_distances_match_concatenation(tmp_path):
     assert a.report()['triangles'] == 8 and a.scene is None
 
 
+@pytest.mark.parametrize('face', [[0, 0, 1], [0, 1, 0], [2, 2, 2]])
+def test_a_zero_area_face_does_not_refuse_the_pair(face):
+    """The nearest-point query returns no number for some zero-area faces, so one such face in
+    the target surface used to refuse a comparison the other scorer answers."""
+    from x4validate._geometry_mesh import Mesh
+    from x4validate._geometry_scene import Scene
+    a = tetra()
+    b = Mesh(a.vertices, np.concatenate([a.faces, [face]]))
+    result = compare_scenes(Scene.from_mesh(a), Scene.from_mesh(b), 256)
+    assert result['geometry_score'] == 100
+    assert result['discarded_zero_area_faces_b'] == 1
+
+
 def test_repeated_payload_instances_contribute_separately(tmp_path):
     world, put = fixture(tmp_path)
     p = tmp_path/'assets/hull.xml'
