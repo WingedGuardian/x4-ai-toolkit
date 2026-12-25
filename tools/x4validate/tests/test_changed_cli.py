@@ -319,3 +319,46 @@ def test_load_baseline_latest_says_so_when_that_registry_has_no_snapshot(tmp_pat
     vector, desc = _changed.load_baseline("latest", tmp_path)
     assert vector is None
     assert "none taken yet" in desc
+
+
+# --- the whole command, over a private install ----------------------------------------------
+
+@pytest.fixture
+def install(tmp_path, monkeypatch):
+    """One mod, a private registry folder and a baseline snapshot of it. Returns (mod, run)."""
+    from x4validate import _modlist, _registry
+    mod = tmp_path / "extensions" / "m"
+    mod.mkdir(parents=True)
+    (mod / "content.xml").write_text('<content id="m" version="1"/>', encoding="utf-8")
+    (mod / "ship.xmf").write_bytes(b"mesh")
+    monkeypatch.setattr(_registry, "PROFILE_CONTENT", None)
+    monkeypatch.setattr(_changed, "_dirs", lambda: [tmp_path / "extensions"])
+    monkeypatch.setattr(_changed._merge, "Config",
+                        lambda: types.SimpleNamespace(reference=tmp_path / "reference"))
+
+    def run(*argv):
+        return _modlist.main(["--registry", str(tmp_path / "modlist.yaml"), *argv])
+    assert run("snapshot") == 0
+    return mod, run
+
+
+def test_a_store_that_cannot_be_opened_is_a_non_answer(install, tmp_path, monkeypatch, capsys):
+    import sqlite3
+    from x4validate import _effective
+    db = tmp_path / "effective.sqlite"
+    db.write_bytes(b"")
+
+    def locked(*a, **k):
+        raise sqlite3.OperationalError("unable to open database file")
+    monkeypatch.setattr(_effective, "effective_db", lambda: db)
+    monkeypatch.setattr(sqlite3, "connect", locked)
+    assert install[1]("changed") == 3
+    assert "unable to open database file" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("body", [b'{"content": "caf\xe9"}', b"[1, 2]"])
+def test_a_snapshot_that_is_not_one_is_a_non_answer(install, tmp_path, capsys, body):
+    bad = tmp_path / "bad.json"
+    bad.write_bytes(body)
+    assert install[1]("changed", "--since", str(bad)) == 3
+    assert "bad.json" in capsys.readouterr().err

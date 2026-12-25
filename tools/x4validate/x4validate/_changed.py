@@ -115,11 +115,14 @@ def _store_fp() -> tuple[dict | None, str]:
     db = _effective.effective_db()
     if db is None or not Path(db).is_file():
         return None, f"the effective store ({db or 'not configured'}) — NOT FOUND"
-    con = sqlite3.connect(str(db))
     try:
-        stored = _freshness.read_sqlite(con)
-    finally:
-        con.close()
+        con = sqlite3.connect(str(db))
+        try:
+            stored = _freshness.read_sqlite(con)
+        finally:
+            con.close()
+    except sqlite3.Error as exc:      # held open by another program, or not a database
+        return None, f"the effective store ({db}) — could not be read ({exc})"
     if stored is None:
         return None, f"the effective store ({db}) — no fingerprint recorded"
     return stored, f"the effective store ({db})"
@@ -137,8 +140,10 @@ def _xref_fp() -> tuple[dict | None, str]:
 def _snapshot_fp(path: Path) -> tuple[dict | None, str]:
     try:
         data = json.loads(Path(path).read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as exc:
+    except (OSError, ValueError) as exc:      # ValueError: bad JSON, or bytes that are not UTF-8
         return None, f"snapshot {path} — unreadable ({exc})"
+    if not isinstance(data, dict):
+        return None, f"snapshot {path} — not a snapshot file"
     return data, f"snapshot {path.name}"
 
 
