@@ -57,7 +57,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import _env  # noqa: E402
-from x4validate import _compat, _merge, _registry  # noqa: E402
+from x4validate import _compat, _merge, _paths, _registry  # noqa: E402
 
 # NOTE: `EXT = _env.extensions()` used to live here, resolved at IMPORT.
 # `_env` reports "no install" by raising SystemExit, so importing this module
@@ -1005,6 +1005,11 @@ def main(argv: list[str] | None = None) -> int:
     # None = no arguments (a caller importing the gate), never this process's sys.argv.
     args = ap.parse_args([] if argv is None else argv)
     DB_OVERRIDE = args.db
+    try:
+        _merge.Config()
+    except _paths.Unconfigured as exc:
+        # Unconfigured, every tool below refuses, and each refusal would read as a violation.
+        _env.skip("the tools under test have no base game to read", str(exc))
     tmp = Path(tempfile.mkdtemp(prefix="x4gate_cross_"))
     try:
         print("=" * 88)
