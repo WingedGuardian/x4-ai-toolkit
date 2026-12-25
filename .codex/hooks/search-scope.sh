@@ -82,9 +82,12 @@ R="${ROOT//"$BS"//}"
 # a hook (Claude Code ships it as a shell function). So the PATTERN that ignores the root
 # decides (`-v`): a directory-only pattern (`build/`) leaves the children visible; one whose
 # last component matches ANY name (`*`) hides them. Anything else -- a pattern naming the root
-# itself (`ext*`) -- cannot hide children, so it does not fire. COST: the plain `-q` test runs
-# first, in no subshell, so a root that is NOT ignored -- nearly every search -- still pays one
-# process; only an ignored root pays the second (`-v`, captured).
+# itself (`ext*`) -- cannot hide children, so it does not fire. Neither can a pattern with a slash
+# before its last component (`/*`, `_reports/*`): git anchors it to its .gitignore's folder, and `*`
+# never crosses a slash, so it matches at ONE depth, the root's own or above it. Only `**` reaches
+# further down. MEASURED: rg --files below a `_reports/*`-ignored folder -> 58 of 58 files.
+# COST: the plain `-q` test runs first, in no subshell, so a root that is NOT ignored -- nearly
+# every search -- still pays one process; only an ignored root pays the second (`-v`, captured).
 _ign=""
 if [ -n "$R" ] && [ -d "$R" ] && git -C "$R" check-ignore -q -- "$R" 2>/dev/null; then
   _ign="$(git -C "$R" check-ignore -v -- "$R" 2>/dev/null)" || _ign=""
@@ -93,12 +96,12 @@ if [ -n "$_ign" ]; then
   _pat="${_ign%%$'\t'*}"
   [[ "$_pat" =~ :[0-9]+:(.*)$ ]] && _pat="${BASH_REMATCH[1]}" || _pat=""
   case "$_pat" in
-    ''|*/) _ign="" ;;                              # unreadable, or directory-only: children visible
-    *)
-      _pat="${_pat##*/}"                           # its last component, the part a CHILD is matched by
-      # shellcheck disable=SC2254 -- the pattern IS a glob, deliberately unquoted
-      case "x4-any-child-name" in $_pat) ;; *) _ign="" ;; esac ;;
+    *'**'*) ;;                                     # may reach any depth: its last component decides
+    ''|*/*) _ign="" ;;                             # unreadable, directory-only, or one depth: children visible
   esac
+  _pat="${_pat##*/}"                               # its last component, the part a CHILD is matched by
+  # shellcheck disable=SC2254 -- the pattern IS a glob, deliberately unquoted
+  case "x4-any-child-name" in $_pat) ;; *) _ign="" ;; esac
 fi
 if [ -n "$_ign" ]; then
   if [ "$TOOL" = "Grep" ]; then
