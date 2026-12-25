@@ -5036,6 +5036,28 @@ class TestLinkNamesGitBashSpellsDifferently(unittest.TestCase):
         self.assertTrue(got["writes_reference"])
         self.assertFalse(got["links_unresolved"])
 
+    def test_RED_a_device_named_folder_is_listed_where_win32_reads_its_plain_path_as_the_device(self):
+        # Issue #77, MEASURED by the reporter on one Windows 11 build 26300 install: os.scandir of the plain path of a
+        # real folder `<w>/deep/nul` raises WinError 1 (the device), and only its verbatim spelling lists the folder.
+        # The plain listing then found no link, and `touch "<w>/deep/nul/ref$X/x"` read writes_reference False with
+        # links_unresolved False. Other installs of that build list both spellings, so that answer is simulated here.
+        from unittest import mock
+        self.mkdir("deep")
+        self.mkdir("deep" + BS + "nul")
+        self.junction("deep" + BS + "nul" + BS + "refj")
+        real = os.scandir
+
+        def as_the_reporter_measured(path):
+            path = str(path)
+            if not path.startswith(BS + BS + "?" + BS) and path.replace("/", BS).rstrip(BS).rsplit(BS, 1)[-1].casefold() == "nul":
+                raise OSError(22, "Incorrect function", path, 1)
+            return real(path)
+
+        with mock.patch.object(os, "scandir", as_the_reporter_measured):
+            got = self.f("touch " + DQ + self.W + "/deep/nul/ref$X/x" + DQ)
+        self.assertTrue(got["writes_reference"])
+        self.assertFalse(got["links_unresolved"])
+
     def test_RED_a_junction_named_like_a_device_is_resolved_verbatim(self):
         # 4.1.2 release review round 2 (B), MEASURED (nulcase.py): junction `<w>/nul` into reference; the folder cache resolved
         # its plain key, and Win32 realpath answers `<w>/nul` unchanged (a device name), so `touch '<w>/nul/x.'` read 1 at
@@ -5140,6 +5162,29 @@ class TestLinkNamesGitBashSpellsDifferently(unittest.TestCase):
                 got = self.f("touch " + DQ + self.W + "/" + head + "/refj$X/libraries/wares.xml" + DQ)
                 self.assertTrue(got["writes_reference"])
                 self.assertFalse(got["links_unresolved"])
+
+    def test_RED_a_head_through_a_trailing_space_folder_and_dot_dot_is_listed(self):
+        # A folder really named `s ` keeps its space where Win32 reads it as an INTERMEDIATE component, and `x/..`
+        # collapses onto it, so `<W>/s /x/../refj$X` reaches the junction (MEASURED 2026-12-25: 8 spellings of such
+        # heads, this one read no link). The as-written spelling was listed verbatim with its `..` still in it,
+        # and no verbatim path resolves `..`.
+        self.mkdir("s ")
+        self.junction("s " + BS + "refj")
+        got = self.f("touch " + DQ + self.W + "/s /x/../refj$X/libraries/wares.xml" + DQ)
+        self.assertTrue(got["writes_reference"])
+        self.assertFalse(got["links_unresolved"])
+
+    def test_two_spellings_that_collapse_to_one_folder_list_it_once(self):
+        # `<W>/s /../refj$X`: both spellings collapse to `<W>`. Listing it twice returned the link twice and spent
+        # two of the resolution budget on one folder (independent review of the dot dot change).
+        self.mkdir("s ")                   # the workspace already holds the junction refj (setUp)
+        self.assertEqual(len(H.link_entries_matched(self.W + "/s /../refj$X/libraries/wares.xml")), 1)
+
+    def test_TWIN_the_same_head_with_no_link_adds_nothing(self):
+        self.mkdir("s ")
+        self.mkdir("s " + BS + "refq")
+        got = self.f("touch " + DQ + self.W + "/s /x/../refq$X/x.xml" + DQ)
+        self.assertFalse(got["writes_reference"] or got["links_unresolved"])
 
     def test_TWIN_the_win32_listing_is_still_followed(self):
         # PowerShell opens `<W>/b./refj$X` as `<W>/b/refj$X`: the folder Win32 lists, its entries named under it.
