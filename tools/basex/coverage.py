@@ -126,7 +126,7 @@ _UNREADABLE_CATALOG = re.compile(r"[^/:]+: catalog unreadable \(")
 
 #: The one builder failure that is a legitimate absence: the engine has no document there
 #: either. A crash, a failed write or a failed copy lost a document the engine does have.
-_NO_EFFECTIVE_TREE = re.compile(r"[^:]+: no effective tree \(")
+_NO_EFFECTIVE_TREE = re.compile(r"[^:]+: no effective tree\b")
 
 
 def coverage_effective(db: str, eff_manifest: Path, out_path: Path) -> int:
