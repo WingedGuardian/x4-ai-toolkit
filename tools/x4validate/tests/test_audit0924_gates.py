@@ -475,6 +475,41 @@ def test_gt2_with_build_a_failed_build_is_a_failure(gate_install, monkeypatch, c
 
 # ============================================================================ GT-3 floors
 
+@pytest.mark.parametrize("change", [
+    "UPDATE attrs SET value = CASE entity_id WHEN 1 THEN '5300' ELSE '4400' END",
+    "UPDATE attrs SET chain = 'base > mod_b' WHERE entity_id = 1",
+    "UPDATE entities SET chain = 'base > mod_b' WHERE id = 1",
+    "UPDATE texts SET text = ''",
+    "DELETE FROM removed",
+    "UPDATE mods SET rank = 7"], ids=lambda s: s[:22])
+def test_a_store_that_differs_in_any_table_has_another_fingerprint(gate_install, monkeypatch,
+                                                                   tmp_path, change):
+    """The first change only swaps two ships' hull values: every value is still present."""
+    from x4validate import _effective
+    da = gate_install.load("determinism_audit")
+
+    def build(name, *extra):
+        db = tmp_path / name
+        con = sqlite3.connect(db)
+        con.executescript(_effective._SCHEMA)
+        con.executescript("""
+            INSERT INTO mods VALUES('mod_a', 'mod_a', 'A', '1', 1, 1, 0);
+            INSERT INTO entities VALUES(1, 'macro', 'ship_a', 'ship_s', 'a.xml', 'base', '');
+            INSERT INTO entities VALUES(2, 'macro', 'ship_b', 'ship_s', 'b.xml', 'base', '');
+            INSERT INTO attrs VALUES(1, 'hull.max', '4400', 4400, 'base', 'base');
+            INSERT INTO attrs VALUES(2, 'hull.max', '5300', 5300, 'base', 'base');
+            INSERT INTO removed VALUES('a.xml', '/macros/macro[2]', 'mod_a', 3);
+            INSERT INTO texts VALUES('1001', '1', 'Hull');""")
+        for sql in extra:
+            assert con.execute(sql).rowcount
+        con.commit()
+        con.close()
+        monkeypatch.setattr(da._env, "effective_db", lambda: db)
+        return da.store_fingerprint()
+    assert build("one.sqlite") == build("same.sqlite")
+    assert build("one_again.sqlite") != build("changed.sqlite", change)
+
+
 def test_gt3_similar_audit_over_zero_pairs_is_not_a_pass(tmp_path, monkeypatch, capsys):
     _env = import_gate("_env", module_level=False)
     (tmp_path / "ref").mkdir()

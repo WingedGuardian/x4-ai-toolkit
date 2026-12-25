@@ -78,14 +78,26 @@ CASES = [
 ]
 
 
+#: Every content table of the store. Attributes are hashed WITH their entity: without it,
+#: two ships that swapped a value hash the same. Row ids are layout, so they are left out.
+_CONTENT = {
+    "mods": ("folder,mod_id,name,version,rank,enabled,packed", "mods"),
+    "entities": ("kind,name,klass,vpath,origin,chain", "entities"),
+    "attrs": ("e.kind,e.name,e.vpath,e.origin,a.prop,a.value,a.origin,a.chain",
+              "attrs a LEFT JOIN entities e ON e.id = a.entity_id"),
+    "removed": ("vpath,node_path,source,op_line", "removed"),
+    "texts": ("page,t,text", "texts"),
+}
+
+
 def store_fingerprint() -> str:
     """Hash the store's LOGICAL contents — order-independent, layout-independent."""
     import sqlite3
     con = sqlite3.connect(f"file:{_env.effective_db()}?mode=ro", uri=True)
     h = hashlib.sha256()
-    for tbl, cols in (("entities", "kind,name,klass,vpath,origin"),
-                      ("attrs", "prop,value,origin")):
-        for row in con.execute(f"SELECT {cols} FROM {tbl} ORDER BY {cols}"):
+    for tbl, (cols, source) in _CONTENT.items():
+        h.update(f"\x1d{tbl}\x1e".encode())
+        for row in con.execute(f"SELECT {cols} FROM {source} ORDER BY {cols}"):
             h.update(("\x1f".join("" if v is None else str(v) for v in row) + "\x1e").encode())
     con.close()
     return h.hexdigest()
