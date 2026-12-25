@@ -543,6 +543,17 @@ class TierB:
     notes: list[str] = field(default_factory=list)
 
 
+def _inactive_installed_copy(mod_dir: Path, mod_id: str) -> tuple[str, str] | None:
+    """(folder, why the game does not load it) of an INSTALLED copy of this mod that is not
+    in the active set, or None when no copy is on disk. Matched as `place_candidate`
+    matches the active set: by folder or manifest id."""
+    copies = _loadorder.place_candidate(_registry.mods("installed"), mod_dir, cand_id=mod_id).excluded
+    if not copies:
+        return None
+    folder = copies[0]["folder"]
+    return folder, (_inactive_folders() or {}).get(folder.lower(), DISABLED)
+
+
 def tier_b_overlays(mod_dir: Path,
                     report: Report | None = None) -> tuple[tuple[Path, ...], list[str]]:
     """The PATCH-TIME tree only, as `(overlay_dirs, notes)`.
@@ -698,7 +709,10 @@ def tier_b_trees(mod_dir: Path, report: Report | None = None) -> TierB:
         notes.append(f"Tier B: excluded the mod under test's installed copy '{skipped}' "
                      "and everything loading after it")
     else:
-        notes.append("Tier B: this mod is NOT installed; it was placed where the engine "
+        inactive = _inactive_installed_copy(mod_dir, mod_id)
+        state = (f"installed as '{inactive[0]}' but not active ({inactive[1]}), so the game "
+                 "does not load it" if inactive else "NOT installed")
+        notes.append(f"Tier B: this mod is {state}; it was placed where the engine "
                      "would load it (folder order + its manifest's dependencies) and "
                      "everything loading after that position was excluded")
     if len(final_dirs) > len(dirs):

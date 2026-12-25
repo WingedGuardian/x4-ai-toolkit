@@ -14,6 +14,8 @@ Both behaviours come from one real incident (2026-07-25):
 
 from pathlib import Path
 
+import pytest
+
 from x4validate import _check, _merge
 
 
@@ -225,6 +227,30 @@ def test_tier_b_uninstalled_mod_is_placed_where_the_engine_would_load_it(tmp_pat
     overlays, notes = _check.tier_b_overlays(dev)
     assert [p.name for p in overlays] == ["aaa_earlier"]
     assert any("NOT installed" in n and "where the engine would load it" in n for n in notes)
+
+
+@pytest.mark.parametrize("manifest, reason", [
+    ('<content id="target_id" enabled="0"/>', "disabled"),
+    ('<content id="target_id"><dependency id="nobody_ships_this"/></content>', "nobody_ships_this"),
+], ids=["switched off", "left out by the engine"])
+@pytest.mark.parametrize("dev_folder", ["mmm_target", "other_dev_name"], ids=["by folder", "by id"])
+def test_tier_b_says_an_inactive_mod_is_installed_but_not_loaded(
+        tmp_path, monkeypatch, manifest, reason, dev_folder):
+    """It is on disk, so "NOT installed" is false; what matters is that the game skips it.
+    Its placement is the same as for a mod that is not installed."""
+    installed = tmp_path / "extensions"
+    for name in ("aaa_earlier", "zzz_later"):
+        _write(installed / name / "content.xml", f'<content id="{name}_id"/>')
+    _write(installed / "mmm_target" / "content.xml", manifest)
+    dev = tmp_path / "dev" / dev_folder
+    _write(dev / "content.xml", '<content id="target_id"/>')
+    monkeypatch.setattr("x4validate._registry.default_installed_dirs", lambda: [installed])
+
+    overlays, notes = _check.tier_b_overlays(dev)
+    assert [p.name for p in overlays] == ["aaa_earlier"]
+    line = next(n for n in notes if "Tier B: this mod is" in n)
+    assert "NOT installed" not in line, line
+    assert "installed as 'mmm_target' but not active" in line and reason in line, line
 
 
 def test_tier_b_uninstalled_mod_waits_for_a_dependency_that_sorts_later(tmp_path, monkeypatch):
