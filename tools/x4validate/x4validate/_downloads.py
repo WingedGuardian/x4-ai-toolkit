@@ -132,10 +132,11 @@ def _run_7z(exe: str, args: list[str]) -> bytes:
     return r.stdout
 
 
-def _extract_7z(exe: str, path: Path, member: str) -> bytes:
-    """One listed member's bytes. 7-Zip exits 0 when a name matches nothing, so no bytes is a failed read."""
+def _extract_7z(exe: str, path: Path, member: str, size: str = "") -> bytes:
+    """One listed member's bytes. 7-Zip exits 0 when a name matches nothing, so no bytes is a failed
+    read, unless *size* (from the listing) says the member is empty."""
     data = _run_7z(exe, ["e", "-so", "-spd", "--", str(path), member])
-    if not data:
+    if not data and size != "0":
         raise ArchiveUnreadable(f"7-Zip listed {member} but extracted nothing")
     return data
 
@@ -144,13 +145,17 @@ def _read_with_7z(path: Path, exe: str | None) -> list[tuple[str, bytes]]:
     if exe is None:
         raise ArchiveUnreadable("needs 7-Zip, which was not found")
     listing = _run_7z(exe, ["l", "-ba", "-slt", "--", str(path)]).decode("utf-8", "replace")
-    out = []
-    for line in listing.splitlines():
-        if not line.startswith("Path = "):
-            continue
-        member = line[len("Path = "):].strip()
+    out, sizes = [], {}
+    for line in listing.splitlines():          # each member is a block: its Path, then its Size
+        key, _, value = line.partition(" = ")
+        if key == "Path":
+            member = value.strip()
+            sizes[member] = ""
+        elif key == "Size" and sizes:
+            sizes[member] = value.strip()
+    for member, size in sizes.items():
         if _is_manifest_member(member):
-            data = _extract_7z(exe, path, member)
+            data = _extract_7z(exe, path, member, size)
             if len(data) > MAX_MANIFEST_BYTES:
                 raise ArchiveUnreadable(f"{member} is larger than a manifest should be")
             out.append((member, data))

@@ -365,7 +365,11 @@ def cmd_ingest(args) -> int:
         # Excluding the mod is right — X4 needs a readable content.xml too — but
         # it must not shrink the registry's world model in silence.
         print(f"warning: NOT INGESTED — {d}", file=sys.stderr)
-    new, matched, not_installed = _registry.merge_installed(reg, installed)
+    unread = {d.partition(": content.xml ")[0] for d in dropped if ": content.xml " in d}
+    kept = [m["id"] for m in reg["mods"] if m["auto"].get("installed") and m["auto"].get("folder") in unread]
+    if kept:
+        print(f"         still recorded as installed, from an earlier scan: {', '.join(kept)}", file=sys.stderr)
+    new, matched, not_installed = _registry.merge_installed(reg, installed, unread)
 
     # The build is a MEASUREMENT or it is UNKNOWN: --build, else the installed Steam manifest.
     # Never the previous registry value -- it may predate a game update (F123) -- but a value
@@ -530,7 +534,10 @@ def cmd_refresh(args) -> int:
     reg = _registry.load_registry(reg_path)
     today = datetime.now(timezone.utc).date()
     _nexus.reset_rate_limit()
-    want = {i.strip() for i in args.ids.split(",")} if args.ids else None
+    want = {i.strip() for i in args.ids.split(",") if i.strip()} if args.ids else None
+    if want is not None and not want:
+        print("error: --ids names no mod. Nothing was refreshed.", file=sys.stderr)
+        return 2
     unknown = sorted(want - {m["id"] for m in reg["mods"]}) if want else []
     if unknown:
         print(f"error: not in the registry: {', '.join(map(repr, unknown))}. Nothing was refreshed.",

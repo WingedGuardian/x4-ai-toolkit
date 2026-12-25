@@ -994,3 +994,15 @@ def test_a_listed_member_that_extracts_to_nothing_makes_the_archive_unreadable(
     assert rc == 3
     assert "a.7z: 7-Zip listed mod/content.xml but extracted nothing" in out
     assert "UNUSABLE MANIFEST" not in out
+
+
+@pytest.mark.skipif(_downloads._find_7z() is None, reason="needs 7-Zip")
+def test_an_empty_manifest_in_a_7z_does_not_hide_the_other_mods(tmp_path):
+    src = tmp_path / "src"
+    for name, body in (("good", _manifest("m_new")), ("empty", b"")):
+        (src / name).mkdir(parents=True)
+        (src / name / "content.xml").write_bytes(body)
+    archive, exe = tmp_path / "a.7z", _downloads._find_7z()
+    subprocess.run([exe, "a", "-bd", str(archive), str(src / "good"), str(src / "empty")], check=True, capture_output=True)
+    assert sorted(_downloads.read_manifests(archive, exe)) == [
+        (str(Path("empty") / "content.xml"), b""), (str(Path("good") / "content.xml"), _manifest("m_new"))]

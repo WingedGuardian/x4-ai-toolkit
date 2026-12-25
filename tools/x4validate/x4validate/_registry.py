@@ -826,6 +826,17 @@ def _checked_registry(data, path: Path) -> CommentedMap:
     for n, row in enumerate(data.get("mods") or [], 1):
         if not isinstance(row, dict) or not row.get("id"):
             raise RegistryFileError(f"{path}: entry {n} under `mods` has no id")
+        for part in ("auto", "human"):
+            if row.get(part) is None:          # absent, or written with nothing after the colon
+                row[part] = CommentedMap()
+            elif not isinstance(row[part], dict):
+                raise RegistryFileError(f"{path}: `{part}` of {row['id']} is not a mapping")
+        # `human.nexus_id` may be text: "none" is a verdict, and a malformed pin is reported by `identity`.
+        nid = row["auto"].get("nexus_id")
+        if nid not in (None, "") and not str(nid).strip().isdigit():
+            raise RegistryFileError(f"{path}: `auto.nexus_id` of {row['id']} is not a number: {nid!r}")
+    if not isinstance(data.get("meta") or {}, dict):
+        raise RegistryFileError(f"{path} is not a registry: `meta` is not a mapping")
     return data
 
 
@@ -982,7 +993,8 @@ def merge(reg: CommentedMap, content_ids: list[tuple[str, bool]],
     return added, existing
 
 
-def merge_installed(reg: CommentedMap, installed: list[dict]) -> tuple[int, int, int]:
+def merge_installed(reg: CommentedMap, installed: list[dict],
+                    unread: set[str] = frozenset()) -> tuple[int, int, int]:
     """Merge the PRIMARY installed-folder scan into the registry.
 
     - A mod found on disk -> auto.installed=True + installed_version/date/name/
@@ -991,6 +1003,8 @@ def merge_installed(reg: CommentedMap, installed: list[dict]) -> tuple[int, int,
       already tracked (e.g. from an old content.xml ingest).
     - A mod previously tracked but NOT found in this scan -> auto.installed=False
       (kept for the "old modlist, not currently installed" diff view; not deleted).
+    - A row whose folder is in *unread* (on disk, but its manifest could not be read this
+      time) keeps what was recorded: a file held open for a moment removes no mod.
 
     Returns (new_to_registry, matched_existing, no_longer_installed)."""
     by_id = {m["id"]: m for m in reg["mods"]}
@@ -1017,7 +1031,8 @@ def merge_installed(reg: CommentedMap, installed: list[dict]) -> tuple[int, int,
 
     not_installed = 0
     for m in reg["mods"]:
-        if m["id"] not in installed_ids:
+        if m["id"] not in installed_ids and not (m["auto"].get("installed")
+                                                 and m["auto"].get("folder") in unread):
             m["auto"]["installed"] = False  # unconditional: backfills pre-existing entries too
             not_installed += 1
     return new, matched, not_installed

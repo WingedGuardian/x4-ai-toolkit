@@ -717,3 +717,56 @@ def test_tracked_counts_and_names_every_installed_mod_that_shares_a_nexus_page(
     assert "50  core, addon (unconfirmed id)" in out
     assert "tracked, installed and marked ignored: 1" in out and "60  junk" in out
     assert "tracked but NOT installed: 1" in out
+
+
+def test_ingest_keeps_a_mod_installed_when_its_manifest_is_held_open(tmp_path, monkeypatch, capsys):
+    ext, regp = tmp_path / "extensions", tmp_path / "modlist.yaml"
+    for name in ("m_fine", "m_locked"):
+        (ext / name).mkdir(parents=True)
+        (ext / name / "content.xml").write_text(f'<content id="{name}"/>', encoding="utf-8")
+    ingest = ["--registry", str(regp), "ingest", "--installed-only", "--build", "1", "--dirs", str(ext)]
+    assert _modlist.main(ingest) == 0
+    real = _registry.etree.parse
+
+    def parse(source, *a, **k):
+        if "m_locked" in str(source):
+            raise OSError("held by another program")
+        return real(source, *a, **k)
+    monkeypatch.setattr(_registry.etree, "parse", parse)
+    assert _modlist.main(ingest) == 0
+    assert "still recorded as installed, from an earlier scan: m_locked" in capsys.readouterr().err
+    rows = {m["id"]: m["auto"]["installed"] for m in _registry.load_registry(regp)["mods"]}
+    assert rows == {"m_fine": True, "m_locked": True}
+    (ext / "m_locked" / "content.xml").unlink()          # really gone: no longer installed
+    assert _modlist.main(ingest) == 0
+    rows = {m["id"]: m["auto"]["installed"] for m in _registry.load_registry(regp)["mods"]}
+    assert rows == {"m_fine": True, "m_locked": False}
+
+
+@pytest.mark.parametrize("body", [
+    "meta: hello\nmods: []\n",
+    "meta: {}\nmods:\n- id: m1\n  auto: {installed: true, nexus_id: abc, id_state: guess}\n  human: {}\n",
+    "meta: {}\nmods:\n- id: m1\n  auto: [1]\n  human: {}\n",
+], ids=["meta is text", "id is not a number", "auto is a list"])
+@pytest.mark.parametrize("command", ["verify", "dashboard"])
+def test_a_registry_row_of_the_wrong_shape_is_refused_by_name(tmp_path, capsys, body, command):
+    regp = tmp_path / "modlist.yaml"
+    regp.write_text(body, encoding="utf-8")
+    assert _modlist.main(["--registry", str(regp), command]) == 2
+    assert str(regp) in capsys.readouterr().err
+
+
+def test_an_empty_auto_or_human_key_loads_as_an_empty_mapping(tmp_path):
+    regp = tmp_path / "modlist.yaml"
+    regp.write_text("meta: {}\nmods:\n- id: m1\n  auto:\n  human:\n", encoding="utf-8")
+    assert _modlist.main(["--registry", str(regp), "dashboard"]) == 0
+
+
+def test_refresh_ids_ignores_a_trailing_comma(tmp_path, capsys):
+    regp = tmp_path / "modlist.yaml"
+    reg = _registry._new_registry()
+    reg["mods"].append(_installed_entry("m1"))
+    _registry.save_registry(reg, regp)
+    assert _modlist.main(["--registry", str(regp), "refresh", "--ids", "m1,", "--dry-run"]) == 0
+    assert _modlist.main(["--registry", str(regp), "refresh", "--ids", " , ", "--dry-run"]) == 2
+    capsys.readouterr()
