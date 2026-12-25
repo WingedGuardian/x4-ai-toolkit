@@ -1028,6 +1028,14 @@ class LivePipe:
                        "question was sent; no client stayed." if hung_up else ""))
             time.sleep(0.05)
 
+    def reconnect(self) -> None:
+        """Hang up on the current client and wait for the game to connect again. A reply that
+        was still on its way is dropped, so it cannot answer the next question."""
+        win32pipe, _win32file, _winerror = _win32()
+        self._connected = False
+        win32pipe.DisconnectNamedPipe(self._h)
+        self.wait_for_game()
+
     # -- exchange ----------------------------------------------------------- #
 
     def _read_raw(self, deadline: float) -> bytes:

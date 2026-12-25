@@ -1648,6 +1648,7 @@ def _ramp_over(lp, out) -> int:
 
     last_ok = None
     first_bad = None
+    channel_failed = False
     reason = ""
     path = lp.path
     print("MESSAGE-SIZE RAMP", file=out)
@@ -1660,11 +1661,11 @@ def _ramp_over(lp, out) -> int:
         try:
             r = lp.ask("echo", str(n))
         except _livepipe.LiveQueryDegraded as exc:
-            first_bad, reason = n, str(exc)
+            first_bad, reason, channel_failed = n, str(exc), True
             print(f"{n:>13} | {'?':>11} | FAILED", file=out)
             break
         except _livepipe.LiveQueryUnavailable as exc:
-            first_bad, reason = n, str(exc)
+            first_bad, reason, channel_failed = n, str(exc), True
             print(f"{n:>13} | {'?':>11} | NO REPLY", file=out)
             break
         if r.status != "OK":
@@ -1699,6 +1700,23 @@ def _ramp_over(lp, out) -> int:
         return 0
     print(f"first size that did NOT: {first_bad} bytes", file=out)
     print(f"  {reason}", file=out)
+    if channel_failed:
+        # An over-long message ends the connection, and so does a game that quit, froze or
+        # reloaded its UI. It was the size only if one that passed still passes afterwards.
+        try:
+            lp.reconnect()
+            again = lp.ask("echo", str(last_ok))
+            still_dead = "" if again.status == "OK" else f"{again.status}: {again.payload}"
+        except (_livepipe.LiveQueryDegraded, _livepipe.LiveQueryUnavailable) as exc:
+            still_dead = str(exc)
+        if still_dead:
+            print(f"\nINTERRUPTED: {last_ok} bytes, which had passed, does not round-trip any "
+                  f"more either, so the channel itself was lost and no ceiling was measured.",
+                  file=out)
+            print(f"  {still_dead}", file=out)
+            return 2
+        print(f"  {last_ok} bytes still round-trips on a new connection, so it was the size.",
+              file=out)
     print(f"\nso the ceiling lies in ({last_ok}, {first_bad}]. Chunk any reply below "
           f"{last_ok} bytes.", file=out)
     return 0

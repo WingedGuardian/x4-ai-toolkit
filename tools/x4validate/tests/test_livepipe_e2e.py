@@ -558,6 +558,56 @@ def test_the_ramp_reports_TRUNCATION_as_a_NON_ANSWER_not_a_cap_of_zero():
     assert "does not bound the cap" in out
 
 
+class _GameWithACeiling(FakeGame):
+    """Echoes up to 1024 bytes. Asked for more, it closes the pipe or goes silent; then it
+    connects again and answers, or never comes back."""
+
+    def __init__(self, path, *, fails, comes_back):
+        super().__init__(path)
+        self.fails, self.comes_back = fails, comes_back
+
+    def _run(self):
+        while True:
+            h = self._connect(time.monotonic() + 10)
+            try:
+                while True:
+                    _err, data = win32file.ReadFile(h, 64 * 1024)
+                    _tag, _proto, seq, _verb, size = data.decode("utf-8").split("\t")
+                    if int(size) > 1024:
+                        break
+                    win32file.WriteFile(h, self._frame(seq, "OK", "x" * int(size)).encode("utf-8"))
+                if self.fails == "silent":
+                    win32file.ReadFile(h, 64 * 1024)       # returns only when the server hangs up
+            except win32file.error:
+                pass  # silent-ok: the server hung up, which is the event waited for
+            finally:
+                win32file.CloseHandle(h)
+            if not self.comes_back:
+                return
+
+
+@pytest.mark.parametrize("fails", ["closes", "silent"])
+@pytest.mark.parametrize("comes_back", [True, False])
+def test_the_ramp_states_a_ceiling_only_if_a_smaller_size_still_passes(
+        monkeypatch, capsys, fails, comes_back):
+    """An over-long message closes the pipe, and so does a game that quit. Only asking again for
+    a size that passed tells the two apart."""
+    from x4validate import _livecli as C
+
+    monkeypatch.setattr(lp, "CONNECT_WINDOW_MIN_S", 1.0)
+    name = _unique(f"rampceiling_{fails}_{comes_back}")
+    _GameWithACeiling(lp.LivePipe(name=name).path, fails=fails, comes_back=comes_back).start()
+    rc = C.main(["ramp", "--pipe", name, "--timeout", "1"])
+    out = capsys.readouterr().out
+    if comes_back:
+        assert rc == 0, out
+        assert "the ceiling lies in (1024, 1536]" in out, out
+    else:
+        assert rc == 2, out
+        assert "ceiling lies in" not in out and "Chunk any reply" not in out, out
+        assert "INTERRUPTED" in out, out
+
+
 def test_a_WRITE_subcommand_round_trips_over_a_REAL_pipe(capsys):
     """The whole write path through the real transport: subcommand, pipe, frame, exit
     code. And the command on the wire carries NO argument fields at all."""
