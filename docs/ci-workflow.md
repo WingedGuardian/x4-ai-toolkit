@@ -25,3 +25,14 @@ passing legs. Reports bind the source head and tested merge candidate and show
 queue time separately from execution time. Missing or skipped required jobs
 cannot qualify a ready PR. Mutation gates, skip ceilings and failure thresholds
 are preserved. CI does not certify the installed game-dependent gates.
+
+## Maintainer pre-push checks
+
+Keep the identifier history scan and the current-tree scan in the hook. They
+must pass before the local test gate or reuse of prior qualification. The
+shared core's `ci/prepush.py qualify WingedGuardian/x4-ai-toolkit REMOTE_URL`
+can examine the original ref updates for a single new release tag. For every
+other push, run `ci/prepush.py run "$gate" --root .` from the
+X4 checkout with the reviewed core helper. Measure the focused gate before
+adopting its 2 GiB fallback budget. This leaves the machine reserve and the
+GitHub release gates in place.

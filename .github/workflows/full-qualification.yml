@@ -1109,9 +1109,16 @@ jobs:
     # both OSes. Changing the shard count: edit `shard` AND the `/8` in the run line (and the name) together.
     # 4.1.1: 4 -> 8 shards and 240 -> 360 minutes. At 4.1.0 an ubuntu shard already took 3 h 44 m of 240; on
     # the first 4.1.1 run every ubuntu shard was cancelled at 240 min with 116 of 213 trials done (~2 min each).
+    # 4.4: a mutation trial runs its target test's class, not the whole file (verify-hook-tests.py
+    # trial_tests), so a shard is minutes of mutants plus its predicate pairs, which still run the
+    # whole file. The timeout bounds a hang; lower it once a few runs show the real shard time.
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 360
+    timeout-minutes: 120
     strategy:
+      # GitHub counts concurrent jobs per ACCOUNT (20 on the Free plan), not per repository. With
+      # no cap these 16 jobs held the whole pool for hours and 121 jobs in other repositories
+      # queued behind them (measured 2026-12-11). All 16 still run and must pass.
+      max-parallel: 4
       fail-fast: false
       matrix:
         os: [windows-latest, ubuntu-latest]

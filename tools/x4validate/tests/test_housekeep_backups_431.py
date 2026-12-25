@@ -194,6 +194,27 @@ def test_a_pending_record_whose_declaration_was_withdrawn_is_never_retired(setup
     assert not _tombs(cfg)
 
 
+def test_withdrawn_pending_record_recovers_an_intact_archive_without_recycling(setup):  # noqa: F811
+    cfg, rows = _two_objects(setup)
+    plan = b.prune_plan(cfg)
+
+    def died_before_recycling(_paths):
+        raise _Killed()
+
+    with pytest.raises(_Killed):
+        b.prune(plan, cfg, b.digest(plan), recycler=died_before_recycling)
+    cfg["backup_archive"]["obsolete"] = {}
+    recovery = b.prune_plan(cfg)
+    assert len(recovery["clear_pending"]) == len(rows)
+    assert not recovery["objects"] and not recovery["records"]
+    assert b.prune(recovery, cfg, b.digest(recovery)) == []
+    dest = Path(cfg["backup_archive"]["destination"])
+    assert len(list((dest / "retired").glob("*.cleared-*"))) == len(rows)
+    assert not list((dest / "retired").glob("*.pending"))
+    assert not _tombs(cfg)
+    assert all(Path(row["archive"]).is_file() for row in rows)
+
+
 def test_an_unreadable_pending_record_is_named_not_a_crash(setup):  # noqa: F811
     cfg, rows = _two_objects(setup)
     _interrupted_prune(cfg)
