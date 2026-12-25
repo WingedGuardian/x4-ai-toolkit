@@ -101,3 +101,10 @@ def test_a_tag_that_does_not_exist_is_still_a_certified_negative(index, capsys):
     rc, out, _ = _ask(index, capsys, "who-calls", "no_such_tag_zz")
     assert rc == 0
     assert "a real negative" in out
+
+
+def test_a_qualified_cue_name_says_its_script_part_was_ignored(index, capsys):
+    rc, out, _ = _ask(index, capsys, "cue", "md.NoSuchScript.LibCue")
+    assert rc == 0 and "defined (1):" in out
+    assert "'md.NoSuchScript' was not used" in out
+    assert "was not used" not in _ask(index, capsys, "cue", "LibCue")[1]

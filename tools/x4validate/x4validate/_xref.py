@@ -541,6 +541,9 @@ def main(argv: list[str] | None = None) -> int:
             _hint_other_kinds(rows, args.name, "cue", tsv, ran="cue", certified=certified,
                               scope=scope)
             return absence()
+        script, _, short = args.name.rpartition(".")
+        if script:
+            print(f"note: '{script}' was not used; this lists '{short}' in every script")
         first = ("defined", "library")
         for group in (*first, *sorted(k for k in edges if k not in first)):
             if group in edges:
