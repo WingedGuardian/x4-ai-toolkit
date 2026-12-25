@@ -1616,6 +1616,13 @@ def test_an_INTERRUPTED_wait_after_sending_says_the_write_MAY_HAVE_LANDED(monkey
 
 # --- finding 9: the "foreground only" claim was superseded by measurement -------------
 
+def test_ramp_help_gives_the_largest_size_measured_in_game(capsys):
+    with pytest.raises(SystemExit):
+        C.main(["--help"])
+    out = capsys.readouterr().out
+    assert "524,288" in out and "64,000" not in out, out
+
+
 def test_with_ramp_help_no_longer_claims_the_game_runs_ONLY_in_the_foreground(capsys):
     """README (2026-08-30/09-20, MEASURED): unfocused/alt-tabbed-away costs nothing --
     only MINIMIZING the window stops the engine. `--with-ramp`'s own help still said

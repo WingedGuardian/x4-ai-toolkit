@@ -2602,10 +2602,10 @@ def cmd_harvest(pipe: str | None, timeout: float, out_file: str | None = None,
                 out=None, faction: str = "argon") -> int:
     """Ask the running engine EVERYTHING we can think to ask, in ONE connection.
 
-    WHY ONE COMMAND RATHER THAN A SESSION OF THEM. X4 executes only while it is in the
-    FOREGROUND, so every separate query costs the user an alt-tab. One connection means
-    they click in once. That is not a micro-optimisation: incremental probing is what
-    turns a five-minute answer into an evening.
+    WHY ONE COMMAND RATHER THAN A SESSION OF THEM. X4 answers only while its window is not
+    MINIMIZED (merely unfocused is fine, MEASURED), so the user has to leave the window alone
+    for as long as the questions last. One connection asks for that once. Incremental probing
+    is what turns a five-minute answer into an evening.
 
     WHY ENUMERATIONS RATHER THAN A QUESTION LIST. A list of questions can only return
     what somebody already thought to ask, and this channel's whole history is capability
@@ -3008,7 +3008,7 @@ def main(argv: list[str] | None = None) -> int:
                         help="MEASURE the message-size cap. An over-long message does "
                              "NOT truncate -- it TEARS THE PIPE DOWN, costing the whole "
                              "connection (F74, corrected 2026-08-29). Bounded below at "
-                             "64,000 bytes; the ceiling above that is unmeasured")
+                             "524,288 bytes; the ceiling above that is unmeasured")
     pm.add_argument("--pipe", help="pipe name (default: $X4_LIVE_PIPE or built-in)")
     pm.add_argument("--timeout", type=float, default=10.0, help=_TIMEOUT_HELP)
 

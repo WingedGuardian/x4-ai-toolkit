@@ -1054,13 +1054,15 @@ class LivePipe:
                 ):
                     raise LiveQueryDegraded(f"read failed: {exc}") from exc
             if time.monotonic() >= deadline:
+                minimized = game_is_minimized()
                 raise LiveQueryUnavailable(
                     f"the game connected to {self.path} but sent nothing within "
-                    f"{self.timeout:.0f}s. The mod IS loaded -- so this is the "
-                    f"game not EXECUTING, not a deployment problem. It is minimized in "
-                    f"exclusive fullscreen, or hung: the poller stops with the frame loop. "
-                    f"A PAUSED game is not a cause -- MEASURED 2026-09-13, it still answers."
-                    + _frame_loop_text(game_is_minimized())
+                    f"{self.timeout:.0f}s. The mod IS loaded, so this is not a deployment "
+                    f"problem."
+                    # Causes are guessed only while the window state is unknown; once measured,
+                    # the text below names it and must not be contradicted here.
+                    + (" The game is most likely minimized, or hung." if minimized is None else "")
+                    + _frame_loop_text(minimized)
                 )
             time.sleep(0.02)
 

@@ -409,6 +409,22 @@ def test_CONNECTED_THEN_SILENT_is_reported_as_not_executing_not_as_not_loaded():
         pipe.close()
 
 
+@pytest.mark.parametrize("minimized, wanted, unwanted", [
+    (True, "X4's window is MINIMIZED", "or hung"),
+    (False, "X4's window is NOT minimized", "It is minimized"),
+])
+def test_a_silent_game_is_explained_by_the_measured_window_state_only(
+        monkeypatch, minimized, wanted, unwanted):
+    monkeypatch.setattr(lp, "game_is_minimized", lambda: minimized)
+    pipe, _ = run(f"silent_{minimized}", behaviour="silent", timeout=0.3)
+    try:
+        with pytest.raises(LiveQueryUnavailable) as caught:
+            pipe.ask("ping")
+        assert wanted in str(caught.value) and unwanted not in str(caught.value), str(caught.value)
+    finally:
+        pipe.close()
+
+
 def test_the_two_silence_messages_are_actually_different():
     """Guards the pair above against a refactor that unifies the wording.
 
