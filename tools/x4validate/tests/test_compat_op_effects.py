@@ -254,3 +254,22 @@ def test_two_complete_files_defining_one_entry_still_name_the_winner(tmp_path):
     assert _live(world, "a", "b", vpath=_JOBS).xpath("//job[@id='new']/@n") == ["2"]
     row = _rows(_json(world)[1], "UNION-KEY")[0]
     assert row["winner"] == "b" and row["winner_qualified"] is True
+
+
+# --- a wipe needs an op that applied and a change that existed --------------------
+
+_GONE = _diff(f'<remove sel="{_ICE}"/>')
+_EDIT_INSIDE = _diff(f'<replace sel="{_ICE}/price/@average">7</replace>')
+
+
+def test_ops_that_matched_nothing_give_no_wipe_row(tmp_path):
+    world = _world(tmp_path, ("a", _GONE), ("b", _EDIT_INSIDE), ("c", _GONE))
+    rc, payload = _json(world)
+    assert _rows(payload, "SUBTREE") == [], payload["collisions"]
+    assert [(m["mod"], m["removed_by"]) for m in payload["removed_first"]] == [("b", "a")]
+    assert rc == 1, "the removal both a and c want is still a HARD row"
+
+
+def test_a_wipe_of_an_edit_that_applied_is_still_reported(tmp_path):
+    world = _world(tmp_path, ("b", _EDIT_INSIDE), ("c", _GONE))
+    assert [c["wiped_by"] for c in _rows(_json(world)[1], "SUBTREE")] == ["c"]

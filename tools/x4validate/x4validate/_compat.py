@@ -634,6 +634,8 @@ def _analyze_vpath(
     unmatched: dict[str, list[etree._Element]] = defaultdict(list)  # AN-10 candidates
     ops_at: dict[str, dict[str, list[etree._Element]]] = defaultdict(
         lambda: defaultdict(list))                    # folder -> {cid: [ops]} (AN-5)
+    #: Ops kept at their old base target for disclosure only: they changed nothing.
+    no_effect: set[tuple[str, int]] = set()
     ordered = sorted(mod_folders, key=lambda f: rank[f])
 
     read: list[tuple[str, etree._Element]] = []
@@ -800,6 +802,7 @@ def _analyze_vpath(
                     else:
                         # Keep the old base target solely to disclose an attempted edit
                         # after removal. It never becomes an applied op or a live winner.
+                        no_effect.add((folder, id(op)))
                         old = _resolve_op_targets(base_tree, sel) or []
                         cids = [cid for cid in old if any(
                             (r, i) < (rank[folder], idx) and (cid == removed or cid.startswith(removed + "/"))
@@ -1260,16 +1263,23 @@ def _analyze_vpath(
     # install: 184 raw pair-hits → 165 real clobbers, and the order filter
     # proved itself by correctly clearing ebi_m0_vro (its ws_ dependency on VRO
     # resolves, so it loads after the wipe it would otherwise be a victim of).
+    def changed_something(f: str, cid: str, *kinds: str) -> bool:
+        """False when every op of *f* on this node (of these *kinds*) matched nothing."""
+        return any((f, id(op)) not in no_effect and (not kinds or op.tag in kinds)
+                   for op in ops_at[f][cid])
+
     for a, amap in diff_targets.items():
         wipes = [cid for cid, tags in amap.items()
-                 if ("replace" in tags or "remove" in tags) and "/@" not in cid]
+                 if ("replace" in tags or "remove" in tags) and "/@" not in cid
+                 and changed_something(a, cid, "replace", "remove")]
         if not wipes:
             continue
         for b, bmap in diff_targets.items():
             if b == a or rank[a] < rank[b]:
                 continue
             hits = [(w, cb) for w in wipes for cb in bmap if cb.startswith(w + "/")
-                    and not (bmap[cb] == ["supply"] and w in bmap)]
+                    and not (bmap[cb] == ["supply"] and w in bmap)
+                    and changed_something(b, cb)]
             if hits:
                 w0, cb0 = hits[0]
                 # winner is deliberately EMPTY, exactly as NAME-CLASH is: for a
