@@ -256,10 +256,6 @@ def _print_file(fd: FileDiff, indent: str = "  ") -> None:
         print(f"{indent}- {path}")
 
 
-if __name__ == "__main__":
-    raise SystemExit(main())
-
-
 def _three_way(args) -> int:
     """Render a three-way classification. OLD = archived, NEW = current."""
     base = [Path(b) for b in args.base]
@@ -420,3 +416,7 @@ def _three_way(args) -> int:
               f"above). Exit is non-zero: a port cannot be called mechanical over "
               f"documents nobody read.")
     return 1 if (_bm or _ed or excluded) else 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

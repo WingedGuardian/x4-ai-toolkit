@@ -24,6 +24,8 @@ which is the entire point -- but only where a baseline exists for that document.
 Where it does not, the answer is UNKNOWN and must say so, never "removed".
 """
 
+import subprocess
+import sys
 from pathlib import Path
 
 from x4validate import _diffcli, _threeway
@@ -629,3 +631,11 @@ def test_both_sides_deleting_the_same_node_is_not_a_decision(tmp_path, capsys):
     cur = _mod(tmp_path, "cur", {"ice": {"price": "1"}})
     rc, out = _three_way_cli(capsys, base, arch, cur)
     assert rc == 0, out
+
+
+def test_the_module_form_runs_a_three_way_diff(tmp_path):
+    mod = str(_mod(tmp_path, "m", {"ore": {"price": "1"}}))
+    r = subprocess.run([sys.executable, "-m", "x4validate._diffcli", mod, mod, "--base", mod],
+                       capture_output=True, text=True, encoding="utf-8", timeout=60)
+    assert r.returncode == 0, r.stderr
+    assert "# three-way" in r.stdout
