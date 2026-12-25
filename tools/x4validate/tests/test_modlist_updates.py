@@ -524,3 +524,12 @@ def test_refresh_says_how_many_rows_it_skipped_as_checked_today(tmp_path, monkey
     assert "already checked today" not in capsys.readouterr().out
     _modlist.main(cli)
     assert "1 row(s) skipped: already checked today" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("command", [["source", "cool_mod", "local"], ["resolve", "cool_mod", "none"]])
+def test_a_mod_marked_as_not_on_nexus_loses_its_update_verdict(tmp_path, command):
+    regp = _one_pinned_row(tmp_path)
+    _stale_available(regp)
+    assert _modlist.main(["--registry", str(regp), *command]) == 0
+    assert "update" not in _registry.load_registry(regp)["mods"][0]["auto"]
+    assert "UPDATE AVAILABLE" not in (tmp_path / "WORKLIST.md").read_text(encoding="utf-8")

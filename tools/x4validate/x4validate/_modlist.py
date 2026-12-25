@@ -832,6 +832,7 @@ def cmd_resolve(args) -> int:
         h["verified_on"] = today.isoformat()
         a["classification"], a["settled"] = "off-nexus", "n/a — not distributed on Nexus"
         a.pop("candidates", None)
+        _clear_update(a)
         _registry.save_registry(reg, reg_path)
         _registry.write_dashboard(reg, _dash_path(reg_path))
         print(f"{args.id}: recorded as NOT on Nexus — it will not be searched again")
@@ -907,6 +908,7 @@ def cmd_source(args) -> int:
     h["verified_on"] = datetime.now(timezone.utc).date().isoformat()
     a["classification"], a["settled"] = "off-nexus", f"tracked via {args.source}"
     a.pop("candidates", None)
+    _clear_update(a)
     _registry.save_registry(reg, reg_path)
     _registry.write_dashboard(reg, _dash_path(reg_path))
     print(f"{args.id}: source = {args.source} (no longer searched on Nexus)")
