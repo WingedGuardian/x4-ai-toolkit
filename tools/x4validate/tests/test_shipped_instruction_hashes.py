@@ -83,6 +83,19 @@ def test_check_REPORTS_a_STRAY_row(tmp_path):
     assert len(bad) == 1 and "0" * 64 in bad[0], bad
 
 
+def test_write_without_a_release_tag_leaves_the_list_alone(tmp_path, capsys):
+    """A checkout without tags emptied the list, and only then said that nothing was checked."""
+    g = _gen()
+    _git(tmp_path, "init", "-q")
+    f = tmp_path / "scripts" / "shipped-instruction-hashes.txt"
+    f.parent.mkdir()
+    f.write_text("%s  CLAUDE.md  v1.0\n" % ("a" * 64), encoding="utf-8")
+    before = f.read_bytes()
+    assert g.main(["--write", "--repo", str(tmp_path)]) == 2
+    assert f.read_bytes() == before
+    assert "nothing was written" in capsys.readouterr().err
+
+
 def _tags():
     r = subprocess.run(["git", "-C", str(ROOT), "tag", "--list", "v[0-9]*"],
                        capture_output=True, text=True)
