@@ -396,14 +396,35 @@ def parse_log_text(text: str) -> ParsedLog:
     return ParsedLog(total=total, entries=entries, unclassified=unclassified)
 
 
-def parse_log(path: str | Path) -> ParsedLog:
+def decode_log(data: bytes) -> str:
+    """The engine writes UTF-8; a copy made with a PowerShell 5 redirect or `Out-File` is
+    UTF-16 with a byte-order mark, which read as UTF-8 matches no shape at all."""
+    if data.startswith((b"\xff\xfe", b"\xfe\xff")):
+        return data.decode("utf-16", errors="replace")
+    return data.decode("utf-8", errors="replace")
+
+
+def read_log(path: str | Path) -> tuple[str, str | None]:
+    """(text, why it could not be read or None). An empty or binary file is not a log
+    without errors: nothing in it was examined."""
     try:
-        text = Path(path).read_text(encoding="utf-8", errors="replace")
+        text = decode_log(Path(path).read_bytes())
     except OSError as exc:
+        return "", f"{type(exc).__name__}: {exc}"
+    if not text.strip():
+        return "", "the file is empty"
+    # Error lines beside zero bytes are kept: a crash can leave a zero-filled tail.
+    if "\0" in text and "[=ERROR=]" not in text:
+        return "", "it contains NUL bytes, so it is not a text log in UTF-8 or marked UTF-16"
+    return text, None
+
+
+def parse_log(path: str | Path) -> ParsedLog:
+    text, unreadable = read_log(path)
+    if unreadable is not None:
         # An unreadable log is a NON-ANSWER, not an empty one -- so it says so in
         # `unreadable`, which coverage_note() renders and consumers refuse on.
-        return ParsedLog(total=0, entries=[], unclassified=[],
-                         unreadable=f"{type(exc).__name__}: {exc}")
+        return ParsedLog(total=0, entries=[], unclassified=[], unreadable=unreadable)
     return parse_log_text(text)
 
 
@@ -420,5 +441,5 @@ def parse_debug_text(text: str) -> list[DebugError]:
 
 
 def parse_debug(path: str | Path) -> list[DebugError]:
-    return parse_debug_text(Path(path).read_text(encoding="utf-8", errors="replace")
+    return parse_debug_text(decode_log(Path(path).read_bytes())
                             if Path(path).is_file() else "")

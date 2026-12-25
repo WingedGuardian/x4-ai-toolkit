@@ -1,0 +1,77 @@
+"""x4debug: name what the engine named, compare only what it logs, and refuse a log it
+could not read.
+"""
+
+from __future__ import annotations
+
+import os
+
+import pytest
+
+from x4validate import _check, _debugcli
+
+_JOB = "[=ERROR=] 0.00 [JobEngine] No ship generated for JobID: '{}'. Probably invalid ship macro/group/ref definition."
+_MISS = "[=ERROR=] 0.00 No matching node for path '{}' in patch file 'extensions\\modA\\libraries\\wares'. Skipping node."
+_ONE = _MISS.format("//ware[@id='x']")
+
+
+def _log(tmp_path, data, name="debug.txt"):
+    path = tmp_path / name
+    path.write_bytes(data if isinstance(data, bytes) else data.encode("utf-8"))
+    return path
+
+
+def _run(capsys, *argv):
+    rc = _debugcli.main([str(a) for a in argv])
+    cap = capsys.readouterr()
+    return rc, cap.out, cap.err
+
+
+# --- a log nobody could read is no clean log --------------------------------------
+
+@pytest.mark.parametrize("encoding", ["utf-16", "utf-16-be"])
+def test_a_utf16_copy_of_the_log_is_read(tmp_path, capsys, encoding):
+    """What a PowerShell 5 redirect or Out-File writes."""
+    data = _ONE.encode(encoding)
+    if encoding == "utf-16-be":
+        data = b"\xfe\xff" + data
+    rc, out, _ = _run(capsys, "triage", _log(tmp_path, data))
+    assert rc == 0 and "1 [=ERROR=] line(s) read" in out and "modA" in out
+
+
+@pytest.mark.parametrize("data", [b"", b" \r\n", b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR",
+                                  _ONE.encode("utf-16-le")])
+@pytest.mark.parametrize("command", ["triage", "baseline"])
+def test_an_empty_or_binary_file_is_refused(tmp_path, capsys, data, command):
+    extra = ["--dest", tmp_path / "archive"] if command == "baseline" else []
+    rc, out, err = _run(capsys, command, _log(tmp_path, data), *extra)
+    assert rc == 2 and "could not be read" in err and "no [=ERROR=] lines" not in out
+    assert not (tmp_path / "archive").exists()
+
+
+def test_x4validate_debug_refuses_an_empty_log(tmp_path):
+    (tmp_path / "modA").mkdir()
+    report = _check.Report()
+    _check.check_debug_correlation(tmp_path / "modA", None, report, _log(tmp_path, b""))
+    assert report.degraded
+
+
+def test_error_lines_before_a_zero_filled_tail_are_still_read(tmp_path, capsys):
+    """A crash can leave the end of a log as zero bytes; its error lines are real."""
+    rc, out, _ = _run(capsys, "triage", _log(tmp_path, _ONE.encode() + b"\n" + bytes(64)))
+    assert rc == 0 and "1 [=ERROR=] line(s) read" in out
+
+
+@pytest.mark.parametrize("command", ["triage", "baseline"])
+def test_a_locked_log_is_refused_without_a_traceback(tmp_path, monkeypatch, capsys, command):
+    log = _log(tmp_path, _ONE)
+    real = type(log).read_bytes
+
+    def locked(self):
+        if self == log:
+            raise PermissionError(13, "in use by another process")
+        return real(self)
+    monkeypatch.setattr(type(log), "read_bytes", locked)
+    extra = ["--dest", tmp_path / "archive"] if command == "baseline" else []
+    rc, _, err = _run(capsys, command, log, *extra)
+    assert rc == 2 and "in use by another process" in err

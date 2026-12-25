@@ -281,7 +281,7 @@ def archive(log: Path, dest_dir: Path, config=None) -> Path:
         "sha256": hashlib.sha256(data).hexdigest(),
     }
     try:
-        text = out.read_text(encoding="utf-8", errors="replace")
+        text = _debuglog.decode_log(data)
         parsed = _debuglog.parse_log_text(text)
         cfg = config
         if cfg is None:
@@ -364,13 +364,21 @@ _SECTIONS = (
 )
 
 
+def _refuse_unreadable(log: Path, why: str) -> int:
+    print(f"x4debug: {log} could not be read ({why}) -- nothing was examined, so this is "
+          "not a clean log.", file=sys.stderr)
+    return 2
+
+
 def triage(log: Path, out=None) -> int:
     # Resolved at CALL time, not definition time: a default of `sys.stdout` binds
     # the stream that existed at import, so anything that later replaces it (a test
     # harness, a redirect) is written past rather than into. The bug is invisible in
     # normal use and makes the output untestable, which is worse.
     out = sys.stdout if out is None else out
-    text = log.read_text(encoding="utf-8", errors="replace")
+    text, unreadable = _debuglog.read_log(log)
+    if unreadable is not None:
+        return _refuse_unreadable(log, unreadable)
     parsed = _debuglog.parse_log_text(text)
     new_game = _is_new_game(text)
     mtime = datetime.fromtimestamp(log.stat().st_mtime)
@@ -492,6 +500,9 @@ def main(argv: list[str] | None = None) -> int:
         return triage(log)
 
     if args.cmd == "baseline":
+        _text, unreadable = _debuglog.read_log(log)
+        if unreadable is not None:
+            return _refuse_unreadable(log, unreadable)
         dest = Path(args.dest) if args.dest else _default_archive_dir()
         try:
             already = find_archived(log.read_bytes(), dest)
