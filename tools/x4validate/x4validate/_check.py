@@ -3731,7 +3731,7 @@ def validate(
     check_module_groups(mod_dir, runtime, report)  # runtime: a later mod's group is still real
     check_page_collisions(mod_dir, config, report)
     check_text_sanity(mod_dir, config, report)
-    check_identity_values(mod_dir, config, report)
+    check_identity_values(mod_dir, runtime, report)  # runtime: a later mod's race is still real
     check_engine_connection_tags(mod_dir, config, report)
     check_variant_consistency(mod_dir, config, report)
     check_exprlint(mod_dir, config, report)  # cheap, always-on: expression-grammar heuristic
