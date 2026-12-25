@@ -122,3 +122,21 @@ def test_a_class_no_entity_has_is_refused_with_the_stored_ones(ask, argv):
     assert rc == 2 and "0 " not in out
     assert "nosuchclass" in err and "engine" in err
     assert ask(*argv, "--class", "engine")[0] == 0
+
+
+# --- hints ------------------------------------------------------------------------
+
+def test_the_largest_origins_are_ordered_by_what_they_set(ask):
+    _, _, err = ask("diff-mod", "no_such_mod")
+    assert err.index("base") < err.index("aaa_setter"), err
+
+
+def test_a_property_in_the_wrong_case_suggests_the_stored_spelling(ask):
+    rc, _, err = ask("attr", "macro", "Thrust.Forward")
+    assert rc == 1 and "did you mean 'thrust.forward'" in err
+
+
+def test_an_empty_sql_result_says_so_beside_the_data(ask):
+    rc, out, err = ask("sql", "select * from entities where kind='Macro'")
+    assert rc == 0 and out == "" and "0 row(s)" in err
+    assert "row(s)" not in ask("sql", "select count(*) from entities")[2]

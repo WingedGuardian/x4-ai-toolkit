@@ -618,6 +618,11 @@ def _prop_suggestions(con, kind: str, prop: str, limit: int = 3) -> list[str]:
                     "WHERE e.kind=? AND a.prop=? LIMIT 1", (kind, cand)).fetchone()
     if r is not None:
         out.append(cand)
+    # The same key in another case is the closest guess, so it comes before keys that
+    # merely end alike (`Hull.Max` suggested `cargo.max` and never `hull.max`).
+    out += [p for (p,) in con.execute(
+        "SELECT DISTINCT a.prop FROM attrs a JOIN entities e ON e.id=a.entity_id "
+        "WHERE e.kind=? AND a.prop = ? COLLATE NOCASE", (kind, prop)) if p not in out]
     # last-segment match catches the other half of the guesses (`max` for `hull.max`)
     tail = prop.rsplit(".", 1)[-1]
     for (p,) in con.execute(
@@ -1010,8 +1015,8 @@ def _reject_unknown_origin(con, folder: str) -> bool:
     A mod the store merged is a real name even when no stored value is its own: one that
     only removes nodes, or only patches files the store does not index.
     """
-    have = [r[0] for r in con.execute(
-        "SELECT DISTINCT origin FROM attrs ORDER BY origin").fetchall() if r[0]]
+    have = [r[0] for r in con.execute("SELECT origin, COUNT(*) FROM attrs GROUP BY origin "
+                                      "ORDER BY 2 DESC, 1").fetchall() if r[0]]
     if folder in have or con.execute("SELECT 1 FROM mods WHERE folder=?", (folder,)).fetchone():
         return False
     print(f"{folder!r} is neither a stored origin nor an active mod, so '0 values won' would "
@@ -1021,7 +1026,7 @@ def _reject_unknown_origin(con, folder: str) -> bool:
         print("  did you mean: " + ", ".join(sorted(near)[:8]), file=sys.stderr)
     else:
         print(f"  {len(have)} stored origin(s); the largest are: "
-              + ", ".join(sorted(have)[:8]), file=sys.stderr)
+              + ", ".join(have[:8]), file=sys.stderr)
     return True
 
 
@@ -1077,6 +1082,10 @@ def _cmd_sql(con, args) -> int:
         return 0
     for r in rows:
         print("\t".join(tsv_cell(v) for v in r))
+    if not rows:
+        # On stderr, so the data stays empty for a pipe while a reader sees it ran.
+        print("0 row(s). Stored kinds, classes and property keys are case-sensitive in SQL.",
+              file=sys.stderr)
     return 0
 
 
