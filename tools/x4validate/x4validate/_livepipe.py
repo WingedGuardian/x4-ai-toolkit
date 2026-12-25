@@ -328,6 +328,19 @@ def encode_command(seq: int, verb: str, args: tuple[str, ...] = ()) -> str:
     return "\t".join((CMD_TAG, str(PROTO), str(seq), verb, *args))
 
 
+def encode_request(seq: int, verb: str, args: tuple[str, ...] = ()) -> bytes:
+    """The bytes of one request, or `LiveRequestTooLarge` when they exceed MAX_REQUEST_BYTES."""
+    encoded = encode_command(seq, verb, args).encode("utf-8")
+    if len(encoded) > MAX_REQUEST_BYTES:
+        raise LiveRequestTooLarge(
+            f"refusing to send a {len(encoded)}-byte request for verb {verb!r}: the "
+            f"request-size cap is {MAX_REQUEST_BYTES} bytes. A larger request tears the "
+            f"pipe down on the game side (MEASURED teardown in (1997, 3998]); split it "
+            f"into smaller calls."
+        )
+    return encoded
+
+
 @dataclass(frozen=True)
 class Reply:
     """One decoded, self-checked reply. Reaching here means all 8 clauses passed."""
@@ -1041,17 +1054,9 @@ class LivePipe:
         if not self._connected:
             self.wait_for_game()
         self._seq += 1
-        msg = encode_command(self._seq, verb, tuple(args))
-        encoded = msg.encode("utf-8")
         # CRASH CONTAINMENT: refuse an over-long request BEFORE writing it. The write is
         # what tears the pipe down (MAX_REQUEST_BYTES), so this must precede WriteFile.
-        if len(encoded) > MAX_REQUEST_BYTES:
-            raise LiveRequestTooLarge(
-                f"refusing to send a {len(encoded)}-byte request for verb {verb!r}: the "
-                f"request-size cap is {MAX_REQUEST_BYTES} bytes. A larger request tears the "
-                f"pipe down on the game side (MEASURED teardown in (1997, 3998]); split it "
-                f"into smaller calls."
-            )
+        encoded = encode_request(self._seq, verb, tuple(args))
         try:
             win32file.WriteFile(self._h, encoded)
         except Exception as exc:

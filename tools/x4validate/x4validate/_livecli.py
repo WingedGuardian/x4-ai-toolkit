@@ -1530,6 +1530,13 @@ def cmd_query(verb: str, args: list[str], pipe: str | None, timeout: float,
         return _fmt_rc(_FFI_DISABLED_MSG, 2)
     from . import _livepipe
 
+    # The arguments are typed by a person, so one that cannot be sent is a bad argument and
+    # not the client bug LiveRequestTooLarge is loud about.
+    try:
+        _livepipe.encode_request(1, verb, tuple(args))
+    except ValueError as exc:
+        return _fmt_rc(f"query: {exc}", 2)
+
     with _live_open(pipe, timeout) as lp:
         path = lp.path
         r = lp.ask(verb, *args)

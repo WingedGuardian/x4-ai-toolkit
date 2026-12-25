@@ -1566,6 +1566,14 @@ def test_query_still_passes_a_READ_verb_through(monkeypatch, capsys):
     assert pipe.asks == [("ping", ())]
 
 
+@pytest.mark.parametrize("arg, said", [("x" * 2000, "request-size cap"), ("a\tb", "frame separator"),
+                                       ("a\nb", "frame separator")])
+def test_query_REFUSES_an_argument_that_cannot_be_sent_BEFORE_opening_the_pipe(monkeypatch, capsys, arg, said):
+    _never_open(monkeypatch)
+    assert C.main(["query", "component", "1ULL", arg]) == 2
+    assert said in capsys.readouterr().err
+
+
 @pytest.mark.parametrize("status,rc", [("OK", 0), ("ERR", 1)])
 def test_pausestate_exit_code_follows_the_engine_answer(status, rc, monkeypatch, capsys):
     pipe = _WritePipe(status, "paused=false owner=none build=deadbeef\trunning")
