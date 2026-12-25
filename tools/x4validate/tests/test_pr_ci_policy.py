@@ -32,6 +32,10 @@ def test_full_platform_gates_and_original_check_order_are_retained():
     jobs = data["jobs"]
     matrix = jobs["tests"]["strategy"]
     assert matrix["max-parallel"] == 2 and matrix["fail-fast"] is False
+    # every job matrix is capped, so one push cannot take the account's whole pool of runners
+    uncapped = [name for name, job in jobs.items()
+                if "matrix" in job.get("strategy", {}) and not 1 <= job["strategy"].get("max-parallel", 0) <= 4]
+    assert not uncapped, uncapped
     assert {(r["os"],r["experimental"]) for r in matrix["matrix"]["include"]} == {("windows-latest",False),("ubuntu-latest",False)}
     # 4.1 split four checks out of `tests` into their own jobs; the full gate depends on every one
     full_jobs = ["tests", "cold-clone", "cold-archive", "installed-copy", "hook-mutation"]
