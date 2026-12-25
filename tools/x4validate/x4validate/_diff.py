@@ -56,7 +56,7 @@ def uncompared_vpaths(dirs: list[Path]) -> set[str]:
     read is not listed itself; one the reader skips (a version catalog) is."""
     out: set[str] = set()
     for d in dirs:
-        read = {MANIFEST} | mod_xml_vpaths(d).keys()
+        read = {MANIFEST} | {v for v in mod_xml_vpaths(d) if not v.endswith(IGNORED_SUFFIXES)}
         for cat in _cat._iter_mod_cats(d):
             read |= {cat.name.lower(), cat.with_suffix(".dat").name.lower()}
         out |= {f.relative_to(d).as_posix().lower() for f in d.rglob("*") if f.is_file()} - read

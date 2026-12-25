@@ -639,3 +639,26 @@ def test_the_module_form_runs_a_three_way_diff(tmp_path):
                        capture_output=True, text=True, encoding="utf-8", timeout=60)
     assert r.returncode == 0, r.stderr
     assert "# three-way" in r.stdout
+
+
+def _script(root: Path, body: str) -> Path:
+    return _add_doc(root, "md/x.xml", f"<mdscript name='x'><actions>{body}</actions></mdscript>")
+
+
+_IF = "<do_if value='1'><set_value name='a' exact='{}'/></do_if>"
+
+
+def test_a_sibling_added_upstream_does_not_read_as_a_deletion(tmp_path, capsys):
+    """The first <do_if> is keyed `do_if` alone and `do_if#0` beside another one."""
+    base, arch = _script(tmp_path / "base", _IF.format(5)), _script(tmp_path / "arch", _IF.format(9))
+    cur = _script(tmp_path / "cur", _IF.format(5) + "<do_if value='2'/>")
+    rc, out = _three_way_cli(capsys, base, arch, cur)
+    assert rc == 0 and "upstream deleted" not in out, out
+
+
+def test_a_deleted_sibling_known_only_by_position_is_a_decision_that_says_so(tmp_path, capsys):
+    base = _script(tmp_path / "base", "<p v='1'/><p v='2'/>")
+    arch = _script(tmp_path / "arch", "<p v='9'/><p v='2'/>")
+    cur = _script(tmp_path / "cur", "<p v='1'/>")
+    rc, out = _three_way_cli(capsys, base, arch, cur)
+    assert rc == 1 and "which one is not known" in out, out

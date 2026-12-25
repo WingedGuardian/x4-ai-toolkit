@@ -38,6 +38,7 @@ excluded from every verdict, counted rather than quietly dropped.
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -243,6 +244,15 @@ def _join_keys(vmap: dict[str, str], ids: set[str], label: str,
     return out
 
 
+#: A key that ends in a position among same-tag siblings.
+_POSITION = re.compile(r"(.+)#\d+")
+
+
+def _by_position(node: str, deletions: _diff.FileDiff) -> bool:
+    """Was *node* lost only as a position (`p#1`)? Which sibling went is then unknown."""
+    return any(_POSITION.fullmatch(n) and _inside_any(node, {n}) for n in deletions.nodes_removed)
+
+
 def _inside_any(node: str, removed: set[str]) -> bool:
     """Is *node*, or a node it sits inside, in *removed*?
 
@@ -255,6 +265,11 @@ def _inside_any(node: str, removed: set[str]) -> bool:
 def _edits_inside(edits: _diff.FileDiff, deletions: _diff.FileDiff) -> dict[str, str]:
     """{node: what was done to it} for every edit in *edits* to a node *deletions* removed."""
     removed = set(deletions.nodes_removed)
+    # An element without an identifying attribute is keyed by its position once it has a
+    # sibling of the same tag (`do_if` becomes `do_if#0`), so adding a sibling is no deletion.
+    first_of = {m[1] for n in deletions.nodes_added if (m := _POSITION.fullmatch(n))}
+    renumbered = removed & first_of
+    removed = {n for n in removed if not _inside_any(n, renumbered)}
     if not removed:
         return {}
     attrs: dict[str, list[str]] = {}
@@ -360,16 +375,15 @@ def three_way(base: Path | list[Path], archived: Path, current: Path) -> ThreeWa
                 r.edited_and_deleted.append(EditedAndDeleted(
                     vpath, "", f"the author made {fd.weight} change(s), upstream deleted the file"))
         elif key in u_compared:
-            for node, did in sorted(_edits_inside(fd, u_compared[key]).items()):
-                r.edited_and_deleted.append(EditedAndDeleted(
-                    vpath, node, f"the author {did}, upstream deleted it"
-                    if did.startswith("changed") else
-                    f"the author {did}, upstream deleted what it sits in"))
-            for node, did in sorted(_edits_inside(u_compared[key], fd).items()):
-                r.edited_and_deleted.append(EditedAndDeleted(
-                    vpath, node, f"upstream {did}, the author deleted it"
-                    if did.startswith("changed") else
-                    f"upstream {did}, the author deleted what it sits in"))
+            for editor, deleter, edits, deletions in (
+                    ("the author", "upstream", fd, u_compared[key]),
+                    ("upstream", "the author", u_compared[key], fd)):
+                for node, did in sorted(_edits_inside(edits, deletions).items()):
+                    lost = ("deleted one of these same-tag siblings, and which one is not known"
+                            if _by_position(node, deletions) else
+                            "deleted it" if did.startswith("changed") else "deleted what it sits in")
+                    r.edited_and_deleted.append(EditedAndDeleted(
+                        vpath, node, f"{editor} {did}, {deleter} {lost}"))
 
     for key in sorted(a_idx.keys() | u_idx.keys()):
         joinkey, node, attr = key

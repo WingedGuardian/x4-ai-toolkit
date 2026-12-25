@@ -520,3 +520,11 @@ def test_exit_0_is_not_described_as_every_file_compared(capsys):
         _diffcli.main(["--help"])
     text = " ".join(capsys.readouterr().out.split())
     assert "0 every XML file compared" in text and "0 every file compared" not in text
+
+
+def test_a_packed_schema_file_is_counted_as_not_compared(tmp_path, capsys):
+    old, new = _mod(tmp_path, "old"), _mod(tmp_path, "new")
+    (new / "ext_01.cat").write_text("libraries/w.xsd 3 0 900150983cd24fb0d6963f7d28e17f72\n", encoding="utf-8")
+    (new / "ext_01.dat").write_bytes(b"abc")
+    _rc, out = _run(capsys, old, new)
+    assert "not compared: 1 file(s) that are not XML (1 .xsd)" in out, out
