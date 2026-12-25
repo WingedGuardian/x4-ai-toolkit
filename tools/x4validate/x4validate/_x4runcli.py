@@ -1,8 +1,9 @@
 r"""`x4run` -- start X4 through Steam, run a command, close X4 again (the command line).
 
-THE DRIVER HAS BEEN RUN AGAINST THE REAL GAME ONCE (2026-11-25, menu only, no save loaded):
-treat every result as unverified. Every test drives `main()` with a scripted fake in place of
-the process runner. A loaded world and the terminate step have never run against the game.
+ONLY `--mode load-save` HAS RUN AGAINST THE REAL GAME END TO END (since 2026-12-05; before that,
+one menu-only run on 2026-11-25). The other modes and the terminate step never have: treat their
+results as unverified. Every test drives `main()` with a scripted fake in place of the process
+runner.
 
 This module is the command line ONLY: argument handling, the approval record's assembly, the
 mapping of outcomes to exit codes and the wording. The logic (preflight, start, the close

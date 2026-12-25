@@ -1,10 +1,10 @@
 # x4run: start X4, run a check, close X4
 
-> **Status: built and tested offline, then run against the real game ONCE (2026-11-25, a
-> menu-only measuring run with no save loaded: start, observe, close; see "Measured" below).
-> Treat it as having a track record of one.** Tests fake Steam and X4 process operations.
-> A run with a loaded world
-> (build step 3) has never happened and needs its own approval.
+> **Status: only `--mode load-save` has run against the real game end to end** (since
+> 2026-12-05: load a named save, confirm the world runs, run a check, close), after one
+> menu-only measuring run on 2026-11-25; see "Measured" below. It is a handful of runs on one
+> machine. The other modes and the terminate fallback have never run, so treat their results as
+> unverified. Tests fake Steam and X4 process operations. Every launch needs its own approval.
 
 `x4run` is a command line (`x4validate/_x4run.py` holds the logic, `_x4runcli.py` the command
 line) that is meant to run one whole cycle without a person at the keyboard: ask Steam to
@@ -320,9 +320,9 @@ Otherwise it says `SETA requested, not observed`, or `SETA not started: <why>` (
 that was already on is left alone. Just before the close, x4run stops the SETA it started; closing the game would
 end it anyway. Every step is journaled in `startup-loads/<run>/seta.jsonl`.
 
-Limits: needs the composed automation helper (the startup save-load capability already does). MEASURED once,
+Limits: needs the composed automation helper (the startup save-load capability already does). MEASURED
 2026-12-05 (one approved run, one save): game time went from 1.00 to 5.99 times real time, stayed on through a
-pause and unpause (6.00 after), and the stop turned it off. The ramp-up time and whether results are the same with
+pause and unpause (6.00 after), and the stop turned it off; two runs on 2026-12-06 measured 6.01 and 5.92. The ramp-up time and whether results are the same with
 and without SETA are NOT measured. Do not use a SETA run for combat or balance conclusions until a with/without
 comparison exists.
 
@@ -465,6 +465,8 @@ as the command; `window-close` ended the game with the world loaded in 13 s and 
 byte-identical afterwards both times (no autosave appeared or changed in it); the helper was restored 24 of 24
 and the queue slots released. The 21:17 run on `save_009` was refused by the game's own load menu after a full launch
 (a save whose extensions the game would refuse); the pre-launch extension check now catches that first.
+Two more load-save runs with `--seta` on 2026-12-06 also reached a running world: their journals record a rate of
+1.00 before SETA, 6.01 and 5.92 with it, and SETA stopped before the close.
 
 **Unmeasured (every item is a guess until a later run):**
 
