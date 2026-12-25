@@ -1234,9 +1234,9 @@ def cmd_search(args) -> int:
         row["installed_evidence"] = "registry" if marks is not None else "not_checked"
     result["installed_evidence"] = "registry" if marks is not None else "not_checked"
     result["registry"] = ({"status": "checked", "active_mods": marks["active"],
-                           "active_without_nexus_id": marks["unidentified"],
-                           "installed_mods_scanned": marks["ingested"]}
+                           "active_without_nexus_id": marks["unidentified"]}
                           if marks is not None else {"status": "unavailable", "reason": why})
+    result["installed_mods_scanned"] = marks["ingested"] if marks is not None else None
     result["coverage"] = list(SEARCH_COVERAGE)
     if args.json:
         print(json.dumps(result, ensure_ascii=False))

@@ -356,7 +356,7 @@ def test_search_verify_and_the_worklist_say_when_the_installed_mods_were_scanned
     cli = ("--registry", str(regp))
     assert "2026-11-14T04:00Z" in _run(capsys, *cli, "search", "x")[1]
     doc = json.loads(_run(capsys, *cli, "search", "x", "--json")[1])
-    assert doc["registry"]["installed_mods_scanned"] == "2026-11-14T04:00Z"
+    assert doc["installed_mods_scanned"] == "2026-11-14T04:00Z"
     assert "2026-11-14T04:00Z" in _run(capsys, *cli, "verify")[1]
     _run(capsys, *cli, "dashboard")
     assert "2026-11-14T04:00Z" in (regp.parent / "WORKLIST.md").read_text(encoding="utf-8")
