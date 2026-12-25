@@ -71,3 +71,18 @@ def test_grep_below_a_pattern_that_reaches_every_depth_is_denied(tmp_path, game,
     repo = repository(tmp_path, pattern)
     decision, reason = search(game, path=repo / "_reports" / "run")
     assert decision == "deny" and "git-ignored" in reason
+
+
+@pytest.mark.parametrize("folder", ["", "sub"])
+def test_a_search_with_no_path_outside_the_game_is_not_told_about_extensions(tmp_path, game, folder):
+    cwd = tmp_path / "project" / folder
+    cwd.mkdir(parents=True)
+    assert search(game, cwd=cwd) == ("allow", "")
+
+
+def test_a_search_with_no_path_is_warned_where_mods_are_in_reach(game):
+    decision, text = search(game, cwd=game)
+    assert decision == "advise" and "names no path" in text and "whole extensions/ folder" in text
+    assert search(game, cwd=game / "extensions" / "packedmod")[0] == "advise"
+    # The host did not say where the search runs, so nothing rules the mods out.
+    assert search(game)[0] == "advise"

@@ -134,24 +134,25 @@ ign_note() {
 }
 
 # NO PATH AT ALL is the BROADEST search, not the narrowest. Grep/Glob without `path`
-# search the cwd -- and the cwd for this project IS the game root, a strict superset
-# of extensions/. This exited silently while a narrower search rooted INSIDE
-# extensions/ advised, so coverage was inverted with respect to breadth. MEASURED over
-# 26 transcripts / 397 Grep+Glob calls: 6 no-path and 4 above-extensions, all
-# unguarded, against 15 that fired.
-if [ -z "$FP" ]; then
-  advise "$(ign_note)PARTIAL ANSWER: this search names no path, so it runs from the working directory -- which here contains the whole extensions/ folder. A text search reads LOOSE files only, so mods shipping .cat archives are invisible and a 'no matches' means 'not found in the loose subset', NOT 'absent'. Use _scan.iter_corpus_xml (packed-inclusive) for a corpus sweep, or confirm you want the loose-only view."
-fi
+# search the cwd, which in a game-root session is a strict superset of extensions/.
+# The payload's cwd is judged below as a named path is; only a payload without one keeps
+# the warning, since nothing then says the mods are out of reach. This exited silently
+# while a narrower search rooted INSIDE extensions/ advised, so coverage was inverted with
+# respect to breadth. MEASURED over 26 transcripts / 397 Grep+Glob calls: 6 no-path and
+# 4 above-extensions, all unguarded, against 15 that fired.
+NO_PATH="PARTIAL ANSWER: this search names no path, so it runs from the working directory -- which here contains the whole extensions/ folder. A text search reads LOOSE files only, so mods shipping .cat archives are invisible and a 'no matches' means 'not found in the loose subset', NOT 'absent'. Use _scan.iter_corpus_xml (packed-inclusive) for a corpus sweep, or confirm you want the loose-only view."
+[ -z "$ROOT" ] && advise "$(ign_note)$NO_PATH"
 
 # Pure-string prefilter first: the overwhelming majority of searches are nowhere near the
 # game folder, and they must not pay for a filesystem probe.
-nFP="$(x4_norm "$FP")"; nFP="${nFP%/}"
+nFP="$(x4_norm "$ROOT")"; nFP="${nFP%/}"
 nEXT="$(x4_norm "$X4_EXTENSIONS")"; nEXT="${nEXT%/}"
 # A search root that CONTAINS extensions/ (the game root, or any ancestor) covers a
 # strict superset of it -- including every packed mod -- and was exiting silently
 # while the subset advised.
 case "$nEXT" in
   "$nFP"/*)
+    [ -z "$FP" ] && advise "$(ign_note)$NO_PATH"
     advise "$(ign_note)PARTIAL ANSWER: this search is rooted ABOVE the extensions/ folder, so it covers every installed mod -- and a text search reads LOOSE files only. Mods shipping .cat archives are invisible to it, so a 'no matches' here means 'not found in the loose subset', NOT 'absent'. Use _scan.iter_corpus_xml (packed-inclusive) for a corpus sweep, or confirm you want the loose-only view."
     ;;
 esac
@@ -160,8 +161,7 @@ case "$nFP" in
   *) exit 0 ;;
 esac
 
-F="${FP//"$BS"//}"
-[ -d "$F" ] || exit 0            # a single file is not a survey
+[ -d "$R" ] || exit 0            # a single file is not a survey
 
 if [ "$nFP" = "$nEXT" ]; then
   advise "PARTIAL ANSWER: a search rooted at the whole extensions/ folder reads LOOSE files only. Mods that ship .cat archives are invisible to it, so a 'no matches' here means 'not found in the loose subset', NOT 'absent'. Use _scan.iter_corpus_xml (packed-inclusive) for a corpus sweep, or confirm you want the loose-only view."
