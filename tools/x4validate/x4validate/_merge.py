@@ -1949,7 +1949,7 @@ def build_effective(
 #: English file when the layer ships it, else the language-neutral one, never both.
 #: MEASURED 2026-12-25 from one game log (9.00): 114 mods have a t-file open logged, each exactly one of
 #: the two (52 English, 62 neutral); of the mods that ship BOTH as loose files, 21 of 21 show only the
-#: English file opened. Packed t-files leave no such line, so they are not in that count.
+#: English file opened. The line is logged for files inside a mod's catalog as well as for loose ones.
 LANGUAGE_VPATHS = ("t/0001-l044.xml", "t/0001.xml")
 
 
