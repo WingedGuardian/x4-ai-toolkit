@@ -2651,6 +2651,8 @@ def cmd_harvest(pipe: str | None, timeout: float, out_file: str | None = None,
                 elif f.startswith("sectorid="):
                     sector = f.split("=", 1)[1]
         print(f"  player       ship={ship_id} sector={sector!r}", file=out)
+        if ship_id == "0ULL":
+            ship_id = None      # on foot: the helper answers the null id and never issues it
 
         # 5. A complete galaxy-wide station census. Doubles as the end-to-end proof
         #    that the channel still works at this build, and supplies a STATION id --
