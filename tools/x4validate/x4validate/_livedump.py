@@ -113,10 +113,13 @@ def game_is_running() -> bool | None:
     Only ever used to make a message more specific. The stub is detected from the
     file's CONTENT, so this never decides an outcome; if it did, a machine where the
     process query fails would silently change which answer the tool gives.
+
+    `errors="replace"`: tasklist prints localised text in the console code page. A strict
+    decode of a byte Python's encoding lacks leaves `stdout` None and crashes the caller.
     """
     try:
         out = subprocess.run(["tasklist", "/FI", "IMAGENAME eq X4.exe"],
-                             capture_output=True, text=True, timeout=15)
+                             capture_output=True, text=True, errors="replace", timeout=15)
     except (OSError, subprocess.SubprocessError):
         # silent-ok: the THIRD state is the channel. This never decides an outcome --
         # the stub is detected from file content -- so a failed process query returns
@@ -141,7 +144,7 @@ def game_pids() -> list[int] | None:
     """
     try:
         out = subprocess.run(["tasklist", "/FI", "IMAGENAME eq X4.exe", "/FO", "CSV", "/NH"],
-                             capture_output=True, text=True, timeout=15)
+                             capture_output=True, text=True, errors="replace", timeout=15)
     except (OSError, subprocess.SubprocessError):
         # silent-ok: the THIRD state is the channel, exactly as in `game_is_running` above.
         return None
