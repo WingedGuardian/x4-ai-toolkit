@@ -124,7 +124,16 @@ def cmd_extensions(path: str | None, scope: str, out=None) -> int:
     enabled = [e for e in mods if e.get("enabled") == "true"]
     assert len(ego) + len(mods) == len(ext)
 
-    print(f"engine extension list ({len(ext)} entries)", file=out)
+    # The probe caps its own list and declares the cut: EXT_TRUNCATED <omitted> <total>.
+    # The names it left out are not in the dump, so nothing can be said about them.
+    cut = d.one("EXT_TRUNCATED")
+    if cut:
+        omitted, listed_by_engine = (cut[1:3] + ["?", "?"])[:2]
+        print(f"engine extension list ({len(ext)} of {listed_by_engine} entries)", file=out)
+        print(f"  !! CUT by the in-game probe: {omitted} more entries are not in this dump, "
+              "so this comparison is INCOMPLETE", file=out)
+    else:
+        print(f"engine extension list ({len(ext)} entries)", file=out)
     print(f"  Egosoft extensions   {len(ego):>4}", file=out)
     print(f"  mods                 {len(mods):>4}  "
           f"({len(enabled)} enabled, {len(mods) - len(enabled)} disabled)", file=out)
@@ -165,11 +174,13 @@ def cmd_extensions(path: str | None, scope: str, out=None) -> int:
     if left_out:
         print(f"\n    NOT LOADED by our model of the engine: {left_out}", file=out)
     if only_ours:
-        print(f"\n    our registry listed, the engine did not ({len(only_ours)}):",
+        print(f"\n    UNKNOWN - not in the part of the engine's list that was written; the cut "
+              f"may have removed them ({len(only_ours)}):" if cut else
+              f"\n    our registry listed, the engine did not ({len(only_ours)}):",
               file=out)
         for i in only_ours:
-            print(f"      - {i}", file=out)
-    if not only_engine and not only_ours:
+            print(f"      {'?' if cut else '-'} {i}", file=out)
+    if not only_engine and not only_ours and not cut:
         print("    membership agrees item by item, not merely in total.", file=out)
 
     print(f"\n  Egosoft extensions the engine listed ({len(ego)}):", file=out)
@@ -180,6 +191,8 @@ def cmd_extensions(path: str | None, scope: str, out=None) -> int:
     print("  is what the UI enumerates. Resolve one of its macros to settle that.",
           file=out)
 
+    if cut and not only_engine:
+        return 3
     return 1 if (only_engine or only_ours) else 0
 
 
