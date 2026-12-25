@@ -87,6 +87,24 @@ def test_expired_review_refuses_no_capture_retry(tmp_path,monkeypatch):
     assert len(clips.executed)==1 and not b.sent
 
 
+@pytest.mark.parametrize('sent,expected',[(2,'INPUT_OBSERVED'),(1,'INPUT_UNCERTAIN'),(0,'INPUT_UNCERTAIN'),
+                                          ('error','INPUT_UNCERTAIN'),('focus-lost','INPUT_NOT_SENT')])
+def test_choice_status_and_journal_follow_the_input_receipt(tmp_path,monkeypatch,sent,expected):
+    p,e,c,clips,b=setup(tmp_path,monkeypatch);r=p.capture('one');review(p,c,r)
+    if sent=='focus-lost':
+        checked=e._preflight
+        def then_lose_focus(*args):
+            seen=checked(*args)
+            if any(t['journal'] for t in e.tickets.values()):b.bad=True     # after prepare, just before the send
+            return seen
+        monkeypatch.setattr(e,'_preflight',then_lose_focus)
+    else:b.n=sent
+    value=p.choose(r['token'])
+    assert value['status']==expected==p.status(r['token'])['stage']
+    assert (p.root/(r['token']+'-'+expected.lower()+'.json')).is_file()
+    assert b.sent==([] if sent=='focus-lost' else [2])
+
+
 def test_partial_input_explicit_owned_release_only(tmp_path,monkeypatch):
     p,e,c,clips,b=setup(tmp_path,monkeypatch);r=p.capture('one');review(p,c,r);b.n=1
     result=p.choose(r['token']);assert result['receipt']['status']=='unknown' and b.released==[]
