@@ -192,8 +192,9 @@ mod — in about a second.
 cd tools/basex
 bash build-corpus.sh        # one-off index of every file AS WRITTEN
 bash build-effective.sh     # one-off index of the merged, live tree
-uv run python ask.py attr drag          # every value this attribute takes
-uv run python ask.py refs turret_x --db x4eff   # who references it, in the LIVE tree
+cd ../x4validate            # ask from here: ask.py needs this folder's Python environment
+uv run python ../basex/ask.py attr roomtype              # every value this attribute takes
+uv run python ../basex/ask.py refs turret_x --db x4eff   # who references it, in the LIVE tree
 ```
 
 Use it for the questions a grep cannot answer honestly: *what values does this attribute take across
