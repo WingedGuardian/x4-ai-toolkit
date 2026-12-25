@@ -92,9 +92,22 @@ def _hash_content(reference: Path, extensions: Path) -> str:
 ENGINE_EXTRA = {"x4eff": (HERE / "build-effective.py",)}
 
 
+#: The code that decides what `x4raw` holds: which packed files are extracted (stage.py, and
+#: the package's catalog reader and mod list) and which folders are added (build-corpus.sh).
+#: x4raw holds files as written, so its engine axis is THIS list and not the merge code:
+#: a merge fix does not change it. `_merge.py` is left out for that reason, although
+#: stage.py asks it one question (which DLC exist only packed).
+RAW_SCRIPTS = (HERE / "stage.py", HERE / "build-corpus.sh")
+RAW_PACKAGE_SOURCES = ("_cat.py", "_registry.py")
+
+
 def _engine_for(engine_dir: Path, db: str) -> str:
-    base = _hash_engine(engine_dir)
-    extra = ENGINE_EXTRA.get(db, ())
+    if db == "x4raw":
+        base = _core().hash_engine(engine_dir, RAW_PACKAGE_SOURCES)
+        extra = RAW_SCRIPTS
+    else:
+        base = _hash_engine(engine_dir)
+        extra = ENGINE_EXTRA.get(db, ())
     if not extra:
         return base
     h = hashlib.sha256(base.encode())
@@ -225,6 +238,10 @@ def check(coverage_path: Path, reference: Path, extensions: Path,
     if db in ENGINE_DEPENDENT and stored.get("engine") != now["engine"]:
         reasons.append("engine changed: the merge code that produced this tree has "
                        "been edited, so the SAME inputs would now merge differently")
+    if db == "x4raw" and stored.get("engine") != now["engine"]:
+        reasons.append("build code changed: the code that chooses which files x4raw holds "
+                       "was edited since this index was stamped, or the stamp is older "
+                       "than the tracking of that code")
     return Verdict(not reasons, reasons, db)
 
 

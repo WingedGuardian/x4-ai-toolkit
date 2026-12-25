@@ -134,7 +134,7 @@ So every index carries a **two-axis fingerprint**:
 | axis | covers | why it must be separate |
 |---|---|---|
 | `content` | the installed extension set, each manifest's mtime/size, a reference marker | mods added, removed or updated |
-| `engine` | a hash of the merge/enumeration source **bytes** | a merge fix changes the right answer for identical inputs |
+| `engine` | a hash of the merge/enumeration source **bytes**; for `x4raw`, of the code that stages and adds its files | a merge fix changes the right answer for identical inputs |
 
 `ask.py` prints a banner on every run against a stale index — including alongside
 a **positive** result, which is still an answer about a superseded world — and

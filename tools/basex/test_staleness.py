@@ -460,3 +460,42 @@ def test_the_cli_round_trip(tmp_path, monkeypatch):
     assert staleness.main(["--snapshot", str(pending), "--db", "x4eff"]) == 0
     assert staleness.main(["--write", "--db", "x4eff", "--coverage", str(cov), "--taken-before", str(pending)]) == 0
     assert staleness.main(["--check", "--db", "x4eff", "--coverage", str(cov)]) == 0
+
+
+# --- x4raw's own build code ----------------------------------------------------------------
+
+def _stamped_raw(tmp_path, monkeypatch):
+    ref, ext, engine = _fake_tree(tmp_path)
+    for name in ("_cat.py", "_registry.py"):
+        (engine / name).write_bytes(b"# v1\n")
+    scripts = tuple(tmp_path / name for name in ("stage.py", "build-corpus.sh"))
+    for p in scripts:
+        p.write_bytes(b"# v1\n")
+    monkeypatch.setattr(staleness, "RAW_SCRIPTS", scripts, raising=False)
+    cov = tmp_path / "coverage-x4raw.json"
+    cov.write_text(json.dumps({"db": "x4raw"}), encoding="utf-8")
+    staleness.write(cov, ref, ext, engine)
+    assert staleness.check(cov, ref, ext, engine).fresh
+    return cov, ref, ext, engine
+
+
+@pytest.mark.parametrize("name", ["stage.py", "build-corpus.sh", "engine/_cat.py",
+                                  "engine/_registry.py"])
+def test_editing_the_code_that_fills_x4raw_makes_it_stale(tmp_path, monkeypatch, name):
+    cov, ref, ext, engine = _stamped_raw(tmp_path, monkeypatch)
+    (tmp_path / name).write_bytes(b"# v2 -- extracts other files\n")
+    verdict = staleness.check(cov, ref, ext, engine)
+    assert not verdict.fresh and verdict.determinable
+    assert "build code changed" in " ".join(verdict.reasons), verdict.reasons
+
+
+def test_a_merge_fix_does_not_make_x4raw_stale(tmp_path, monkeypatch):
+    """x4raw holds files as written; no merge result is in it."""
+    cov, ref, ext, engine = _stamped_raw(tmp_path, monkeypatch)
+    (engine / "_merge.py").write_bytes(b"# merge v2\n")
+    assert staleness.check(cov, ref, ext, engine).fresh
+
+
+def test_the_x4raw_build_scripts_named_for_the_stamp_exist():
+    """A renamed script would hash as <ABSENT> and never move again."""
+    assert [p.name for p in staleness.RAW_SCRIPTS if not p.is_file()] == []
