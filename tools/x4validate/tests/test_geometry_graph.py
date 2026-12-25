@@ -336,6 +336,44 @@ def test_a_render_reference_with_no_part_name_is_refused_not_a_traceback(tmp_pat
     assert rc == 3 and "names no component or part" in json.dumps(report), report["assemblies"][0].get("findings")
 
 
+@pytest.mark.parametrize("ref,code", [("nodot", "reference_unresolved"), ("hull.main", "cycle"),
+                                      ("prov.", "reference_unresolved")])
+def test_a_bad_part_reference_is_not_reported_as_a_spent_budget(tmp_path, monkeypatch, capsys, ref, code):
+    _, put = fixture(tmp_path)
+    put("index/components.xml", '<index><entry name="hull" value="assets/hull"/></index>')
+    put("assets/hull.xml", '<components><component name="hull"><source geometry="assets/hull_data"/><connections><connection name="c"><parts>'
+                           f'<part name="main" ref="{ref}"/></parts></connection></connections></component></components>')
+    rc, report = _audit(tmp_path, monkeypatch, capsys)
+    assert rc == 3
+    assert {f["code"] for f in report["assemblies"][0]["findings"]} == {code}
+
+
+def test_a_reference_chain_at_the_depth_limit_is_a_spent_budget(tmp_path, monkeypatch, capsys):
+    from x4validate import _geometry_assembly
+    monkeypatch.setattr(_geometry_assembly, "MAX_DEPTH", 1)
+    _, put = fixture(tmp_path)
+    part = '<components><component name="{}"><source geometry="assets/hull_data"/><connections><connection name="c"><parts><part name="main" ref="{}"/></parts></connection></connections></component></components>'
+    put("index/components.xml", '<index><entry name="hull" value="assets/hull"/><entry name="two" value="assets/two"/></index>')
+    put("assets/hull.xml", part.format("hull", "two.main"))
+    put("assets/two.xml", part.format("two", "three.main"))
+    _, report = _audit(tmp_path, monkeypatch, capsys)
+    assert {f["code"] for f in report["assemblies"][0]["findings"]} == {"budget_reached"}
+
+
+@pytest.mark.parametrize("limit,code", [(512, "cycle"), (1, "budget_reached")])
+def test_a_looping_frame_and_a_deep_one_have_different_codes(monkeypatch, limit, code):
+    from x4validate import _geometry_assembly
+    from x4validate._geometry_graph import reason
+    monkeypatch.setattr(_geometry_assembly, "MAX_INSTANCES", limit)
+    c = etree.fromstring('<component><connections>'
+                         '<connection name="a" parent="pb"><parts><part name="pa"/></parts></connection>'
+                         '<connection name="b" parent="pa"><parts><part name="pb"/></parts></connection>'
+                         '</connections></component>')
+    with pytest.raises(GeometryError) as exc:
+        Frames(c).port("a")
+    assert reason(exc.value, "placement") == code
+
+
 def test_text_audit_states_its_verdict(tmp_path, monkeypatch, capsys):
     fixture(tmp_path)
     rc, out = _audit(tmp_path, monkeypatch, capsys, json_out=False)
