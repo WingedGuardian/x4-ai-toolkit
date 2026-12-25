@@ -56,9 +56,12 @@ def _world(tmp_path):
     # real mods use (a `/text()` selector is 0 of 22,457 corpus selectors and our merge does not apply it).
     (mod / "t" / "0001-l044.xml").write_bytes(
         b"<diff><replace sel=\"//page[@id='20101']/t[@id='4']\"><t id=\"4\">Shiny New Name</t></replace></diff>")
-    # And a mod that puts English in the NEUTRAL file. (Which file wins a shared id is
-    # tests/test_text_layer_order.py: it is decided by LOAD ORDER, not by the file name.)
-    (mod / "t" / "0001.xml").write_bytes(
+    # And a mod that puts English in the NEUTRAL file. A second mod, because the engine opens ONE t-file
+    # per mod: the English one when it ships it (tests/test_text_layer_order.py has both rules).
+    neutral = exts / "neutral_namer"
+    (neutral / "t").mkdir(parents=True)
+    (neutral / "content.xml").write_bytes(b'<content id="neutral_namer" name="N" version="1"/>')
+    (neutral / "t" / "0001.xml").write_bytes(
         b'<language><page id="20101"><t id="9">only neutral</t></page></language>')
     return ref, exts
 

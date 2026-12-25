@@ -836,8 +836,8 @@ class _SkipCount:
 #: adding one without listing it here fails loudly rather than silently.
 #: Derived, never re-typed: every flat registry, plus the two per-file kinds.
 BUILDABLE_KINDS = tuple(LIBRARY_REGISTRIES) + ("macro", "component")
-#: The two t-files the engine opens (KB #29: 21 of 21 t-file opens are l044, plus the neutral 0001.xml).
-#: Within ONE layer neutral then English; ACROSS layers load order wins (`_merge.build_language`).
+#: The two t-files the engine opens for English. Of ONE layer the English file when it ships one, else
+#: the neutral one; ACROSS layers load order wins (`_merge.build_language`, `_merge.LANGUAGE_VPATHS`).
 TEXT_VPATHS = _merge.LANGUAGE_VPATHS
 
 
@@ -1007,8 +1007,8 @@ def _build_from(config, db_path, snap, kinds, progress) -> None:
                          f"{sum(1 for e in entities if e.kind == 'component')} components")
         progress(f"components: {sum(1 for e in entities if e.kind == 'component')}")
 
-    # Display text: ONE language document, built LAYER BY LAYER in load order (base, DLC, mods; each
-    # layer's neutral file, then its English one) -- `_merge.build_language` says why. Until 2026-12-05
+    # Display text: ONE language document, built LAYER BY LAYER in load order (base, DLC, mods; of each
+    # layer its English file, else its neutral one) -- `_merge.build_language` says why. Until 2026-12-05
     # this merged every neutral file into one tree and laid every English file over it, so the base
     # game's 0001-l044.xml beat a later mod's 0001.xml: 290 of VRO's 729 weapon names were vanilla
     # here and VRO's in the game. Raw strings, resolved at query time by _text.Resolver -- the store

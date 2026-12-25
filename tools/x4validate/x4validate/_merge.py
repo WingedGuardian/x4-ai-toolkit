@@ -1936,10 +1936,12 @@ def build_effective(
                        unmeasured=unmeasured)
 
 
-#: The t-files the engine opens for an English game (KB #29: 21 of 21 language opens are l044, plus the
-#: neutral file), in the order ONE layer's pair is applied: neutral first, so a layer's own English wins.
-#: That within-layer order is ASSUMED (no measured case decides it); the cross-layer order is not.
-LANGUAGE_VPATHS = ("t/0001.xml", "t/0001-l044.xml")
+#: The t-files the engine opens for an English game, in PREFERENCE order: of ONE layer it opens the
+#: English file when the layer ships it, else the language-neutral one, never both.
+#: MEASURED 2026-12-25 from one game log (9.00): 114 mods have a t-file open logged, each exactly one of
+#: the two (52 English, 62 neutral); of the mods that ship BOTH as loose files, 21 of 21 show only the
+#: English file opened. Packed t-files leave no such line, so they are not in that count.
+LANGUAGE_VPATHS = ("t/0001-l044.xml", "t/0001.xml")
 
 
 def build_language(config: Config | None = None, extra_overlays: list[Path] | None = None,
@@ -1947,9 +1949,14 @@ def build_language(config: Config | None = None, extra_overlays: list[Path] | No
                    vpaths: tuple[str, ...] = LANGUAGE_VPATHS) -> MergeResult:
     """The ONE text document the player reads: every layer's t-files, LAYER BY LAYER in load order.
 
-    Base, then each DLC, then *extra_overlays* (mods, in load order); within a layer, *vpaths* in
-    order. A complete file merges per `<t>` (`_union_text`); a `<diff>` applies to everything
-    loaded so far, whichever file of whichever earlier layer supplied it.
+    Base, then each DLC, then *extra_overlays* (mods, in load order). Of one layer, the FIRST of
+    *vpaths* it ships is applied and the other is not opened (see `LANGUAGE_VPATHS`): applying both
+    put a mod's page in the document twice when it ships the same `<add>` in both files, and every
+    later patch of that page then matched two nodes. A complete file merges per `<t>`
+    (`_union_text`); a `<diff>` applies to everything loaded so far, whichever file of whichever
+    earlier layer supplied it. The document's root keeps the base file's attributes (`id="44"`):
+    mods select `/language[@id='44']/page[...]`, and against a bare `<language>` those ops match
+    nothing.
 
     WHY NOT one tree per vpath, English laid over neutral (the store's model until 2026-12-05):
     that ranked the FILE above the LAYER, so the base game's `0001-l044.xml` beat every mod's
@@ -1984,8 +1991,12 @@ def build_language(config: Config | None = None, extra_overlays: list[Path] | No
     for v in vpaths:
         p = config.reference / v
         if p.is_file():
-            apply(parse_file(p), v, "base")
+            base_root = parse_file(p)
+            for name, value in base_root.attrib.items():
+                tree.set(name, value)
+            apply(base_root, v, "base")
             sources.append(f"base:{v}")
+            break
 
     owners: dict[str, list[str]] = {v: [] for v in vpaths}
 
@@ -2000,16 +2011,24 @@ def build_language(config: Config | None = None, extra_overlays: list[Path] | No
     for pos, odir in enumerate(layers):
         is_mod = odir.resolve() not in game_dirs
         for v in vpaths:
+            unread = len(skipped)
             oroot = overlay_root(odir, v, skipped)
-            if oroot is not None:
-                mode = apply(oroot, v, odir.name)
-                if mode:
-                    sources.append(f"{odir.name}:{v}:{mode}")
-                if mode == "union" and is_mod and odir.name not in owners[v]:
-                    owners[v].append(odir.name)
-                    for prior in layers[:pos]:
-                        if prior.name.lower() != odir.name.lower():
-                            nested(prior, odir.name, v)
+            if oroot is None:
+                if len(skipped) > unread:
+                    # The layer ships this file and it cannot be read (reported in `skipped`). Whether the
+                    # engine then opens the other file is UNMEASURED; this does not invent that fallback.
+                    break
+                continue
+            mode = apply(oroot, v, odir.name)
+            if mode:
+                sources.append(f"{odir.name}:{v}:{mode}")
+            if mode == "union" and is_mod and odir.name not in owners[v]:
+                owners[v].append(odir.name)
+                for prior in layers[:pos]:
+                    if prior.name.lower() != odir.name.lower():
+                        nested(prior, odir.name, v)
+            break
+        for v in vpaths:
             for owner in owners[v]:
                 if owner.lower() != odir.name.lower():
                     nested(odir, owner, v)
