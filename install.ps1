@@ -188,6 +188,9 @@ function Refuse-IfDryRun($what, $where) {
   exit 0
 }
 
+# READING needs -Encoding UTF8 on every Get-Content, for the same two hosts: without it 5.1 decodes a
+# file that has no BOM in the ANSI code page, and writing that text back corrupts every accented
+# letter in it (a skill, the user's settings.json, a carried path).
 # UTF-8 WITHOUT BOM, identical under Windows PowerShell 5.1 and pwsh 7. 5.1's
 # -Encoding UTF8 writes a BOM, which bash reads as a command when it sources
 # x4-paths.env - the whole bash half of the toolkit then fails on line 1.
@@ -233,7 +236,7 @@ function Detect-Game {
     if (Test-Path -LiteralPath $p) { return $p }
     $vdf = Join-Path $root 'steamapps\libraryfolders.vdf'
     if (Test-Path -LiteralPath $vdf) {
-      foreach ($m in [regex]::Matches((Get-Content -Raw -LiteralPath $vdf), '"path"\s*"([^"]+)"')) {
+      foreach ($m in [regex]::Matches((Get-Content -Encoding UTF8 -Raw -LiteralPath $vdf), '"path"\s*"([^"]+)"')) {
         $lib = $m.Groups[1].Value -replace '\\\\','\'
         $p = Join-Path $lib 'steamapps\common\X4 Foundations'
         if (Test-Path -LiteralPath $p) { return $p }
@@ -452,7 +455,7 @@ function Get-OwnedEnvLinesFromFile($f) {
     # Move-Item, one step earlier in the same flow. Cannot-read must never be
     # silently promoted to "differs".
     $lines0 = $null
-    try { $lines0 = Get-Content -LiteralPath $f -ErrorAction Stop } catch { return ,@('__X4_UNREADABLE__') }
+    try { $lines0 = Get-Content -Encoding UTF8 -LiteralPath $f -ErrorAction Stop } catch { return ,@('__X4_UNREADABLE__') }
     foreach ($line in $lines0) {
       if ($line -match '^\s*#' -or $line -notmatch '=') { continue }
       # TRIMMED, matching Write-PathsEnv below and install.sh. This one was not,
@@ -1860,7 +1863,7 @@ function Write-PathsEnv($t) {
     # would carry over NOTHING and silently drop the user's secret from the file it
     # is about to rewrite. A raw error is bad; quietly losing a key is worse.
     $lines1 = $null
-    try { $lines1 = Get-Content -LiteralPath $f -ErrorAction Stop } catch {
+    try { $lines1 = Get-Content -Encoding UTF8 -LiteralPath $f -ErrorAction Stop } catch {
       Write-Host ("ERROR: cannot read " + $f + " to carry over your own settings: " + $_.Exception.Message) -ForegroundColor Red
       Write-Host "       Refusing rather than rewriting it without them. Nothing has been changed." -ForegroundColor Red
       exit 1
@@ -2187,7 +2190,7 @@ function Get-HManualEnvCmd($v) { return ('setx X4_TOOLKIT "' + $v + '"') }
 #: install.sh's _h_profile_value, for Git Bash's own files (v4.0.0 review R4-3).
 function Get-HProfileValue($f) {
   if (-not (Test-Path -LiteralPath $f -PathType Leaf)) { return $null }
-  $line = @(Get-Content -LiteralPath $f -ErrorAction SilentlyContinue |
+  $line = @(Get-Content -Encoding UTF8 -LiteralPath $f -ErrorAction SilentlyContinue |
             Where-Object { $_ -match '^\s*export\s+X4_TOOLKIT=' }) | Select-Object -Last 1
   if (-not $line) { return $null }
   $v = ($line -replace '^\s*export\s+X4_TOOLKIT=', '').TrimEnd([char]13)
@@ -2204,7 +2207,7 @@ function Get-HSettingsToolkit {
   $f = Join-Path (Get-GlobalClaudeDir) 'settings.json'
   if (-not (Test-Path -LiteralPath $f -PathType Leaf)) { return $null }
   try {
-    $j = Get-Content -Raw -LiteralPath $f | ConvertFrom-Json
+    $j = Get-Content -Encoding UTF8 -Raw -LiteralPath $f | ConvertFrom-Json
     if ($j.env -and $j.env.X4_TOOLKIT) { return [string]$j.env.X4_TOOLKIT }
   } catch { }
   return $null
@@ -2464,7 +2467,7 @@ function Install-Global($t) {
     }
   # global skills/agents run from any repo -> resolve validator via $X4_TOOLKIT
   foreach ($file in $copied) {
-    $c = Get-Content -Raw -LiteralPath $file.FullName
+    $c = Get-Content -Encoding UTF8 -Raw -LiteralPath $file.FullName
     if ($c.Contains('$CLAUDE_PROJECT_DIR')) {
       Write-Utf8NoBom $file.FullName ($c.Replace('$CLAUDE_PROJECT_DIR','$X4_TOOLKIT'))
     }
@@ -2510,7 +2513,7 @@ function Install-Global($t) {
   $cfg = [pscustomobject]@{}
   if (Test-Path -LiteralPath $sj) {
     $raw = $null
-    try { $raw = Get-Content -Raw -LiteralPath $sj -ErrorAction Stop } catch {
+    try { $raw = Get-Content -Encoding UTF8 -Raw -LiteralPath $sj -ErrorAction Stop } catch {
       Write-Host ("ERROR: could not read " + $sj + ": " + $_.Exception.Message) -ForegroundColor Red
       Write-Host "       Nothing has been changed." -ForegroundColor Red
       exit 1
@@ -2566,7 +2569,7 @@ function Install-Global($t) {
   # installer already applies to x4-paths.env, and install.sh applies to this very
   # file with `jq -e '.env.X4_TOOLKIT'` and exit 1.
   $back = $null
-  try { $back = Get-Content -Raw -LiteralPath $sj | ConvertFrom-Json } catch { }
+  try { $back = Get-Content -Encoding UTF8 -Raw -LiteralPath $sj | ConvertFrom-Json } catch { }
   if (-not $back -or -not $back.env -or -not $back.env.X4_TOOLKIT) {
     Write-Error "wrote $sj but reading it back does not show .env.X4_TOOLKIT -- the merge did not land."
     exit 1
