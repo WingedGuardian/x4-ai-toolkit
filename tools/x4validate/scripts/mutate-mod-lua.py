@@ -9,7 +9,9 @@ times the same two traps had to be rediscovered:
      unasserted branch look covered.
   2. A SKIP IS A FAILURE. An anchor that no longer matches means the mutation never
      happened; reporting that as a pass is the "green that could not have gone red"
-     defect this file exists to prevent. Same for a pytest id that matches no test.
+     defect this file exists to prevent. Same for a pytest id that matches no test, and for a
+     run that never tested anything (uv or pytest failing): only pytest's exit 1 is a kill. The
+     named tests must pass on the UNMUTATED file first, or every "kill" is a test that was red anyway.
 
 WHY PER CLAUSE. A guard shadows every clause behind it, so ONE twin against a compound
 condition only ever tests the FIRST clause it trips. `is_valid_object` has seven and
@@ -491,6 +493,21 @@ if _ONLY:
     if not MUTANTS:
         raise SystemExit(f"X4_MUTATE_ONLY={_ONLY!r} matched no mutant")
     print(f"X4_MUTATE_ONLY: running {len(MUTANTS)} mutant(s)")
+
+
+def run_tests(names):
+    return subprocess.run(
+        ["uv", "run", "pytest", *(f"{TESTS}::{name}" for name in names), "-q", "-x", "--no-header",
+         "--deselect", BUILD_TEST, "-p", "no:cacheprovider"],
+        cwd=TOOL, capture_output=True, text=True)
+
+
+r = run_tests(dict.fromkeys(test for *_, test in MUTANTS))
+if r.returncode != 0:
+    print("REFUSING: the named tests do not pass on the UNMUTATED file (exit "
+          f"{r.returncode}), so no mutant result would mean anything:")
+    print((r.stdout + r.stderr)[-2000:])
+    sys.exit(2)
 killed, survived, skipped = [], [], []
 try:
     for desc, old, new, test in MUTANTS:
@@ -499,17 +516,16 @@ try:
             skipped.append((desc, f"anchor matched {s.count(old)}x, expected 1"))
             continue
         LUA.write_bytes(s.replace(old, new, 1).encode("utf-8"))
-        r = subprocess.run(
-            ["uv", "run", "pytest", f"{TESTS}::{test}", "-q", "-x", "--no-header",
-             "--deselect", BUILD_TEST, "-p", "no:cacheprovider"],
-            cwd=TOOL, capture_output=True, text=True)
+        r = run_tests([test])
         # rc 4 = usage error (e.g. no test matched that id) -- that is a SKIP, not a kill.
         if r.returncode == 4 or "no tests ran" in r.stdout:
             skipped.append((desc, f"pytest matched no test named {test}"))
-        elif r.returncode != 0:
+        elif r.returncode == 1:
             killed.append((desc, test))
-        else:
+        elif r.returncode == 0:
             survived.append((desc, test))
+        else:
+            skipped.append((desc, f"the test did not run (exit {r.returncode}): {(r.stdout + r.stderr).strip()[-200:]}"))
 finally:
     LUA.write_bytes(orig)
     assert LUA.read_bytes() == orig, "RESTORE FAILED -- the working tree is left mutated"
