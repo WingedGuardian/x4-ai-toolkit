@@ -73,6 +73,22 @@ def test_grep_below_a_pattern_that_reaches_every_depth_is_denied(tmp_path, game,
     assert decision == "deny" and "git-ignored" in reason
 
 
+@pytest.mark.parametrize("folder", ["_reports/run", "_reports/run/notes"])
+@pytest.mark.parametrize("own", ["*", "# made by a tool\n*\n", "**"])
+def test_grep_in_a_folder_that_ignores_all_its_own_files_is_denied(tmp_path, game, folder, own):
+    """A virtual environment or a test cache holds a .gitignore of `*`; git names only the outer pattern."""
+    repo = repository(tmp_path, "_reports/*")
+    (repo / "_reports" / "run" / ".gitignore").write_text(own, encoding="utf-8")
+    decision, reason = search(game, path=repo / folder)
+    assert decision == "deny" and "git-ignored" in reason
+
+
+def test_grep_beside_a_folder_that_ignores_all_its_own_files_is_allowed(tmp_path, game):
+    repo = repository(tmp_path, "_reports/*")
+    (repo / "_reports" / "run" / "notes" / ".gitignore").write_text("*\n", encoding="utf-8")
+    assert search(game, path=repo / "_reports" / "run") == ("allow", "")
+
+
 @pytest.mark.parametrize("folder", ["", "sub"])
 def test_a_search_with_no_path_outside_the_game_is_not_told_about_extensions(tmp_path, game, folder):
     cwd = tmp_path / "project" / folder

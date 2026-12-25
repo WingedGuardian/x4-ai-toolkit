@@ -88,6 +88,20 @@ R="${ROOT//"$BS"//}"
 # further down. MEASURED: rg --files below a `_reports/*`-ignored folder -> 58 of 58 files.
 # COST: the plain `-q` test runs first, in no subshell, so a root that is NOT ignored -- nearly
 # every search -- still pays one process; only an ignored root pays the second (`-v`, captured).
+# git names only the OUTERMOST ignored folder's pattern. A .gitignore at the root or in a folder between
+# may still hide everything (a virtual environment or a test cache holds one with `*`).
+hides_all_names() {
+  local d="$R" line
+  while :; do
+    if [ -f "$d/.gitignore" ]; then
+      while IFS= read -r line || [ -n "$line" ]; do
+        case "${line%$'\r'}" in '*'|'**'|'/**'|'**/*') return 0 ;; esac
+      done < "$d/.gitignore"
+    fi
+    [ -e "$d/.git" ] || [ "$d" = "${d%/*}" ] && return 1
+    d="${d%/*}"
+  done
+}
 _ign=""
 if [ -n "$R" ] && [ -d "$R" ] && git -C "$R" check-ignore -q -- "$R" 2>/dev/null; then
   _ign="$(git -C "$R" check-ignore -v -- "$R" 2>/dev/null)" || _ign=""
@@ -102,6 +116,7 @@ if [ -n "$_ign" ]; then
   _pat="${_pat##*/}"                               # its last component, the part a CHILD is matched by
   # shellcheck disable=SC2254 -- the pattern IS a glob, deliberately unquoted
   case "x4-any-child-name" in $_pat) ;; *) _ign="" ;; esac
+  [ -z "$_ign" ] && hides_all_names && _ign="own .gitignore"
 fi
 if [ -n "$_ign" ]; then
   if [ "$TOOL" = "Grep" ]; then
