@@ -89,7 +89,7 @@ positional arguments:
 options:
   -h, --help           show this help message and exit
   --class GLOB         component class glob(s), comma-separated or repeated, case-insensitive
-                       (e.g. 'ship_*', turret, station)
+                       (e.g. 'ship_*', turret, station); @module = the station-module classes
   --owner GLOB         owner faction glob(s) (e.g. xenon); matched against the inherited owner
   --macro GLOB         macro glob(s) (e.g. 'turret_xen_l_*')
   --by KEYS            comma-separated group keys from: macro, owner, class, parent-class, parent-

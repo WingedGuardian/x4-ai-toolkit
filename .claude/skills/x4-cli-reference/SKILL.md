@@ -18,7 +18,7 @@ Run a CLI from `$CLAUDE_PROJECT_DIR/tools/x4validate` as `uv run <cli> ...`. The
 | **`x4compat`** | | Detect how the ENABLED (active) X4 mods collide over the effective XML tree -- the set the engine loads: on disk in any configured extensions root and enabled (the profile entry decides; the manifest's enabled= is only the default when the profile has none), with every required dependency loading. |
 | | `check` | analyze collisions across the enabled (active) modlist |
 | **`x4debug`** | | Triage the engine's debug.txt, and compare it to what we predicted. |
-| | `triage` | bucket and attribute every [=ERROR=] line |
+| | `triage` | bucket every [=ERROR=] line by mod, script or subsystem, and name the entities the engine named |
 | | `crosscheck` | per-item diff of engine-skipped ops vs x4validate's prediction |
 | | `baseline` | archive this log with a content fingerprint |
 | **`x4diff`** | | Semantic XML diff between two mod versions. |
@@ -60,7 +60,7 @@ Run a CLI from `$CLAUDE_PROJECT_DIR/tools/x4validate` as `uv run <cli> ...`. The
 | | `harvest` | ask the RUNNING engine EVERYTHING we can think to ask, in ONE connection, and write it down |
 | | `ffi-census` | DISABLED BY DEFAULT (crash containment, F124): set X4_LIVE_ALLOW_FFI=1 to enable. Asks the RUNNING engine, name by name, whether it exports each C function vanilla's ui lua declares in ffi.cdef -- the surface `query globals` cannot see. Indexes ffi.C only: nothing is called or declared |
 | | `groundtruth` | harvest the engine's DERIVED values live and WRITE THEM DOWN (the fixture any future traversal must reproduce) |
-| | `ramp` | MEASURE the message-size cap. An over-long message does NOT truncate -- it TEARS THE PIPE DOWN, costing the whole connection (F74, corrected 2026-08-29). Bounded below at 64,000 bytes; the ceiling above that is unmeasured |
+| | `ramp` | MEASURE the message-size cap. An over-long message does NOT truncate -- it TEARS THE PIPE DOWN, costing the whole connection (F74, corrected 2026-08-29). Bounded below at 524,288 bytes; the ceiling above that is unmeasured |
 | **`x4modlist`** | | X4 mod-registry triage tool (API-first). |
 | | `search` | discover Nexus candidates (names only) with version/date/status, marked have/have?/new against the registry; needs X4_NEXUS_KEY; does not change the registry |
 | | `ingest` | scan installed extension folders (PRIMARY) into the registry, cross-checked against the profile content.xml |
@@ -100,4 +100,4 @@ Run a CLI from `$CLAUDE_PROJECT_DIR/tools/x4validate` as `uv run <cli> ...`. The
 | | `build` | (re)build the index over base+DLC+installed mods |
 | | `who-calls` | list every place an action element appears, cue-edge actions (signal_cue, cancel_cue, ...) included |
 | | `who-listens` | list every cue reacting to an event_* condition |
-| | `cue` | where a cue is defined, signalled, cancelled |
+| | `cue` | where a cue is defined, signalled, cancelled, or an MD library is defined and referred to |

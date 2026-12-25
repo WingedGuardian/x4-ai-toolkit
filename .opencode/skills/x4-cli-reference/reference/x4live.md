@@ -44,7 +44,7 @@ positional arguments:
                         any future traversal must reproduce)
     ramp                MEASURE the message-size cap. An over-long message does NOT truncate -- it
                         TEARS THE PIPE DOWN, costing the whole connection (F74, corrected
-                        2026-08-29). Bounded below at 64,000 bytes; the ceiling above that is
+                        2026-08-29). Bounded below at 524,288 bytes; the ceiling above that is
                         unmeasured
 
 options:
