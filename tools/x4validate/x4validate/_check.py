@@ -1536,6 +1536,37 @@ class EngineDocs:
                 self.report.notes.append(note)
         return hits[0]
 
+    def patched_component(self, name: str):
+        """The `<component>` *name* with every active `<diff>` on its file applied; None when
+        that document cannot be built or does not hold it (the caller then reads the stored
+        file and reports what is wrong with it); `UNKNOWN` when a patch of it is unreadable.
+
+        `node()` covers complete copies only. The commoner case is an ordinary patch that
+        adds or removes a connection, which the stored file does not show."""
+        entry = self.indexes.get("component", {}).get(name)
+        if entry is None:
+            return None
+        root, value = entry
+        rel = _merge.index_value_rel(value)
+        # The path at which patches of this file are written: plain for the base game's,
+        # `extensions/<owner>/` for a DLC's or a mod's own file.
+        vpath = rel if root == self.config.reference else f"extensions/{root.name}/{rel}"
+        try:
+            built = _merge.build_effective(
+                vpath, _merge.replace(self.config, overlays=tuple(self.runtime), final_overlays=()))
+        except (etree.XMLSyntaxError, OSError, ValueError):
+            return None   # silent-ok: the caller reads the same file next and reports it
+        if built.skipped:
+            self._skip(f"engine document ({vpath})",
+                       f"component '{name}': a patch of its file could not be read "
+                       f"({built.skipped[0]}), so its connections are unknown and the loadouts "
+                       "that use it were not judged")
+            return self.UNKNOWN
+        if built.tree is None:
+            return None
+        return next((n for n in built.tree.iter("component")
+                     if (n.get("name") or "").lower() == name.lower()), None)
+
     def _copied(self, kind: str, name: str) -> bool:
         """Is *name* one a copier could have redirected: build_index resolves it to a file in
         the `plain_copy_index` class whose document the game supplies?"""
@@ -2366,8 +2397,9 @@ def check_connections(mod_dir: Path, config: _merge.Config, report: Report) -> N
     """Verify every <loadout> `path` resolves to a <connection> on the ship's component.
 
     Catches the engine/weapon/shield re-attach failure mode (loadout points at a
-    connection the mesh doesn't have). Skips silently when the component can't be
-    resolved (avoids false positives)."""
+    connection the mesh doesn't have). The component is read with every active patch
+    applied, because a patch may add the connection or remove it. Skips silently when
+    the component can't be resolved (avoids false positives)."""
     mod_overlay = [mod_dir]
     macro_index = _resolve.build_index(config, mod_overlay, _resolve.MACRO_INDEX, report)
     component_index = _resolve.build_index(config, mod_overlay, _resolve.COMPONENT_INDEX, report)
@@ -2378,9 +2410,13 @@ def check_connections(mod_dir: Path, config: _merge.Config, report: Report) -> N
     def conns_for_component(comp_ref: str | None) -> set[str] | None:
         if not comp_ref:
             return None
-        if comp_ref not in conn_cache and (cnode := docs.node("component", comp_ref)) is not None:
-            conn_cache[comp_ref] = (None if cnode is EngineDocs.UNKNOWN
-                                    else set(cnode.xpath(".//connection/@name")))
+        if comp_ref not in conn_cache:
+            cnode = docs.node("component", comp_ref)
+            if cnode is None:
+                cnode = docs.patched_component(comp_ref)
+            if cnode is not None:
+                conn_cache[comp_ref] = (None if cnode is EngineDocs.UNKNOWN
+                                        else set(cnode.xpath(".//connection/@name")))
         if comp_ref not in conn_cache:
             cf = _resolve.read_indexed(component_index, comp_ref)
             conns = _resolve.connections_of(cf.data) if cf else None
