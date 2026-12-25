@@ -530,6 +530,20 @@ def _reject_unknown_kind(con, kind: str) -> bool:
     return True
 
 
+def _reject_unknown_class(con, kind: str, klass: str | None) -> bool:
+    """True (and prints) if *klass* was given and no entity of *kind* has it: a misspelled
+    class read as "0 macro(s)", a zero about the name rather than about the game."""
+    if not klass:
+        return False
+    have = [r[0] for r in con.execute(
+        "SELECT DISTINCT klass FROM entities WHERE kind=? ORDER BY klass", (kind,)) if r[0]]
+    if klass in have:
+        return False
+    print(f"no {kind} has class {klass!r} — stored classes are: "
+          f"{', '.join(have) or '(none: this kind has no class)'}", file=sys.stderr)
+    return True
+
+
 def _reject_unknown_prop(con, kind: str, prop: str) -> bool:
     """True (and prints) if no entity of *kind* carries *prop*.
 
@@ -672,7 +686,7 @@ def _sql_limit(limit: int) -> int:
 
 
 def _cmd_ls(con, args) -> int:
-    if _reject_unknown_kind(con, args.kind):
+    if _reject_unknown_kind(con, args.kind) or _reject_unknown_class(con, args.kind, args.klass):
         return 2
     q = "SELECT id, name, klass, vpath, origin, chain FROM entities WHERE kind=?"
     params: list = [args.kind]
@@ -864,7 +878,7 @@ def _cmd_show(con, args) -> int:
 def _cmd_attr(con, args) -> int:
     # Both arguments can be individually plausible while the PAIR matches nothing.
     # Without these, `attr zzznotakind hull.max` printed "0 value(s)" and exited 0.
-    if _reject_unknown_kind(con, args.kind):
+    if _reject_unknown_kind(con, args.kind) or _reject_unknown_class(con, args.kind, args.klass):
         return 2
     if _reject_unknown_prop(con, args.kind, args.prop):
         return 1

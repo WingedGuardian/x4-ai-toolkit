@@ -112,3 +112,13 @@ def test_attr_counts_the_entities_whose_element_is_repeated(ask):
 
 def test_attr_says_nothing_extra_when_no_element_is_repeated(ask):
     assert "NOT in this count" not in ask("attr", "macro", "thrust.forward")[1]
+
+
+# --- --class: a class nothing has -------------------------------------------------
+
+@pytest.mark.parametrize("argv", [("ls", "macro"), ("attr", "macro", "thrust.forward")])
+def test_a_class_no_entity_has_is_refused_with_the_stored_ones(ask, argv):
+    rc, out, err = ask(*argv, "--class", "nosuchclass")
+    assert rc == 2 and "0 " not in out
+    assert "nosuchclass" in err and "engine" in err
+    assert ask(*argv, "--class", "engine")[0] == 0
