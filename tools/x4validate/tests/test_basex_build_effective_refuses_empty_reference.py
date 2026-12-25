@@ -86,3 +86,19 @@ def test_existing_build_disposal_refusal_stops_before_rebuild(builder, tmp_path,
     assert builder.main(["--out", str(tree), "--reference", str(ref)]) == 2
     assert "declined" in capsys.readouterr().err
     assert (tree / "libraries/wares.xml").read_bytes() == b"<wares><ware id='kept'/></wares>"
+
+
+def test_a_build_during_a_mutating_gate_is_refused_and_keeps_the_previous_tree(
+        builder, tmp_path, monkeypatch, capsys):
+    from x4validate import _mutation
+    ref = tmp_path / "reference"
+    (ref / "libraries").mkdir(parents=True)
+    (ref / "libraries/wares.xml").write_bytes(b"<wares/>")
+    tree = _previous_build(tmp_path)
+    marker = tmp_path / ".mutation-probe-active"
+    marker.write_text("{}", encoding="utf-8")
+    monkeypatch.setattr(_mutation, "marker_path", lambda: marker)
+    assert builder.main(["--out", str(tree), "--reference", str(ref)]) == 2
+    assert "mutating gate is running" in capsys.readouterr().err
+    assert (tree / "libraries/wares.xml").read_bytes() == b"<wares><ware id='kept'/></wares>"
+    assert not (tree.parent / "effective-manifest.json").exists()

@@ -36,7 +36,7 @@ from x4basex_artifacts import prepare_output
 
 from lxml import etree
 
-from x4validate import _cat, _compat, _effective, _merge, _modfiles, _registry
+from x4validate import _cat, _compat, _effective, _merge, _modfiles, _mutation, _registry
 
 
 def installed_in_load_order(config: "_merge.Config | None" = None) -> list[Path]:
@@ -119,6 +119,15 @@ def main(argv=None) -> int:
     p.add_argument("--limit", type=int, default=0, help="build only N contested vpaths (smoke test)")
     args = p.parse_args(argv)
 
+    # A mutating gate breaks the merge code on disk while it runs, and this process has just
+    # imported that code. build-effective.sh fingerprints the sources BEFORE starting it, so
+    # a tree built from a mutant could be stamped FRESH. Checked once: a mutation that
+    # starts later does not reach modules that are already loaded.
+    try:
+        _mutation.refuse_if_mutating("serialize the effective tree for x4eff")
+    except _mutation.TreeMutating as exc:
+        print(f"REFUSING: {exc}", file=sys.stderr)
+        return 2
     config = _merge.Config(reference=Path(args.reference)) if args.reference else _merge.Config()
     # Issue #10 shape: BEFORE the rmtree below. A missing or empty reference used to
     # wipe the previous tree, write 0 documents plus a manifest, and exit 0 -- which
