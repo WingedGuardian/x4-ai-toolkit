@@ -7,7 +7,8 @@ actual merge semantics:
 
 - ``libraries/`` ``index/`` ``t/`` are additively UNIONED by ``@id``/``@name`` — two
   mods co-existing there is normal; only two mods defining the SAME key collide
-  (UNION-KEY: later load-order wins).
+  (UNION-KEY: the later complete file wins; an ``<add>`` leaves two copies, and
+  which one survives is not measured).
 - Everywhere else, a mod's ``<diff>`` ops resolve to concrete nodes; two mods
   resolving to the same node where at least one replaces/removes it is a HARD
   collision (later wins, the earlier effect is lost or compounded). Two mods only
@@ -103,7 +104,8 @@ class Collision:
                     node, a later writer if another mod re-adds it first.
                     Covers the SAME node only; an edit INSIDE a node removed
                     earlier is `CompatReport.removed_first`, not a row
-        UNION-KEY       the mod that defines the surviving registry entry
+        UNION-KEY       the mod that defines the surviving registry entry;
+                        ``None`` when an ``<add>`` put a second copy beside it
         SUBTREE         ``None`` — `winner` was the WIPER, and a later mod may
                         have restored the values (MEASURED: 3 of 148, 2.0%)
         NAME-CLASH      ``None`` — ``index/macros.xml`` decides, not load order
@@ -1082,8 +1084,11 @@ def _analyze_vpath(
             node_to_mods[cid][folder] = tags
     for cid, per_mod in node_to_mods.items():
         if any(t in ("replace", "remove") for tags in per_mod.values() for t in tags):
-            per_mod = {f: tags for f, tags in per_mod.items()
-                       if "supply" in tags or not only_inserts_beside(f, cid)}
+            beside = [f for f in sorted(per_mod, key=lambda f: rank[f])
+                      if "supply" not in per_mod[f] and only_inserts_beside(f, cid)]
+            per_mod = {f: tags for f, tags in per_mod.items() if f not in beside}
+            if len(beside) >= 2:   # no contest over this node, but the siblings can be duplicates
+                same_parent_adds(cid, beside, "")
         if len(per_mod) < 2:
             continue
         if all(tags == ["supply"] for tags in per_mod.values()):

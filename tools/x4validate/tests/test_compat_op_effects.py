@@ -273,3 +273,11 @@ def test_ops_that_matched_nothing_give_no_wipe_row(tmp_path):
 def test_a_wipe_of_an_edit_that_applied_is_still_reported(tmp_path):
     world = _world(tmp_path, ("b", _EDIT_INSIDE), ("c", _GONE))
     assert [c["wiped_by"] for c in _rows(_json(world)[1], "SUBTREE")] == ["c"]
+
+
+@pytest.mark.parametrize("third", [_replace_ice(), _diff(f'<remove sel="{_ICE}"/>')])
+def test_two_mods_inserting_the_same_entry_beside_a_changed_node_still_clash(tmp_path, third):
+    world = _world(tmp_path, ("a", _beside("after")), ("c", _beside("after")), ("z", third))
+    assert len(_live(world, "a", "c", "z").xpath("//ware[@id='new']")) == 2
+    rc, payload = _json(world)
+    assert rc == 1 and [c["mods"] for c in _rows(payload, "HARD")] == [["a", "c"]], payload["collisions"]
