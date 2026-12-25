@@ -5036,6 +5036,28 @@ class TestLinkNamesGitBashSpellsDifferently(unittest.TestCase):
         self.assertTrue(got["writes_reference"])
         self.assertFalse(got["links_unresolved"])
 
+    def test_RED_a_device_named_folder_is_listed_where_win32_reads_its_plain_path_as_the_device(self):
+        # Issue #77, MEASURED by the reporter on one Windows 11 build 26300 install: os.scandir of the plain path of a
+        # real folder `<w>/deep/nul` raises WinError 1 (the device), and only its verbatim spelling lists the folder.
+        # The plain listing then found no link, and `touch "<w>/deep/nul/ref$X/x"` read writes_reference False with
+        # links_unresolved False. Other installs of that build list both spellings, so that answer is simulated here.
+        from unittest import mock
+        self.mkdir("deep")
+        self.mkdir("deep" + BS + "nul")
+        self.junction("deep" + BS + "nul" + BS + "refj")
+        real = os.scandir
+
+        def as_the_reporter_measured(path):
+            path = str(path)
+            if not path.startswith(BS + BS + "?" + BS) and path.replace("/", BS).rstrip(BS).rsplit(BS, 1)[-1].casefold() == "nul":
+                raise OSError(22, "Incorrect function", path, 1)
+            return real(path)
+
+        with mock.patch.object(os, "scandir", as_the_reporter_measured):
+            got = self.f("touch " + DQ + self.W + "/deep/nul/ref$X/x" + DQ)
+        self.assertTrue(got["writes_reference"])
+        self.assertFalse(got["links_unresolved"])
+
     def test_RED_a_junction_named_like_a_device_is_resolved_verbatim(self):
         # 4.1.2 release review round 2 (B), MEASURED (nulcase.py): junction `<w>/nul` into reference; the folder cache resolved
         # its plain key, and Win32 realpath answers `<w>/nul` unchanged (a device name), so `touch '<w>/nul/x.'` read 1 at
