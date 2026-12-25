@@ -68,19 +68,23 @@ def test_an_unreachable_vault_is_not_read_as_no_twin(tmp_path, monkeypatch):
     files = [dict(path='a.txt', bytes=1, sha256='0' * 64)]
     source = tmp_path/'backups'/'gen'
     assert b.retired_twin(tmp_path, source, files) == ''
+    marker = tmp_path / "retired" / (b.digest(dict(source=str(source), files=files)) + ".json")
+    marker.parent.mkdir()
     real_lstat = os.lstat
+    error = FileNotFoundError(2, "The network path was not found", str(marker))
+    error.winerror = 53  # Set explicitly for this Windows error on every test host.
 
     def share_gone(path, *args, **kwargs):
-        if str(path) == Path(path).anchor:
-            return real_lstat(path, *args, **kwargs)
-        error = FileNotFoundError(2, "The network path was not found", str(path))
-        error.winerror = 53
-        raise error
+        # Keep the parent readable so its fallback cannot also raise.
+        if Path(path) == marker:
+            raise error
+        return real_lstat(path, *args, **kwargs)
 
     with monkeypatch.context() as patched:
         patched.setattr(b.os, "lstat", share_gone)
-        with pytest.raises(OSError):
+        with pytest.raises(FileNotFoundError) as caught:
             b.retired_twin(tmp_path, source, files)
+    assert caught.value is error
 
     def drive_gone(path, *args, **kwargs):
         path = Path(path)
