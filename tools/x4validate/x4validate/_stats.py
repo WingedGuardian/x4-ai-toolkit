@@ -382,6 +382,11 @@ def compare_wares(candidate: dict[str, Ware], effective: dict[str, Ware]) -> lis
             cmp.peer_price_min = peers[0]
             cmp.peer_price_median = statistics.median(peers)
             cmp.peer_price_max = peers[-1]
+        if w.price_avg <= 0:
+            # Peers without a price are left out above; ranking the candidate at 0 called
+            # an unpriced ware cheaper than everything.
+            cmp.note = "NO PRICE: its average is 0 or missing, so it has no place among its peers"
+        elif peers:
             below = sum(1 for p in peers if p < w.price_avg)
             cmp.percentile = 100.0 * below / len(peers)
             if w.price_avg < cmp.peer_price_min:
