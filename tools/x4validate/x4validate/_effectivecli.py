@@ -968,13 +968,16 @@ def _reject_unknown_origin(con, folder: str) -> bool:
 
     Origins are trivially enumerable (base 294,940 / vro 62,673 / ... on this store),
     so there is no excuse for guessing at one.
+
+    A mod the store merged is a real name even when no stored value is its own: one that
+    only removes nodes, or only patches files the store does not index.
     """
     have = [r[0] for r in con.execute(
         "SELECT DISTINCT origin FROM attrs ORDER BY origin").fetchall() if r[0]]
-    if folder in have:
+    if folder in have or con.execute("SELECT 1 FROM mods WHERE folder=?", (folder,)).fetchone():
         return False
-    print(f"{folder!r} is not a stored origin, so '0 values won' would be a "
-          f"statement about the NAME, not about the mod.", file=sys.stderr)
+    print(f"{folder!r} is neither a stored origin nor an active mod, so '0 values won' would "
+          f"be a statement about the NAME, not about the mod.", file=sys.stderr)
     near = [o for o in have if folder.lower() in o.lower() or o.lower() in folder.lower()]
     if near:
         print("  did you mean: " + ", ".join(sorted(near)[:8]), file=sys.stderr)
@@ -999,6 +1002,18 @@ def _cmd_diff_mod(con, args) -> int:
     # printing the LIMIT as if it were the total makes that number wrong, not
     # merely the list incomplete.
     print(f"\n{_count_line(len(rows), total, f'value(s) won by {args.folder}')}  ·  {_ADVISORY}")
+    # A removal is not a value, so it is in no row above.
+    n_removed = con.execute("SELECT COUNT(*) FROM removed WHERE source=?",
+                            (args.folder,)).fetchone()[0]
+    removed = con.execute("SELECT vpath, node_path, op_line FROM removed WHERE source=? "
+                          "ORDER BY vpath, op_line, node_path LIMIT ?",
+                          (args.folder, _sql_limit(args.limit))).fetchall()
+    for r in removed:
+        print(f"removed {r['vpath']}  {r['node_path']}  (patch line {r['op_line']})")
+    print(_count_line(len(removed), n_removed, f"removal(s) by {args.folder}"))
+    if not total:
+        print("The store holds library entries, macros and components. Changes to md/, aiscripts/ "
+              "and t/ files are not recorded, so a mod that makes only those shows nothing here.")
     return 0
 
 

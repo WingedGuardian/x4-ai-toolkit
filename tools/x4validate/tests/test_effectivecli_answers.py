@@ -20,7 +20,8 @@ def _w(path, text):
 
 def _engine(name, thrust):
     return (f'<macros><macro name="{name}" class="engine"><properties>'
-            f'<thrust forward="{thrust}"/></properties></macro></macros>')
+            f'<thrust forward="{thrust}"/><a forward="1"/><b forward="1"/><c forward="1"/>'
+            f'</properties></macro></macros>')
 
 
 @pytest.fixture
@@ -72,3 +73,29 @@ def test_dump_applies_the_mods_whatever_the_slashes(install, tmp_path, capsys, s
     out = capsys.readouterr().out
     assert rc == 0
     assert "modded" in out and "aaa_setter" in out.splitlines()[0], out
+
+
+# --- diff-mod: an active mod that sets no stored value ----------------------------
+
+def test_diff_mod_lists_what_a_mod_that_only_removes_has_removed(ask):
+    rc, out, err = ask("diff-mod", "bbb_remover")
+    assert rc == 0, err
+    assert "0 value(s) won by bbb_remover" in out
+    assert "1 removal(s)" in out and "libraries/wares.xml" in out and "/wares/ware[3]" in out
+
+
+def test_diff_mod_says_what_the_store_cannot_show_for_a_script_only_mod(ask):
+    rc, out, _ = ask("diff-mod", "ccc_script_only")
+    assert rc == 0
+    assert "0 value(s)" in out and "0 removal(s)" in out
+    assert "Changes to md/, aiscripts/ and t/ files are not recorded" in out
+
+
+def test_diff_mod_counts_removals_for_a_mod_that_sets_values_too(ask):
+    rc, out, _ = ask("diff-mod", "aaa_setter")
+    assert rc == 0 and "1 value(s) won by aaa_setter" in out and "0 removal(s)" in out
+
+
+def test_diff_mod_still_refuses_a_name_no_active_mod_has(ask):
+    rc, _, err = ask("diff-mod", "no_such_mod")
+    assert rc == 2 and "no_such_mod" in err
