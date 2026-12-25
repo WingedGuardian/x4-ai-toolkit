@@ -90,6 +90,58 @@ def test_a_marked_folder_under_the_toolkit_is_watched(world):
     assert "removed: " + str(k) in mod.report(roots, now=1010.0)[0]
 
 
+def _marked(mod, tk):
+    kept = tk / "evidence" / "kept"
+    kept.mkdir(parents=True)
+    (kept / mod.MARKER).write_text("kept", encoding="utf-8")
+    saves = [kept / name for name in ("a.xml.gz", "b.xml.gz", "c.xml.gz")]
+    for save in saves:
+        save.write_bytes(b"x")
+    return kept, saves
+
+
+def test_taking_a_folders_marker_away_reports_no_removed_save(world):
+    mod, roots, _saves, tk = world
+    kept, _ = _marked(mod, tk)
+    mod.report(roots, now=1000.0)
+    (kept / mod.MARKER).unlink()
+    later = 1000.0 + mod.MARKED_REFRESH + 1
+    assert mod.report(roots, now=later) == ("", False)
+    assert mod.report(roots, now=later + 10) == ("", False)
+
+
+def test_a_save_changed_before_its_folder_stops_being_watched_is_still_reported(world):
+    mod, roots, _saves, tk = world
+    kept, (removed, changed, same) = _marked(mod, tk)
+    mod.report(roots, now=1000.0)
+    (kept / mod.MARKER).unlink()
+    removed.unlink()
+    _bump(changed, b"changed")
+    text, loud = mod.report(roots, now=1000.0 + mod.MARKED_REFRESH + 1)
+    assert loud and "removed: " + str(removed) in text and "modified: " + str(changed) in text
+    assert str(same) not in text
+
+
+def test_a_marked_folder_deleted_whole_reports_its_saves(world):
+    mod, roots, _saves, tk = world
+    kept, saves = _marked(mod, tk)
+    mod.report(roots, now=1000.0)
+    shutil.rmtree(kept)
+    text, loud = mod.report(roots, now=1000.0 + mod.MARKED_REFRESH + 1)
+    assert loud and all("removed: " + str(s) in text for s in saves)
+
+
+def test_a_marked_folder_the_refresh_could_not_reach_stays_watched(world, monkeypatch):
+    mod, roots, _saves, tk = world
+    _kept, saves = _marked(mod, tk)
+    mod.report(roots, now=1000.0)
+    monkeypatch.setattr(mod, "marked_folders", lambda _root: [])
+    later = 1000.0 + mod.MARKED_REFRESH + 1
+    assert mod.report(roots, now=later) == ("", False)
+    saves[0].unlink()
+    assert "removed: " + str(saves[0]) in mod.report(roots, now=later + 10)[0]
+
+
 def test_a_failure_is_disclosed_never_silent(world, monkeypatch, capsys):
     mod, roots, saves, tk = world
     monkeypatch.setattr(sys, "stdin", type("S", (), {"buffer": type("B", (), {"read": lambda self: b"not a packet"})()})())

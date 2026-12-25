@@ -8,7 +8,10 @@ stats only and never blocks (a post-call hook cannot undo the call).
 
 Watched: save_policy.folders(roots) (the configured saves folder and every profile account's save folder), the
 same under Documents as Windows reports it (a OneDrive- or policy-redirected Documents the environment-based
-discovery in _x4-env.sh does not see), and any folder under the toolkit marked with a `.protect-saves` file.
+discovery in _x4-env.sh does not see), and the folders under the toolkit marked with a `.protect-saves` file. Marked
+folders are looked for at most MARKED_DEPTH folder levels below the toolkit and only every MARKED_REFRESH seconds, so a
+new marker can take an hour to be seen; what changed in that folder before then is its baseline, never reported. A
+folder whose marker is gone is compared one last time at the next refresh and then dropped.
 
 Who wrote it. A change dated inside a game session goes to the agent only; any other raises the user too. A session is
 known two ways: X4 is running at this look, or a look since the last one shows the game's exit. An exit takes all of:
@@ -164,6 +167,26 @@ def marked_folders(root, depth=MARKED_DEPTH):
     return sorted(found)
 
 
+def refresh_marked(root, known):
+    """(marked folders now, folders to watch for this look only). A folder of `known` that the search did not reach but
+    that still holds its marker stays marked; one that lost its marker gets a last comparison."""
+    now = marked_folders(root)
+    missing = [folder for folder in known or () if folder not in now]
+    kept = [folder for folder in missing if os.path.lexists(os.path.join(folder, MARKER))]
+    return sorted(now + kept), [folder for folder in missing if folder not in kept]
+
+
+def forget(state, folders, save_roots):
+    """Drop the record rows of `folders`, which are no longer watched, so the next look does not read their saves as
+    removed. A save another watched folder also covers keeps its row."""
+    def below(path, tops):
+        return any(os.path.normcase(os.path.abspath(path)).startswith(
+            os.path.join(os.path.normcase(os.path.abspath(top)), "")) for top in tops)
+    games = {os.path.normcase(os.path.abspath(folder)) for folder in save_roots}
+    state["files"] = {key: row for key, row in state["files"].items()
+                      if not below(row[2], folders) or below(row[2], state["marked"]) or _folder_key(row[2]) in games}
+
+
 def _on_windows():
     return os.name == "nt"
 
@@ -256,8 +279,9 @@ def report(roots, now=None):
     state = sentinel.load_state(state_path, now=now)
     if state.get("busy"):           # the record is locked just now: nothing to compare with, and it stays the baseline
         return sentinel.describe(sentinel.check(None, None, state)), False
+    dropped = []
     if state.get("marked") is None or now - state.get("marked_time", 0) > MARKED_REFRESH:
-        state["marked"] = marked_folders(root)
+        state["marked"], dropped = refresh_marked(root, state.get("marked"))
         state["marked_time"] = now
     folders, gaps = save_folders_and_gaps(roots)
     profile = profiles.GameProfile("x4", folders, EXTENSIONS)
@@ -267,8 +291,10 @@ def report(roots, now=None):
         store = _NoStore()          # no readable store: every change is reported, none is "covered"
     since = state.get("time", now)
     previous = dict(state["files"]) if isinstance(state.get("files"), dict) else None
-    result = sentinel.check(profile, store, state, watch=state["marked"], now=now)
+    result = sentinel.check(profile, store, state, watch=state["marked"] + dropped, now=now)
     result = keep_unlisted(result, state, previous, gaps)
+    if dropped:
+        forget(state, dropped, profile.save_roots)
     notes, lock_loud = lock_notes(root, state, now)
     game_folders = {os.path.normcase(os.path.abspath(f)) for f in profile.save_roots}
     quiet = games_doing(sentinel, result.unbacked, game_folders, since)
