@@ -167,6 +167,15 @@ def collect_macro_defs(config: _merge.Config, extra_overlays=None,
 LIBRARY_DEFS = ("libraries/character_macros.xml", "libraries/character_components.xml")
 
 
+def _definition_names(root: etree._Element) -> set[str]:
+    """Every macro and component name *root* defines, as plain strings.
+
+    lxml's own XPath string results keep a reference to their element, so caching one keeps
+    its whole parsed document in memory. Over an install's ~10,000 definition documents that
+    is gigabytes; the names alone are a few megabytes."""
+    return {str(n) for n in root.xpath("//macro/@name | //component/@name")}
+
+
 class EntityDefs:
     """Effective macro/component definitions, unioning both namespaces.
 
@@ -244,8 +253,7 @@ class EntityDefs:
             merged = _merge.build_effective(rel, config, extra_overlays=self._extra)
             note_dropped_overlays(merged, f"entity definitions ({rel})", self._report)
             if merged.tree is not None:
-                self._index |= set(merged.tree.xpath("//macro/@name"))
-                self._index |= set(merged.tree.xpath("//component/@name"))
+                self._index |= _definition_names(merged.tree)
 
     def __len__(self) -> int:
         return len(set(self._index).union(*self._document_names.values()))
@@ -391,8 +399,7 @@ class EntityDefs:
         key = vpath.lower()
         if key not in self._document_names:
             root = self._effective_definition_tree(vpath)
-            self._document_names[key] = (set(root.xpath("//macro/@name | //component/@name"))
-                                         if root is not None else set())
+            self._document_names[key] = _definition_names(root) if root is not None else set()
         return self._document_names[key]
 
     def _document_config(self, vpath):
@@ -430,8 +437,7 @@ class EntityDefs:
                 root = self._direct_root(data)
                 if root is not None:
                     self.direct_documents += 1
-                    self._document_names[key] = set(root.xpath(
-                        "//macro/@name | //component/@name"))
+                    self._document_names[key] = _definition_names(root)
             if key not in self._document_names:
                 self.merged_documents += 1
             names |= self._names_for_document(vpath)
