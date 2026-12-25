@@ -161,3 +161,37 @@ def test_correlation_empty_log_notes_not_crashes(tmp_path):
     cfg = _merge.Config(reference=tmp_path / "reference")
     _check.check_debug_correlation(tmp_path, cfg, rep, log)
     assert not rep.errors and rep.notes  # a clean/irrelevant log is a note, not a failure
+
+
+def _notes_for(tmp_path, *lines):
+    mod = tmp_path / "mymod"
+    mod.mkdir()
+    (mod / "content.xml").write_text('<content id="mymod"/>', encoding="utf-8")
+    log = tmp_path / "debug.txt"
+    log.write_text("\n".join(lines), encoding="utf-8")
+    rep = _check.Report()
+    _check.check_debug_correlation(mod, _merge.Config(reference=tmp_path / "ref"), rep, log)
+    return "\n".join(rep.notes)
+
+
+_OTHER_MODS_FILE = r"[=ERROR=] 0.00 extensions\someother\md\a.xml(5): broken"
+_WARE_ERROR = "[=ERROR=] 0.00 WareDB::ImportWares(): ware 'mymod_gun' has no production"
+
+
+def test_subsystem_errors_beside_file_errors_are_counted_and_deny_a_clean_load(tmp_path):
+    """The engine names the ware, not the mod, so this check cannot attribute the line;
+    it must say so rather than call the load clean."""
+    notes = _notes_for(tmp_path, _OTHER_MODS_FILE, _WARE_ERROR)
+    assert "1 engine subsystem error(s) (e.g. waredb 'mymod_gun')" in notes, notes
+    assert "x4debug triage" in notes and "clean load for this mod" not in notes, notes
+    assert "1 other error(s) in this log name no file or script" in notes, notes
+
+
+def test_an_unclassified_error_also_denies_a_clean_load(tmp_path):
+    notes = _notes_for(tmp_path, _OTHER_MODS_FILE, "[=ERROR=] 0.00 a shape nobody has parsed")
+    assert "clean load for this mod" not in notes, notes
+
+
+def test_a_log_whose_every_error_names_another_mod_still_reads_as_a_clean_load(tmp_path):
+    notes = _notes_for(tmp_path, _OTHER_MODS_FILE)
+    assert "clean load for this mod" in notes and "subsystem" not in notes, notes

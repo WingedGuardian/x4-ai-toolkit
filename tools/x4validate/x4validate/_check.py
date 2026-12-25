@@ -3114,6 +3114,17 @@ def check_debug_correlation(mod_dir: Path, config: _merge.Config, report: Report
             f"'{lookups[0].lookup}' in '{lookups[0].lookup_index}') name an entity, "
             "not a file -- NOT attributed to this or any mod here. Check whether this "
             "mod references them with `x4debug triage`")
+    # Subsystem errors name a game entity too (a ware, a job, a macro), and which mod
+    # defines it is the same search over the effective store.
+    subsystem = [e for e in parsed.entries if e.ident_kind == "subsystem"]
+    if subsystem:
+        named = next((e for e in subsystem if e.entity), None)
+        report.notes.append(
+            f"debug: {len(subsystem)} engine subsystem error(s)"
+            + (f" (e.g. {named.subsystem} '{named.entity}')" if named else "")
+            + " name a game entity, not a file -- NOT attributed to this or any mod "
+              "here. Check whether this mod defines them with `x4debug triage`")
+    unattributed = len(lookups) + len(subsystem) + len(parsed.unclassified)
     for e in entries:
         if e.ident_kind == "path":
             if e.folder.lower() not in ids:
@@ -3138,7 +3149,10 @@ def check_debug_correlation(mod_dir: Path, config: _merge.Config, report: Report
         f"(of {len(entries)} file/script-identifying, {parsed.total} total in the log)"
         + (f"; {diffops} are diff-op cardinality failures — the engine SKIPPED those "
            "ops, so those patches silently did nothing" if diffops else "")
-        + ("" if matched else " — clean load for this mod, or a stale/other-mod log"))
+        + ("" if matched
+           else f" — not proof of a clean load: {unattributed} other error(s) in this log "
+                "name no file or script and were not attributed" if unattributed
+           else " — clean load for this mod, or a stale/other-mod log"))
 
 
 
