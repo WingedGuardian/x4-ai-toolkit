@@ -992,6 +992,56 @@ def _union_children(tree: etree._Element, overlay: etree._Element,
             index[key] = new
 
 
+def _union_text(tree: etree._Element, overlay: etree._Element,
+                recorder: Recorder | None = None, source: str = "") -> None:
+    """Merge a COMPLETE language file into *tree* per `<t>`, never per `<page>`.
+
+    The engine keeps one text entry per (page, t): a mod's `<page id="20105">` that lists only
+    its own weapons ADDS and REPLACES those `<t>` and leaves the page's other entries alone.
+    The `_union_children` dedupe keyed the whole `<page>`, so a later complete file with the same
+    page id discarded every earlier `<t>` it did not repeat. READ evidence for the per-`<t>`
+    rule: VRO ships `t/0001.xml` page 20105 with 729 of its own entries, and the game still
+    shows vanilla names for the weapons VRO does not list (2026-12-05).
+
+    A page's own attributes (title, descr) stay the first supplier's: UNMEASURED, no consumer.
+    Non-`<page>` children (none measured) are appended."""
+    pages: dict[str, etree._Element] = {}
+    for p in tree:
+        if isinstance(p.tag, str) and p.tag == "page" and p.get("id") is not None:
+            pages.setdefault(p.get("id"), p)
+    for page in overlay:
+        if not isinstance(page.tag, str):
+            continue
+        pid = page.get("id") if page.tag == "page" else None
+        target = pages.get(pid) if pid is not None else None
+        if target is None:
+            new = copy.deepcopy(page)
+            tree.append(new)
+            if pid is not None:
+                pages[pid] = new
+            if recorder is not None:
+                recorder.elem_created(new, Origin(source, "union-add"))
+            continue
+        index = {t.get("id"): t for t in target
+                 if isinstance(t.tag, str) and t.tag == "t" and t.get("id") is not None}
+        for t in page:
+            if not isinstance(t.tag, str):
+                continue
+            new = copy.deepcopy(t)
+            tid = t.get("id") if t.tag == "t" else None
+            old = index.get(tid) if tid is not None else None
+            if old is not None:
+                target.replace(old, new)
+                if recorder is not None:
+                    recorder.elem_replaced(old, new, Origin(source, "union-replace"))
+            else:
+                target.append(new)
+                if recorder is not None:
+                    recorder.elem_created(new, Origin(source, "union-add"))
+            if tid is not None:
+                index[tid] = new
+
+
 def _registry_rel(vpath: str) -> str:
     """The path a MERGE-KIND test must see: the document's path within its OWNER.
 
@@ -1455,6 +1505,10 @@ def apply_overlay(
             and plain_on_game and merges_plain_copy(vpath, oroot.tag)):
         _append_children(tree, oroot, recorder, source)
         return tree, "merge"
+    if (tree is not None and oroot.tag == tree.tag == "language"
+            and _is_text_vpath(_registry_rel(vpath))):
+        _union_text(tree, oroot, recorder=recorder, source=source)
+        return tree, "union"
     if (tree is not None and oroot.tag == tree.tag
             and _kind.startswith(_ADDITIVE_DIRS)):
         _union_children(tree, oroot, recorder=recorder, source=source,
@@ -1880,3 +1934,85 @@ def build_effective(
                        base_found=base_found or tree is not None,
                        base_from_game=from_game, skipped=skipped,
                        unmeasured=unmeasured)
+
+
+#: The t-files the engine opens for an English game (KB #29: 21 of 21 language opens are l044, plus the
+#: neutral file), in the order ONE layer's pair is applied: neutral first, so a layer's own English wins.
+#: That within-layer order is ASSUMED (no measured case decides it); the cross-layer order is not.
+LANGUAGE_VPATHS = ("t/0001.xml", "t/0001-l044.xml")
+
+
+def build_language(config: Config | None = None, extra_overlays: list[Path] | None = None,
+                   recorder: Recorder | None = None,
+                   vpaths: tuple[str, ...] = LANGUAGE_VPATHS) -> MergeResult:
+    """The ONE text document the player reads: every layer's t-files, LAYER BY LAYER in load order.
+
+    Base, then each DLC, then *extra_overlays* (mods, in load order); within a layer, *vpaths* in
+    order. A complete file merges per `<t>` (`_union_text`); a `<diff>` applies to everything
+    loaded so far, whichever file of whichever earlier layer supplied it.
+
+    WHY NOT one tree per vpath, English laid over neutral (the store's model until 2026-12-05):
+    that ranked the FILE above the LAYER, so the base game's `0001-l044.xml` beat every mod's
+    `0001.xml`. MEASURED 2026-12-05: VRO's complete `t/0001.xml` (729 entries, page 20105 weapon
+    names) lost 290 entries to base l044 text in the store, while the game shows VRO's names
+    ("SL Fragmentation Bomb Launcher (FBL)" for {20105,1254}, per in-game screenshot).
+
+    Nested patches `extensions/<owner>/<vpath>` follow `build_effective`'s rule: applied when
+    *owner* (a mod) supplied a complete file at that vpath; a patcher loading before the owner
+    applies right after the owner's file."""
+    config = config or Config()
+    dlc_layers = config.dlc_dirs()
+    layers = dlc_layers + list(config.overlays) + list(extra_overlays or [])
+    game_dirs = {d.resolve() for d in dlc_layers}
+    sources: list[str] = ["synthetic:language"]
+    skipped: list[str] = []
+    tree = etree.Element("language")
+
+    def apply(root: etree._Element, where: str, source: str) -> str | None:
+        nonlocal tree
+        if root.tag == "diff":
+            apply_diff(tree, root, recorder=recorder, source=source)
+            return "diff"
+        if root.tag == "language":
+            _union_text(tree, root, recorder=recorder, source=source)
+            return "union"
+        # Never a silent skip: a root that is neither is not text the engine can merge.
+        skipped.append(f"{source}/{where}: root <{root.tag}> is neither <diff> nor <language>; "
+                       f"not applied")
+        return None
+
+    for v in vpaths:
+        p = config.reference / v
+        if p.is_file():
+            apply(parse_file(p), v, "base")
+            sources.append(f"base:{v}")
+
+    owners: dict[str, list[str]] = {v: [] for v in vpaths}
+
+    def nested(odir: Path, owner: str, v: str) -> None:
+        where = f"extensions/{owner}/{v}"
+        nroot = overlay_root(odir, where, skipped)
+        if nroot is not None:
+            mode = apply(nroot, where, odir.name)
+            if mode:
+                sources.append(f"{odir.name}:{v}:{mode}(nested:{owner})")
+
+    for pos, odir in enumerate(layers):
+        is_mod = odir.resolve() not in game_dirs
+        for v in vpaths:
+            oroot = overlay_root(odir, v, skipped)
+            if oroot is not None:
+                mode = apply(oroot, v, odir.name)
+                if mode:
+                    sources.append(f"{odir.name}:{v}:{mode}")
+                if mode == "union" and is_mod and odir.name not in owners[v]:
+                    owners[v].append(odir.name)
+                    for prior in layers[:pos]:
+                        if prior.name.lower() != odir.name.lower():
+                            nested(prior, odir.name, v)
+            for owner in owners[v]:
+                if owner.lower() != odir.name.lower():
+                    nested(odir, owner, v)
+
+    return MergeResult(tree=tree, sources=sources, base_found=True, base_from_game=True,
+                       skipped=skipped)
