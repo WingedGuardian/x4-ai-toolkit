@@ -8356,6 +8356,11 @@ orchestrator killed the burners because they held the machine at 100% CPU, which
 user's 80% rule. Any further hunt must stay within that rule: at most 8 idle-priority burners,
 at most 10 minutes per sample, and only when the machine is under 60% before the sample.
 
+**The reading itself, FIXED 2026-12-25.** An empty stdout no longer reads as `allow` when the hook exited
+non-zero: exit 2 is the verdict `blocked`, any other `error`, neither is ever expected, and the dump record
+carries `rc`. Before that a crash limited to a harmless command shape passed every `allow` probe. The flake
+below is still not reproduced. RE-DERIVED BY: `tests/test_hook_suite_verdicts.py`.
+
 **Classification:** decision-tree row 4 (NOT REPRODUCED). No fix. The instrument makes the next
 occurrence self-identifying. Recommended: tee every gate run's `test-hooks.sh` output to the
 scratchpad so that occurrence is kept.
