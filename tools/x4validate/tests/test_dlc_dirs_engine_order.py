@@ -45,7 +45,8 @@ def test_a_dlc_loads_after_the_dlc_its_manifest_names(tmp_path):
 
 def test_the_known_dlc_keep_their_order_without_any_manifest(tmp_path):
     # reference/ is unpacked without content.xml
-    order = ["split", "terran", "pirate", "boron", "timelines", "mini_01", "mini_02"]
+    order = ["split", "terran", "pirate", "boron", "timelines", "mini_01", "mini_02",
+             "ventures"]
     for n in order:
         (tmp_path / "ref" / "extensions" / f"ego_dlc_{n}").mkdir(parents=True)
     cfg = _merge.Config(reference=tmp_path / "ref")
@@ -67,6 +68,31 @@ def test_a_dlc_patch_on_another_dlcs_content_applies(tmp_path):
         (ref / rel).write_text(text, encoding="utf-8")
     res = _merge.build_effective("libraries/jobs.xml", _merge.Config(reference=ref))
     assert res.tree.xpath("/jobs/job/@id") == ["base", "split_scout", "split_envoy"]
+
+
+def _order_warnings(tmp_path, monkeypatch, caplog) -> list[str]:
+    monkeypatch.setattr(_merge, "_warned_dlc_order", set())
+    with caplog.at_level("WARNING", logger="x4validate._merge"):
+        _merge.Config(reference=tmp_path / "ref").dlc_dirs()
+    return [r.getMessage() for r in caplog.records if "load order is a guess" in r.getMessage()]
+
+
+def test_a_dlc_with_no_manifest_and_no_table_row_is_named_as_a_guess(
+        tmp_path, monkeypatch, caplog):
+    ext = tmp_path / "ref" / "extensions"
+    _manifest(ext / "ego_dlc_declared", "ego_dlc_declared")
+    (ext / "ego_dlc_split").mkdir(parents=True)          # no manifest, but in the table
+    (ext / "ego_dlc_future").mkdir(parents=True)         # neither
+    messages = _order_warnings(tmp_path, monkeypatch, caplog)
+    assert len(messages) == 1 and "guess for ego_dlc_future:" in messages[0], messages
+
+
+def test_TWIN_dlc_with_a_manifest_or_a_table_row_are_not_called_a_guess(
+        tmp_path, monkeypatch, caplog):
+    ext = tmp_path / "ref" / "extensions"
+    _manifest(ext / "ego_dlc_declared", "ego_dlc_declared")
+    (ext / "ego_dlc_split").mkdir(parents=True)
+    assert _order_warnings(tmp_path, monkeypatch, caplog) == []
 
 
 def test_a_dependency_cycle_keeps_every_dlc(tmp_path):

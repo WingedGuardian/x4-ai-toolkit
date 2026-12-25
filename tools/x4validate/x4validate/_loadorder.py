@@ -284,7 +284,8 @@ def _manifest_deps(folder: str, _mtime_ns: int) -> tuple[str, ...]:
 
 
 def dlc_order(folders: list[str], manifest_dirs: list[Path],
-              fallback: dict[str, tuple[str, ...]]) -> list[str]:
+              fallback: dict[str, tuple[str, ...]],
+              undeclared: list[str] | None = None) -> list[str]:
     """DLC folder names in the order the engine applies them: a DLC loads after every
     installed DLC its content.xml names, ties by `sort_key` (the same repeated passes
     as :func:`compute_load_order`).
@@ -297,17 +298,24 @@ def dlc_order(folders: list[str], manifest_dirs: list[Path],
 
     *manifest_dirs* are the extensions folders to look for `<dlc>/content.xml` in, first
     hit wins; a DLC with no manifest there takes its dependencies from *fallback*.
+    A DLC with neither has no known dependencies, so its place is the folder order, which
+    is a guess: it is reported through *undeclared* (the `dropped` convention of
+    :func:`mod_deps`).
     """
     walk = sorted(folders, key=sort_key)
     have = {f.lower() for f in walk}
     waits: dict[str, set[str]] = {}
     for f in walk:
-        deps = fallback.get(f.lower(), ())
+        deps = fallback.get(f.lower())
         for d in manifest_dirs:
             manifest = d / f / "content.xml"
             if manifest.is_file():
                 deps = _manifest_deps(str(manifest.parent), manifest.stat().st_mtime_ns)
                 break
+        if deps is None:
+            deps = ()
+            if undeclared is not None:
+                undeclared.append(f)
         waits[f] = (set(deps) & have) - {f.lower()}
     ordered: list[str] = []
     done: set[str] = set()

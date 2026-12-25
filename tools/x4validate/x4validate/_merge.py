@@ -18,6 +18,7 @@ for any mod patching a base entry.
 from __future__ import annotations
 
 import copy
+import logging
 import math
 import os
 from collections.abc import Callable
@@ -30,6 +31,8 @@ from lxml import etree
 
 from x4validate import _cat, _loadorder, _paths
 from x4validate._provenance import Origin, Recorder
+
+logger = logging.getLogger(__name__)
 
 # --- Workspace defaults (overridable via Config / --reference / $X4_REFERENCE) ---
 # Keep this injectable: no hardcoded user path should be the only way to point at
@@ -91,7 +94,13 @@ _DLC_DEPS_9_00 = {
                         "ego_dlc_boron", "ego_dlc_timelines"),
     "ego_dlc_mini_02": ("ego_dlc_split", "ego_dlc_terran", "ego_dlc_pirate",
                         "ego_dlc_boron", "ego_dlc_timelines", "ego_dlc_mini_01"),
+    "ego_dlc_ventures": ("ego_dlc_split", "ego_dlc_terran", "ego_dlc_pirate",
+                         "ego_dlc_boron", "ego_dlc_timelines", "ego_dlc_mini_01",
+                         "ego_dlc_mini_02"),
 }
+
+#: DLC sets already warned about, so a loop over every document cannot repeat the line.
+_warned_dlc_order: set[tuple[str, ...]] = set()
 
 
 def order_dlc_dirs(dirs: list[Path], reference: Path) -> list[Path]:
@@ -101,8 +110,17 @@ def order_dlc_dirs(dirs: list[Path], reference: Path) -> list[Path]:
     if is_configured_reference(reference):
         manifests.append(GAME_ROOT / "extensions")
     by_name = {p.name: p for p in dirs}
-    return [by_name[n] for n in _loadorder.dlc_order(list(by_name), manifests,
-                                                      _DLC_DEPS_9_00)]
+    undeclared: list[str] = []
+    order = _loadorder.dlc_order(list(by_name), manifests, _DLC_DEPS_9_00, undeclared)
+    key = tuple(undeclared)
+    if key and key not in _warned_dlc_order:
+        _warned_dlc_order.add(key)
+        logger.warning(
+            "DLC load order is a guess for %s: no content.xml under %s and no entry in "
+            "the built-in dependency table (game 9.00). Ordered by folder name; a patch "
+            "it makes on another DLC, or another DLC makes on it, may be applied in the "
+            "wrong order.", ", ".join(undeclared), " or ".join(map(str, manifests)))
+    return [by_name[n] for n in order]
 
 
 def is_configured_reference(ref: Path | None) -> bool:
