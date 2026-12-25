@@ -336,15 +336,18 @@ def parse(text: str, var: str = DEFAULT_VAR) -> Dump:
         running = game_is_running()
         if running is True:
             why = ("X4 is running right now - it truncates uidata.xml at startup and "
-                   "writes it back on exit")
+                   "writes it back on exit. Quit the game and read it again")
         elif running is False:
-            why = "no X4 process is running, so nothing has ever been saved to it"
+            why = ("no X4 process is running, so either nothing was ever saved to it, or the "
+                   "last session ended without a clean exit (X4 empties the file at startup). "
+                   "Start the game and quit it normally, then read it again")
         else:
             why = ("either X4 is running (it truncates this file at startup and writes "
-                   "it back on exit), or nothing has ever been saved to it")
+                   "it back on exit), or nothing was ever saved to it, or the last session "
+                   "ended without a clean exit. Quit the game normally, then read it again")
         raise LiveDumpUnavailable(
             f"uidata.xml holds no saved data at all ({len(text)} bytes): {why}. "
-            f"Quit the game and read it again - this is NOT 'the probe found nothing'.")
+            f"This is NOT 'the probe found nothing'.")
 
     rows = [[unesc_field(f) for f in line.split("\t")]
             for line in lua_unescape(xml_unescape(extract_raw(text, var))).split("\n")
