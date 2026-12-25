@@ -414,6 +414,31 @@ precheck_build_info() {
   fi
 }
 
+#: What copy_toolkit needs Python for, asked by it and by the precheck below.
+_kb_needs_preserving() {   # DEST
+  [ -f "$1/KNOWLEDGEBASE.md" ] && ! cmp -s "$1/KNOWLEDGEBASE.md" "$SRC/KNOWLEDGEBASE.md" \
+    && ! _h_is_shipped "$1" KNOWLEDGEBASE.md
+}
+_build_info_is_stale() {   # DEST TRACKED
+  { [ ! -e "$SRC/BUILD-INFO" ] || [ "$2" = 1 ]; } && { [ -e "$1/BUILD-INFO" ] || [ -L "$1/BUILD-INFO" ]; }
+}
+
+#: Refuse for want of Python BEFORE the user's CLAUDE.md and AGENTS.md are moved aside. The copy
+#: refused after that, and left a folder in which no agent loads any instructions.
+precheck_python_for_copy() {   # DEST TRACKED
+  local dest="$1" junk need=""
+  _kb_needs_preserving "$dest" && need="keep your KNOWLEDGEBASE.md"
+  if _build_info_is_stale "$dest" "$2" && [ ! -L "$dest/BUILD-INFO" ]; then need="recycle old installer files"; fi
+  for junk in $X4_COPY_PRUNE; do
+    [ ! -e "$dest/$junk" ] && [ ! -L "$dest/$junk" ] || need="recycle old installer files"
+  done
+  [ -n "$need" ] || return 0
+  _oc_python && return 0
+  echo "REFUSING: this upgrade needs Python >= 3.10 to $need. Install it, or set X4_PYTHON to one, and" >&2
+  echo "  re-run. Nothing has been changed." >&2
+  exit 1
+}
+
 copy_toolkit() {
   refuse_if_dry_run "copying the toolkit into" "$1"  # copy_toolkit DEST  — copy tracked toolkit files (never game data / local config)
   local dest="$1" tracked=0
@@ -425,8 +450,7 @@ copy_toolkit() {
   # replace: preserving it saved a KNOWLEDGEBASE.pre-4.0-<sha>.md of the toolkit's own text on
   # every upgrade (release review H6). Only a KB that is neither the source's nor a shipped one
   # can hold the user's notes.
-  if [ -f "$dest/KNOWLEDGEBASE.md" ] && ! cmp -s "$dest/KNOWLEDGEBASE.md" "$SRC/KNOWLEDGEBASE.md" \
-     && ! _h_is_shipped "$dest" KNOWLEDGEBASE.md; then
+  if _kb_needs_preserving "$dest"; then
     if ! _oc_python; then
       echo "REFUSING: preserving the existing knowledgebase needs Python >= 3.10; no toolkit files were copied." >&2
       return 1
@@ -467,7 +491,7 @@ copy_toolkit() {
   # Mirror: install.ps1.
   # A LINK of that name (even a dangling one) is removed itself, never followed and never handed to the recycler (which
   # refuses links): a link holds nothing to recover. Mirror: install.ps1 (reparse point).
-  if { [ ! -e "$SRC/BUILD-INFO" ] || [ "$tracked" = 1 ]; } && { [ -e "$dest/BUILD-INFO" ] || [ -L "$dest/BUILD-INFO" ]; }; then
+  if _build_info_is_stale "$dest" "$tracked"; then
     if [ -L "$dest/BUILD-INFO" ]; then
       rm -f -- "$dest/BUILD-INFO" || return 1
     else
@@ -2578,6 +2602,7 @@ case "$METHOD" in
       tracked_marker=0
       _tracked_copy_set && tracked_marker=1
       precheck_build_info "$TOOLKIT" "$tracked_marker" || exit 1
+      precheck_python_for_copy "$TOOLKIT" "$tracked_marker"
       announce_copy_plan "$TOOLKIT"
       preserve_user_agents_md "$TOOLKIT"   # after every precheck, before the copy
       preserve_user_claude_md "$TOOLKIT"   # 3.x -> 4.0: same position, same shape
@@ -2626,6 +2651,7 @@ case "$METHOD" in
       tracked_marker=0
       _tracked_copy_set && tracked_marker=1
       precheck_build_info "$TOOLKIT" "$tracked_marker" || exit 1
+      precheck_python_for_copy "$TOOLKIT" "$tracked_marker"
       announce_copy_plan "$TOOLKIT"
       preserve_user_agents_md "$TOOLKIT"   # after every precheck, before the copy
       preserve_user_claude_md "$TOOLKIT"   # 3.x -> 4.0: same position, same shape

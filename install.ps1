@@ -1601,19 +1601,45 @@ function Test-BuildInfoPrecheck($dest, $tracked) {
   }
 }
 
+#: What Copy-Toolkit needs Python for, asked by it and by the precheck below.
+function Test-KbNeedsPreserving($dest) {
+  $notes = Join-Path $dest 'KNOWLEDGEBASE.md'
+  return ((Test-Path -LiteralPath $notes -PathType Leaf) -and
+          (Get-X4RawSha256 $notes) -ne (Get-X4RawSha256 (Join-Path $SRC 'KNOWLEDGEBASE.md')) -and
+          -not (Test-HIsShipped $dest 'KNOWLEDGEBASE.md'))
+}
+function Test-BuildInfoStale($tracked) {
+  return ($tracked -or -not (Test-Path -LiteralPath (Join-Path $SRC 'BUILD-INFO')))
+}
+
+#: Refuse for want of Python BEFORE the user's CLAUDE.md and AGENTS.md are moved aside. The copy
+#: refused after that, and left a folder in which no agent loads any instructions. Mirror:
+#: precheck_python_for_copy in install.sh.
+function Test-PythonForCopyPrecheck($dest, $tracked) {
+  $need = ''
+  if (Test-KbNeedsPreserving $dest) { $need = 'keep your KNOWLEDGEBASE.md' }
+  $marker = Get-Item -LiteralPath (Join-Path $dest 'BUILD-INFO') -Force -ErrorAction SilentlyContinue
+  if ((Test-BuildInfoStale $tracked) -and $marker -and
+      -not ($marker.Attributes -band [System.IO.FileAttributes]::ReparsePoint)) { $need = 'recycle old installer files' }
+  foreach ($junk in $X4CopyPrune) {
+    if (Test-Path -LiteralPath (Join-Path $dest $junk)) { $need = 'recycle old installer files' }
+  }
+  if (-not $need -or (Find-OcPython)) { return }
+  Write-Host "REFUSING: this upgrade needs Python >= 3.10 to $need. Install it, or set X4_PYTHON to one, and" -ForegroundColor Red
+  Write-Host '  re-run. Nothing has been changed.' -ForegroundColor Red
+  exit 1
+}
+
 function Copy-Toolkit($dest) {
   Refuse-IfDryRun 'copying the toolkit into' $dest
   $tracked = Get-TrackedCopySet
   Test-BuildInfoPrecheck $dest $tracked
   Test-ProjectSettingsPrecheck $dest
   New-Item -ItemType Directory -Force -Path (Join-Path $dest '.claude') | Out-Null
-  $notes = Join-Path $dest 'KNOWLEDGEBASE.md'
   $reference = Join-Path $SRC 'KNOWLEDGEBASE.md'
   # An UNEDITED KB some release shipped is ours to replace (release review H6; install.sh's
   # copy_toolkit): only a KB that is neither the source's nor a shipped one can hold notes.
-  if ((Test-Path -LiteralPath $notes -PathType Leaf) -and
-      (Get-X4RawSha256 $notes) -ne (Get-X4RawSha256 $reference) -and
-      -not (Test-HIsShipped $dest 'KNOWLEDGEBASE.md')) {
+  if (Test-KbNeedsPreserving $dest) {
     $py = Find-OcPython
     if (-not $py) { throw 'Preserving the existing knowledgebase needs Python >= 3.10; no toolkit files were copied.' }
     $extra = @($py | Select-Object -Skip 1)
@@ -1659,7 +1685,7 @@ function Copy-Toolkit($dest) {
   # A STALE BUILD-INFO: see the mirror in install.sh (copy_toolkit). Recycled when the source has none, or when it is a
   # checkout (only git's tracked set is copied, which never holds BUILD-INFO); it is not in $X4CopyPrune, which would also
   # stop a release source's BUILD-INFO being copied.
-  if ($tracked -or -not (Test-Path -LiteralPath (Join-Path $SRC 'BUILD-INFO'))) {
+  if (Test-BuildInfoStale $tracked) {
     $stale = Join-Path $dest 'BUILD-INFO'
     # The attributes, not Test-Path: a dangling link reads as absent to Test-Path. A LINK of that name (a reparse point)
     # is removed itself, never followed and never handed to the recycler (which refuses links): it holds nothing to
@@ -2646,6 +2672,7 @@ switch ($Method) {
       Test-ProjectSettingsPrecheck $Toolkit
       Test-LockedTargetsPrecheck $Toolkit
       Test-BuildInfoPrecheck $Toolkit (Get-TrackedCopySet)
+      Test-PythonForCopyPrecheck $Toolkit (Get-TrackedCopySet)
       Show-CopyPlan $Toolkit
       Save-UserAgentsMd $Toolkit        # after every precheck, before the copy
       Save-HUserClaudeMd $Toolkit       # 3.x -> 4.0: same position, same shape
@@ -2683,6 +2710,7 @@ switch ($Method) {
       Test-ProjectSettingsPrecheck $Toolkit
       Test-LockedTargetsPrecheck $Toolkit
       Test-BuildInfoPrecheck $Toolkit (Get-TrackedCopySet)
+      Test-PythonForCopyPrecheck $Toolkit (Get-TrackedCopySet)
       Show-CopyPlan $Toolkit
       Save-UserAgentsMd $Toolkit        # after every precheck, before the copy
       Save-HUserClaudeMd $Toolkit       # 3.x -> 4.0: same position, same shape
