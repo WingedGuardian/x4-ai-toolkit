@@ -18,6 +18,7 @@ from __future__ import annotations
 import json as _json
 import argparse
 import json
+import re
 import sqlite3
 import sys
 from pathlib import Path
@@ -574,6 +575,26 @@ def _reject_unknown_prop(con, kind: str, prop: str) -> bool:
     return True
 
 
+def _repeated_element_note(con, kind: str, prop: str, klass: str | None) -> str | None:
+    """Who holds *prop* under a bracketed key, or None.
+
+    An element with same-named siblings is stored as `production[<name>].time`, so asking
+    for `production.time` counts only the entities that have one <production>."""
+    if "[" in prop:
+        return None    # the caller named one of the repeated elements
+    rows = con.execute(
+        "SELECT a.prop, a.entity_id FROM attrs a JOIN entities e ON e.id=a.entity_id "
+        "WHERE e.kind=? AND a.prop LIKE '%[%' AND a.prop LIKE ?"
+        + (" AND e.klass=?" if klass else ""),
+        (kind, "%." + prop.rsplit(".", 1)[-1], *([klass] if klass else []))).fetchall()
+    hits = [(p, ent) for p, ent in rows if re.sub(r"\[[^\]]*\]", "", p) == prop]
+    if not hits:
+        return None
+    return (f"NOT in this count: {len({ent for _p, ent in hits})} {kind}(s) hold it under a "
+            f"repeated element, stored with a bracketed key such as {hits[0][0]!r} "
+            f"({len(hits)} value(s))")
+
+
 def _prop_suggestions(con, kind: str, prop: str, limit: int = 3) -> list[str]:
     """Stored props for *kind* a caller plausibly meant. Store-derived, never a rule."""
     out: list[str] = []
@@ -865,6 +886,9 @@ def _cmd_attr(con, args) -> int:
         mod = "" if r["chain"] is None else f"  ← {r['origin']}"
         print(f"{r['name']:<44} {r['value']:>14}{mod}")
     print(f"\n{_count_line(len(rows), total, f'value(s) for {args.prop}')}  ·  {_ADVISORY}")
+    repeated = _repeated_element_note(con, args.kind, args.prop, args.klass)
+    if repeated:
+        print(repeated)
     return 0
 
 

@@ -99,3 +99,16 @@ def test_diff_mod_counts_removals_for_a_mod_that_sets_values_too(ask):
 def test_diff_mod_still_refuses_a_name_no_active_mod_has(ask):
     rc, _, err = ask("diff-mod", "no_such_mod")
     assert rc == 2 and "no_such_mod" in err
+
+
+# --- attr: entities that hold the property under a repeated element ---------------
+
+def test_attr_counts_the_entities_whose_element_is_repeated(ask):
+    rc, out, _ = ask("attr", "ware", "production.time")
+    assert rc == 0 and "1 value(s) for production.time" in out
+    assert "NOT in this count: 1 ware(s) hold it under a repeated element" in out
+    assert "production[" in out
+
+
+def test_attr_says_nothing_extra_when_no_element_is_repeated(ask):
+    assert "NOT in this count" not in ask("attr", "macro", "thrust.forward")[1]
