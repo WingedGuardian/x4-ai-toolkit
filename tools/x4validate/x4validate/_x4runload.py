@@ -248,11 +248,12 @@ class SaveLoader:
                 ship = _x4runseta.occupied_ship(client)
                 self._seta = _x4runseta.Seta(client, self.seta_sampler(client), self.build, sleep=self.sleep)
                 result = self._seta.start(ship)
-        except ActionUncertain as exc:
-            self._seta_journal(state, {"step": "start", "status": "uncertain", "reason": str(exc)})
-            return (f"SETA start UNCERTAIN ({exc}): it may be on; x4run stops it before the close. The run is "
-                    "not presented as accelerated")
-        except Exception as exc:  # noqa: BLE001 - reported, the run goes on at normal speed
+        except Exception as exc:  # noqa: BLE001 - reported, the run goes on
+            # `started` is set just before the request is sent, so any later error leaves SETA possibly on.
+            if isinstance(exc, ActionUncertain) or (self._seta is not None and self._seta.started is not None):
+                self._seta_journal(state, {"step": "start", "status": "uncertain", "reason": str(exc)})
+                return (f"SETA start UNCERTAIN ({exc}): it may be on; x4run stops it before the close. The run is "
+                        "not presented as accelerated")
             self._seta_journal(state, {"step": "start", "status": "not_started", "reason": str(exc)})
             return f"SETA not started: {exc}; the run continues at normal speed"
         self._seta_journal(state, {"step": "start", **result})

@@ -1,12 +1,14 @@
-"""`SaveLoader` steps after launch: waiting for a running world."""
+"""`SaveLoader` steps after launch: waiting for a running world, and starting SETA."""
 from __future__ import annotations
 
+import contextlib
 import json
 from types import SimpleNamespace
 
 import pytest
 
 from test_x4runlive import OLD, WIN, gt, pause
+from test_x4runseta import Game
 from x4validate import _x4runload
 from x4validate._livepipe import Reply
 
@@ -58,3 +60,42 @@ def test_game_time_that_keeps_failing_ends_in_a_timeout_that_says_why(loader):
 def test_an_older_helper_without_game_time_is_still_ready_at_once(loader):
     reading = _settle(loader, OLD)
     assert reading.state == "unknown" and "older build" in reading.detail
+
+
+# ------------------------------------------------------------------------------------------------------- SETA start
+def _with_seta(loader, game, sampler):
+    game.query = lambda verb: Reply(1, "OK", "occupiedship=1046331ULL")
+    loader._seta, loader.build = None, game.BINDING
+    loader.seta_session = lambda state, mode: contextlib.nullcontext(game)
+    loader.seta_sampler = lambda client: sampler
+    return loader._seta_start(loader.run)
+
+
+def _seta_rows(loader):
+    lines = (loader.journal / "seta.jsonl").read_text(encoding="utf-8").splitlines()
+    return [json.loads(line)["status"] for line in lines]
+
+
+def test_a_failure_after_seta_was_requested_is_reported_as_uncertain(loader):
+    game = Game()
+
+    def sampler(ship):
+        if game.dispatched:
+            raise TimeoutError("no reply within 15 s")
+        return game.sample(ship)
+
+    said = _with_seta(loader, game, sampler)
+    assert game.active
+    assert "UNCERTAIN" in said and "no reply within 15 s" in said and "normal speed" not in said, said
+    assert _seta_rows(loader) == ["uncertain"]
+
+
+def test_a_failure_before_seta_was_requested_says_it_did_not_start(loader):
+    game = Game()
+
+    def sampler(ship):
+        raise TimeoutError("no reply within 15 s")
+
+    said = _with_seta(loader, game, sampler)
+    assert said.startswith("SETA not started") and game.dispatched == []
+    assert _seta_rows(loader) == ["not_started"]
