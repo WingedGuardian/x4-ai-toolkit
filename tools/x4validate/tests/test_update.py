@@ -5,6 +5,8 @@ Uses a tiny synthetic schema so tests stay fast (the real md.xsd/common.xsd take
 
 from pathlib import Path
 
+import pytest
+
 from x4validate import _check, _merge, _migration, _xsd
 
 _TINY_XSD = '''<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
