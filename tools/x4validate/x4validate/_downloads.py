@@ -117,9 +117,12 @@ def _find_7z() -> str | None:
 
 
 def _run_7z(exe: str, args: list[str]) -> bytes:
-    """Run 7-Zip and return stdout, or raise with the reason. `--` keeps a name from being a switch."""
+    """Run 7-Zip and return stdout, or raise with the reason. `--` keeps a name from being a switch.
+
+    `-sccUTF-8`: without it member names are printed in the console's code page, and a name that does
+    not survive that cannot be asked for again."""
     try:
-        r = subprocess.run([exe, *args], capture_output=True, timeout=SEVENZIP_TIMEOUT_S, check=False)
+        r = subprocess.run([exe, args[0], "-sccUTF-8", *args[1:]], capture_output=True, timeout=SEVENZIP_TIMEOUT_S, check=False)
     except subprocess.TimeoutExpired as exc:
         raise ArchiveUnreadable(f"7-Zip timed out after {SEVENZIP_TIMEOUT_S} s") from exc
     except OSError as exc:
@@ -127,6 +130,14 @@ def _run_7z(exe: str, args: list[str]) -> bytes:
     if r.returncode != 0:
         raise ArchiveUnreadable(f"7-Zip exit {r.returncode}: not a readable archive")
     return r.stdout
+
+
+def _extract_7z(exe: str, path: Path, member: str) -> bytes:
+    """One listed member's bytes. 7-Zip exits 0 when a name matches nothing, so no bytes is a failed read."""
+    data = _run_7z(exe, ["e", "-so", "-spd", "--", str(path), member])
+    if not data:
+        raise ArchiveUnreadable(f"7-Zip listed {member} but extracted nothing")
+    return data
 
 
 def _read_with_7z(path: Path, exe: str | None) -> list[tuple[str, bytes]]:
@@ -139,7 +150,7 @@ def _read_with_7z(path: Path, exe: str | None) -> list[tuple[str, bytes]]:
             continue
         member = line[len("Path = "):].strip()
         if _is_manifest_member(member):
-            data = _run_7z(exe, ["e", "-so", "-spd", "--", str(path), member])
+            data = _extract_7z(exe, path, member)
             if len(data) > MAX_MANIFEST_BYTES:
                 raise ArchiveUnreadable(f"{member} is larger than a manifest should be")
             out.append((member, data))
@@ -231,7 +242,7 @@ def read_icon_lists(path: Path, sevenzip: str | None) -> tuple[dict[str, bytes],
         if hit[1] == "packed":
             packed.add(hit[0])
         else:
-            data = _run_7z(sevenzip, ["e", "-so", "-spd", "--", str(path), member])
+            data = _extract_7z(sevenzip, path, member)
             if len(data) > MAX_ICON_LIST_BYTES:
                 raise ArchiveUnreadable(f"{member} is larger than an icon list should be")
             lists[hit[0]] = data

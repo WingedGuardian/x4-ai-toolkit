@@ -1,7 +1,9 @@
 """`x4modlist downloads`: archives compared with what is installed, by manifest id."""
 
 import json
+import subprocess
 import zipfile
+from pathlib import Path
 
 import pytest
 
@@ -967,3 +969,28 @@ def test_the_newest_copy_is_chosen_by_day_not_by_date_text(world, tmp_path, caps
     _zip(tmp_path, "b.zip", {"x/content.xml": _manifest("mod_new", "100", "2024-10-01")})
     _, report = _report(capsys, tmp_path)
     assert [r["file"] for r in report["rows"]] == ["b.zip"]
+
+
+@pytest.mark.skipif(_downloads._find_7z() is None, reason="needs 7-Zip")
+@pytest.mark.parametrize("folder", ["\u041c\u043e\u0434", "\u6a21\u7ec4", "Schl\u00fcssel", "plain"])
+def test_a_7z_whose_mod_folder_is_not_ascii_yields_its_manifest(tmp_path, folder):
+    src = tmp_path / "src" / folder
+    src.mkdir(parents=True)
+    (src / "content.xml").write_bytes(_manifest("mod_new"))
+    archive = tmp_path / "a.7z"
+    exe = _downloads._find_7z()
+    subprocess.run([exe, "a", "-bd", str(archive), str(src)], check=True, capture_output=True)
+    assert _downloads.read_manifests(archive, exe) == [(str(Path(folder) / "content.xml"), _manifest("mod_new"))]
+
+
+def test_a_listed_member_that_extracts_to_nothing_makes_the_archive_unreadable(
+        world, tmp_path, capsys, monkeypatch):
+    """7-Zip exits 0 for a name that matches nothing; that is not a statement about the manifest."""
+    monkeypatch.setattr(_downloads, "_find_7z", lambda: "7z")
+    monkeypatch.setattr(_downloads, "_run_7z",
+                        lambda exe, args: b"Path = mod/content.xml\n" if args[0] == "l" else b"")
+    (tmp_path / "a.7z").write_bytes(b"7z-bytes")
+    rc, out, _ = _run(capsys, tmp_path)
+    assert rc == 3
+    assert "a.7z: 7-Zip listed mod/content.xml but extracted nothing" in out
+    assert "UNUSABLE MANIFEST" not in out
