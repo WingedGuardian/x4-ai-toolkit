@@ -36,6 +36,7 @@ from __future__ import annotations
 
 import collections
 import json
+import os
 import re
 import shutil
 import sys
@@ -566,7 +567,9 @@ def main(argv: list[str] | None = None) -> int:
 def _crosscheck_cmd(args, log: Path) -> int:
     from . import _check, _merge
 
-    mod = Path(args.mod)
+    # The folder NAME is what the engine logs, and `.` has none. Not `resolve()`: a mod
+    # deployed as a link is logged under the link's name, not its target's.
+    mod = Path(os.path.abspath(args.mod))
     if not mod.is_dir():
         print(f"x4debug: not a mod directory: {mod}", file=sys.stderr)
         return 2

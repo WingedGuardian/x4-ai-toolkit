@@ -97,3 +97,40 @@ def test_triage_names_every_index_miss(tmp_path, capsys):
     assert rc == 0
     for name in names:
         assert f"'{name}'" in out, out
+
+
+# --- crosscheck -------------------------------------------------------------------
+
+@pytest.fixture
+def mod(tmp_path, monkeypatch):
+    """modA: one op that misses, one that misses with silent="true"."""
+    from x4validate import _merge
+    ref, folder = tmp_path / "reference", tmp_path / "ext" / "modA"
+    (ref / "libraries").mkdir(parents=True)
+    (ref / "libraries" / "wares.xml").write_text("<wares/>", encoding="utf-8")
+    (ref / "index").mkdir()
+    for index in ("macros", "components"):
+        (ref / "index" / f"{index}.xml").write_text("<index/>", encoding="utf-8")
+    (folder / "libraries").mkdir(parents=True)
+    (folder / "content.xml").write_text('<content id="modA" version="1"/>', encoding="utf-8")
+    monkeypatch.setattr(_merge, "REFERENCE", ref)
+    monkeypatch.setattr(_merge.Config, "dlc_dirs", lambda self: [])
+
+    def ops(*rows):
+        (folder / "libraries" / "wares.xml").write_text("<diff>" + "".join(
+            f'<remove sel="{sel}"{extra}/>' for sel, extra in rows) + "</diff>", encoding="utf-8")
+        return folder
+    return ops
+
+
+_LOUD, _QUIET = ("//ware[@id='x']", ""), ("//ware[@id='q']", ' silent="true"')
+
+
+def test_crosscheck_takes_the_mod_name_from_the_current_folder(tmp_path, monkeypatch, capsys, mod):
+    folder, log = mod(_LOUD), _log(tmp_path, _ONE)
+    full = _run(capsys, "crosscheck", folder, log, "--tier", "a")
+    assert full[0] == 0 and "agreed           : 1" in full[1], full
+    monkeypatch.chdir(folder)
+    assert _run(capsys, "crosscheck", ".", log, "--tier", "a") == full
+    monkeypatch.chdir(folder / "libraries")
+    assert _run(capsys, "crosscheck", os.pardir, log, "--tier", "a") == full
