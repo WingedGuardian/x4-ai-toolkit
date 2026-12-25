@@ -18,7 +18,11 @@ common ancestor, so their attribute changes can be keyed on
     in D1 only ................. author-edit
     in D2 only ................. upstream-drift
     in both, same new value .... converged
-    in both, different values .. BOTH-MOVED   <- the only real decision
+    in both, different values .. BOTH-MOVED   <- a decision
+
+One side can also delete what the other side changed (a file, or a node inside one).
+There is no second value to compare then, so those are listed separately in
+:attr:`ThreeWay.edited_and_deleted`, and they are decisions too.
 
 Reusing `_diff` rather than re-implementing it is deliberate: a second
 implementation of the same normalisation is what made an independent measurement
@@ -67,6 +71,15 @@ class Conflict:
     kind: str = "both-moved"
 
 
+@dataclass(frozen=True)
+class EditedAndDeleted:
+    """A file or node one side changed and the other side deleted. Also a decision."""
+    vpath: str
+    #: canonical node path, or "" when the whole file was deleted
+    node: str
+    what: str
+
+
 @dataclass
 class ThreeWay:
     base: str
@@ -76,6 +89,7 @@ class ThreeWay:
     upstream_drift: list[Change] = field(default_factory=list)
     converged: list[Change] = field(default_factory=list)
     both_moved: list[Conflict] = field(default_factory=list)
+    edited_and_deleted: list[EditedAndDeleted] = field(default_factory=list)
 
     #: documents present in the archived mod but NOT in the baseline. Direction
     #: is unknowable for these, so they are excluded from every bucket above --
@@ -83,6 +97,9 @@ class ThreeWay:
     no_base: list[str] = field(default_factory=list)
     #: documents in the baseline that the archived mod does not have.
     dropped_by_author: list[str] = field(default_factory=list)
+    #: documents in the baseline and the archive that CURRENT no longer has. The ones the
+    #: author edited are in `edited_and_deleted` as well.
+    deleted_upstream: list[str] = field(default_factory=list)
     #: could not be parsed on some side; NOT the same as unchanged.
     unreadable: list[str] = field(default_factory=list)
     #: node-level adds/removes are surfaced, not classified -- stated, not hidden.
@@ -226,6 +243,30 @@ def _join_keys(vmap: dict[str, str], ids: set[str], label: str,
     return out
 
 
+def _inside_any(node: str, removed: set[str]) -> bool:
+    """Is *node*, or a node it sits inside, in *removed*?
+
+    Keys can hold a `/` themselves (`add[@sel=/wares]`), so this tests every prefix that
+    ends at a `/` instead of splitting the path into steps."""
+    return node in removed or any(node[:i] in removed
+                                  for i, ch in enumerate(node) if ch == "/")
+
+
+def _edits_inside(edits: _diff.FileDiff, deletions: _diff.FileDiff) -> dict[str, str]:
+    """{node: what was done to it} for every edit in *edits* to a node *deletions* removed."""
+    removed = set(deletions.nodes_removed)
+    if not removed:
+        return {}
+    attrs: dict[str, list[str]] = {}
+    for node, attr, _old, _new in edits.attr_changes:
+        if _inside_any(node, removed):
+            attrs.setdefault(node, []).append(f"@{attr}")
+    out = {node: "changed " + ", ".join(sorted(names)) for node, names in attrs.items()}
+    out.update({node: "added this node" for node in edits.nodes_added
+                if _inside_any(node, removed)})
+    return out
+
+
 def three_way(base: Path | list[Path], archived: Path, current: Path) -> ThreeWay:
     """Classify *archived* vs *current* changes using *base* as the common ancestor.
 
@@ -280,7 +321,7 @@ def three_way(base: Path | list[Path], archived: Path, current: Path) -> ThreeWa
         # malformed in the archive reported "VERBATIM (author touched nothing): 3",
         # rc 0. That is the number this module calls the headline, and it drives a
         # destructive action -- "take upstream wholesale for these files".
-        compared: set[str] = set()
+        compared: dict[str, _diff.FileDiff] = {}
         for key in sorted(shared & other_map.keys()):
             if key.endswith(".xsd"):
                 continue
@@ -295,20 +336,40 @@ def three_way(base: Path | list[Path], archived: Path, current: Path) -> ThreeWa
                     f"compared, and NOT counted as unchanged")
                 continue
             fd = _diff.diff_file(o, n, other_map[key])
-            compared.add(key)
+            compared[key] = fd
             if fd.weight:
                 touched.add(other_map[key])
             for node, attr, old, new in fd.attr_changes:
                 idx[(key, node, attr)] = (old, new)
-            if side == "archived" and (fd.nodes_added or fd.nodes_removed):
+            if fd.nodes_added or fd.nodes_removed:
+                who = "author" if side == "archived" else "upstream"
                 r.node_level.append(
                     f"{other_map[key]}: +{len(fd.nodes_added)} / "
-                    f"-{len(fd.nodes_removed)} node(s) (author side; node-level "
+                    f"-{len(fd.nodes_removed)} node(s) ({who} side; node-level "
                     f"changes are reported, not classified)")
         return idx, touched, compared
 
     a_idx, a_touched, a_compared = _index(a_map, archived, "archived")
-    u_idx, _, _ = _index(c_map, current, "current")
+    u_idx, _, u_compared = _index(c_map, current, "current")
+
+    r.deleted_upstream = sorted(a_map[k] for k in shared - c_map.keys())
+    for key in sorted(a_compared):
+        fd, vpath = a_compared[key], a_map[key]
+        if key not in c_map:
+            if fd.weight:
+                r.edited_and_deleted.append(EditedAndDeleted(
+                    vpath, "", f"the author made {fd.weight} change(s), upstream deleted the file"))
+        elif key in u_compared:
+            for node, did in sorted(_edits_inside(fd, u_compared[key]).items()):
+                r.edited_and_deleted.append(EditedAndDeleted(
+                    vpath, node, f"the author {did}, upstream deleted it"
+                    if did.startswith("changed") else
+                    f"the author {did}, upstream deleted what it sits in"))
+            for node, did in sorted(_edits_inside(u_compared[key], fd).items()):
+                r.edited_and_deleted.append(EditedAndDeleted(
+                    vpath, node, f"upstream {did}, the author deleted it"
+                    if did.startswith("changed") else
+                    f"upstream {did}, the author deleted what it sits in"))
 
     for key in sorted(a_idx.keys() | u_idx.keys()):
         joinkey, node, attr = key
