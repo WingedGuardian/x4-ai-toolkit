@@ -712,6 +712,9 @@ def cmd_downloads(args) -> int:
     left_out = _registry.dropped_note(active)
     if left_out:
         print(f"NOT counted as active (the engine does not load it): {left_out}", file=sys.stderr)
+    assumed = _registry.model_note(active)
+    if assumed:
+        print(f"note: {assumed}", file=sys.stderr)
     if not installed:
         print("error: no installed mods were found, so nothing can be compared. "
               "Run `x4validate --paths` to see where the tool is looking.", file=sys.stderr)

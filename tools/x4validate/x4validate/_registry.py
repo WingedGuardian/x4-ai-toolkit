@@ -292,7 +292,7 @@ class ModList(list):
     ``.notes`` holds what is NOT an exclusion but still makes the modelled set or
     order an assumption: an UNMEASURED root (the Steam Workshop root, or an
     unconfigured folder beside another root), a dependency id matched only ignoring
-    case, and -- appended by `_loadorder.compute_load_order` when it orders this list
+    case, a configured profile that could not be read (scope "active"), and -- appended by `_loadorder.compute_load_order` when it orders this list
     -- a duplicate id or folder, a dependency cycle, an unmeasured cross-root pass.
     Kept apart from ``.dropped`` because :func:`left_out` reads every ``.dropped``
     record as "this folder was left out"; :func:`model_note` renders them.
@@ -424,14 +424,20 @@ def mods(scope: str, dirs: list[Path] | None = None,
     # rules decide what else the engine would then leave out (a mod that requires one of them). Exact ids; the
     # caller resolves names. Applied after the profile read so it also holds when the profile is unreadable.
     off = {str(i) for i in (without or ())}
+    notes: list[str] = []
     try:
         prof = dict(ingest_content_xml())
-    except (OSError, etree.XMLSyntaxError):
+    except (OSError, etree.XMLSyntaxError) as exc:
         # silent-ok: FAIL OPEN, and deliberately. No readable profile means we
         # cannot know what is switched off; treating every mod as enabled matches
         # the registry's documented "absent = enabled" convention and keeps this
-        # from quietly EMPTYING the world model on a machine with no profile.
+        # from quietly EMPTYING the world model on a machine with no profile. A
+        # profile that IS configured was expected to answer, so that case is noted.
         prof = {}
+        if PROFILE_CONTENT is not None:
+            notes.append(f"the profile {PROFILE_CONTENT} could not be read "
+                         f"({type(exc).__name__}), so a mod switched off there is modelled "
+                         "as ON unless its own manifest disables it")
     prof.update({i: False for i in off})
     seen = {d["id"].lower() for d in dlc}
     for sub in _reference_dlc_dirs(dlc_config):
@@ -439,7 +445,6 @@ def mods(scope: str, dirs: list[Path] | None = None,
         if entry["id"].lower() not in seen:
             seen.add(entry["id"].lower())
             dlc.append(entry)
-    notes: list[str] = []
     active = _active_filter(installed, prof, dlc, sink, notes)
     if dropped is not None:
         dropped.extend(sink)

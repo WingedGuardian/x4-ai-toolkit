@@ -243,3 +243,30 @@ def test_d_the_profile_can_still_disable_a_reference_DLC(tmp_path, monkeypatch):
     _manifest(ext, "needs_dlc", deps=[("ego_dlc_boron", False)])
     got = _registry.mods("active", [ext], dlc_config=_merge.Config(reference=ref))
     assert got == []
+
+
+# --- a profile that cannot be read --------------------------------------------------------
+
+@pytest.mark.parametrize("state", ["cut short", "missing"])
+def test_a_configured_profile_that_cannot_be_read_is_noted_on_the_result(tmp_path, monkeypatch, state):
+    """Every mod then counts as switched on, so the result says that is an assumption."""
+    ext = tmp_path / "extensions"
+    (ext / "off_mod").mkdir(parents=True)
+    (ext / "off_mod" / "content.xml").write_text('<content id="off_mod"/>', encoding="utf-8")
+    prof = tmp_path / "content.xml"
+    prof.write_text('<content><extension id="off_mod" enabled="false"/></content>', encoding="utf-8")
+    monkeypatch.setattr(_registry, "PROFILE_CONTENT", prof)
+    good = _registry.mods("active", [ext])
+    assert (list(good), good.notes) == ([], [])
+
+    if state == "missing":
+        prof.unlink()
+    else:
+        prof.write_text('<content><extension id="off_mod" enab', encoding="utf-8")
+    fallback = _registry.mods("active", [ext])
+    assert [m["id"] for m in fallback] == ["off_mod"], "the fallback itself is unchanged"
+    assert "could not be read" in _registry.model_note(fallback)
+    assert str(prof) in _registry.model_note(fallback)
+
+    monkeypatch.setattr(_registry, "PROFILE_CONTENT", None)
+    assert _registry.mods("active", [ext]).notes == [], "no profile configured is not a failed read"
