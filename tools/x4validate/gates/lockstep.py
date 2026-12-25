@@ -103,13 +103,29 @@ def committed_files(repo: Path) -> list[str] | None:
     return [rel for rel in out.stdout.decode("utf-8", "replace").split("\0") if rel]
 
 
-def lua_writers(repo: Path, ui_rel: str, var: str) -> tuple[int, int]:
-    """(committed Lua files in the mod that declares *var*, those that assign it)."""
+#: A Lua line that assigns a global spelled like a saved variable (`__name = ...`).
+LUA_GLOBAL_RE = re.compile(r"^\s*(__\w+)\s*=(?!=)", re.M)
+
+
+def lua_writers(repo: Path, ui_rel: str, declared: list[str]) -> dict[str, set[str]] | None:
+    """{committed Lua file of the mod: the saved-variable-like globals it assigns}, or None
+    when the files cannot be listed or read, which is not the same as having none.
+
+    Only files that write a *declared* variable keep undeclared names: elsewhere `__index = `
+    is a metatable field."""
+    files = committed_files(repo)
+    if files is None:
+        return None
     folder = ui_rel.rpartition("/")[0] + "/"
-    lua = [rel for rel in committed_files(repo) or ()
-           if rel.startswith(folder) and rel.lower().endswith(".lua")]
-    assigns = re.compile(rf"^\s*{re.escape(var)}\s*=(?!=)", re.M)
-    return len(lua), sum(bool(assigns.search(committed(repo, rel) or "")) for rel in lua)
+    out: dict[str, set[str]] = {}
+    for rel in files:
+        if rel.startswith(folder) and rel.lower().endswith(".lua"):
+            text = committed(repo, rel)
+            if text is None:
+                return None
+            names = set(LUA_GLOBAL_RE.findall(text))
+            out[rel] = names if names & set(declared) else set()
+    return out
 
 
 def _rel_to_repo(repo: Path, path: Path) -> str | None:
@@ -261,14 +277,21 @@ def main(argv=None) -> int:
         if not found:
             bad.append((rel, "committed blob declares no savedvariable", None))
             continue
+        writers = lua_writers(mod_repo, rel, found)
+        if writers is None:
+            _env.skip(f"could not read the committed Lua beside {rel}",
+                      "whether it writes the declared variable is unknown, so a pass would be a guess")
         for var in found:
             rows.append((rel, var))
-            n_lua, n_writers = lua_writers(mod_repo, rel, var)
-            if not n_lua:
+            if not writers:
                 print(f"  NOT CHECKED  {rel}: no committed Lua to compare {var} with")
-            elif not n_writers:
+            elif not any(var in names for names in writers.values()):
                 bad.append((rel, f"declares {var}, but no committed Lua file of that mod "
-                                 f"({n_lua} read) assigns it", None))
+                                 f"({len(writers)} read) assigns it", None))
+        # One branch can write the right name and the next a renamed one.
+        for lua, names in writers.items():
+            for name in sorted(names - set(found)):
+                bad.append((lua, f"assigns {name}, which {rel} does not declare", None))
 
     for rel, var in rows:
         mark = "ok " if var == cli_var else "!! "
