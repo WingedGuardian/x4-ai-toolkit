@@ -3352,6 +3352,22 @@ def check_script_validation_scope(mod_dir: Path, config: _merge.Config,
             f"(e.g. {with_schema[0]})")
 
 
+def check_lua_scope(mod_dir: Path, report: Report) -> None:
+    """Disclose the mod's Lua files, loose and packed: no check here reads Lua, so a run
+    over a mod with broken Lua finds nothing and must not read as if it had looked."""
+    lua = (".lua", ".xpl")
+    files = {p.relative_to(mod_dir).as_posix().lower() for p in mod_dir.rglob("*")
+             if p.is_file() and p.name.lower().endswith(lua)}
+    # packed-ok: the loose half is the rglob directly above.
+    files |= {v.lower() for v in _cat.mod_vfs(mod_dir, xml_only=False, packed_only=True)
+              if v.lower().endswith(lua)}
+    if files:
+        report.skip("Lua files",
+                    f"{len(files)} .lua/.xpl file(s), e.g. {min(files)}: no check here reads Lua, "
+                    "so a syntax error, or a file that ui.xml names and the mod does not ship, "
+                    "is not reported (--update only searches .lua text for calls that 9.0 removed)")
+
+
 def check_required_attrs(mod_dir: Path, config: _merge.Config,
                          report: Report) -> set[tuple[str, int, str]]:
     """Gating pass for `attribute X is required but missing` — no schema compile.
@@ -3835,6 +3851,7 @@ def validate(
     # reported a confident 0 -- the silent-default shape (CLAUDE.md's
     # `el.get("id")` row). Use `Report.errors`, which cannot miss this way.
     already = check_required_attrs(mod_dir, config, report)
+    check_lua_scope(mod_dir, report)
     if not update:
         # Discloses what is STILL not checked now that the cheap half has run.
         check_script_validation_scope(mod_dir, config, report)
