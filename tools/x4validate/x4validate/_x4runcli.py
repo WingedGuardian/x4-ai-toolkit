@@ -336,6 +336,21 @@ def _failure(exc: BaseException, io: _Io) -> int:
     return 2
 
 
+def _note_active_deployment(store: StateStore, io: _Io) -> None:
+    """Name a test deployment that is still live. A driver that died cannot restore it, and the
+    run record says nothing about it."""
+    from . import _x4testcontext
+
+    marker = store.folder / _x4testcontext.MARKER
+    if not _x4testcontext._exists(marker):
+        return
+    io.say(f"test deployment: STILL ACTIVE (marker {marker}): temporary test files may be live in "
+           "the game or profile folder")
+    first = "close the recorded game with `x4run stop`, then " if store.path.exists() else ""
+    io.say(f"  a run in progress restores it itself. If its driver is gone, {first}run "
+           "`x4run context recover`")
+
+
 def _cmd_status(store: StateStore, run, sleep, io: _Io) -> int:
     rc = 0
     try:
@@ -677,8 +692,15 @@ def main(argv: list[str] | None = None, *, run=subprocess.run, sleep=time.sleep,
             store = StateStore(state_folder())
         except StateFolderError as exc:
             return _failure(exc, io)
-    if args.cmd == "status":
-        return _cmd_status(store, run, sleep, io)
+    if args.cmd in ("status", "stop", "forget"):
+        if args.cmd == "status":
+            rc = _cmd_status(store, run, sleep, io)
+        elif args.cmd == "stop":
+            rc = _cmd_stop(args, run=run, sleep=sleep, clock=clock, store=store, io=io)
+        else:
+            rc = _cmd_forget(run=run, sleep=sleep, store=store, io=io)
+        _note_active_deployment(store, io)
+        return rc
     if args.cmd == "context":
         return _cmd_context(args, game_root, store, sleep, io)
     if args.cmd == "run":
@@ -686,11 +708,7 @@ def main(argv: list[str] | None = None, *, run=subprocess.run, sleep=time.sleep,
                         store=store, ready_probe=ready_probe, test_context=test_context, io=io)
     if args.cmd == "play":
         return _cmd_play(args, run=run, sleep=sleep, clock=clock, game_root=game_root, store=store, io=io)
-    if args.cmd == "stop":
-        return _cmd_stop(args, run=run, sleep=sleep, clock=clock, store=store, io=io)
-    if args.cmd == "screenshot":
-        return _cmd_screenshot(store, io, capture or _x4runshot.capture)
-    return _cmd_forget(run=run, sleep=sleep, store=store, io=io)
+    return _cmd_screenshot(store, io, capture or _x4runshot.capture)
 
 
 if __name__ == "__main__":  # pragma: no cover

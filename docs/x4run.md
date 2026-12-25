@@ -190,7 +190,9 @@ ordinary and test copies. With the user's approval of the launch and the test
 profile selected, pass the manifest to `x4run run --test-context MANIFEST` alongside the usual launch
 arguments. The driver stages after taking its machine queue turn.
 
-Use `x4run context status` to inspect an interrupted deployment.
+Use `x4run context status` to inspect an interrupted deployment. `x4run status`,
+`stop` and `forget` also say when one is still active; their exit codes do not
+change for it.
 `x4run context recover` takes a machine queue turn and restores the
 recorded publications after confirmed closure. An overlapping edit stays live
 and keeps the recovery marker so it can be reconciled.
