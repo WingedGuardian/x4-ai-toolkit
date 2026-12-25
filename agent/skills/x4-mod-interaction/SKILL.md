@@ -110,7 +110,8 @@ user can jump to the source.
 - `x4stats` is a distribution comparison, not a power model. Same price ≠ same effectiveness.
 - **An empty result is not automatically a negative.** Each tool indexes a defined slice; content
   outside it returns nothing that *looks* identical to "nothing matched". Before reporting "no
-  interaction found", confirm the area is in scope — the toolkit's `docs/BLIND-SPOTS.md` is the
+  interaction found", confirm the area is in scope — the toolkit's
+  `tools/x4validate/docs/BLIND-SPOTS.md` is the
   register of what each tool does and does not see, with measured denominators.
 - Known structural exclusions to state rather than silently absorb: Lua is not analysed by any tool;
   galaxy-map and character macros are outside the effective store; `x4similar` scores on a fixed

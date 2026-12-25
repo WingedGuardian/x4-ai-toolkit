@@ -48,7 +48,8 @@ Work in this order. The goal is a short list of things that are actually broken,
 
 **2. Known-benign specifics — consult, don't memorize.** The catalogue of *which* mods currently
 produce known-harmless volume, and why, lives in **KNOWLEDGEBASE.md → "Debug triage"**. Read it at
-triage time. It is dated and revisable; this skill is not the place for it, because a mod list
+triage time. The shipped KNOWLEDGEBASE.md has no such section until you add one for your own modlist;
+without it, treat no mod's errors as known-harmless. It is dated and revisable; this skill is not the place for it, because a mod list
 changes and a skill that names mods goes quietly stale and starts suppressing real findings.
 
 **3. Expected-and-correct — do not report as a regression:**
