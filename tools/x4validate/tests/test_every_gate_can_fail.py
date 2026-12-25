@@ -313,8 +313,8 @@ REFUSAL_ONLY = {
                "of the gates that import it",
     "regress.py": "DELIBERATELY advisory, and says so in its own words: 'there is no "
                   "baseline here to regress against, so per-mod error counts are a "
-                  "report rather than a verdict'. Its one real failure mode is "
-                  "examining zero mods, which is rc 2. Giving it an rc 1 would mean "
+                  "report rather than a verdict'. It refuses (rc 2) when it "
+                  "examined zero mods or a named mod is not installed. Giving it an rc 1 would mean "
                   "inventing the baseline it says it does not have.",
 }
 

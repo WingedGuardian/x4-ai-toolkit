@@ -524,7 +524,9 @@ def recover() -> int:
     if wrong:
         print(f"NOT RECOVERED: {', '.join(wrong)} differ(s) from the bytes recorded before the "
               f"probe started, and no good saved copy is left in {PRISTINE.name}. Restore "
-              "from version control, then run --recover again. The marker is kept.",
+              "from version control, then run --recover again. A file that had uncommitted "
+              "edits before the probe will never match its committed version: check it by "
+              f"hand, then delete {MARKER}. The marker is kept.",
               file=sys.stderr)
         return 1
     clear_marker()

@@ -17,8 +17,6 @@ CLEAN SWEEP; any other non-zero code, 3 included, counts as a failed gate.
 """
 from __future__ import annotations
 
-import importlib.util
-import sys
 from pathlib import Path
 
 import pytest
@@ -27,18 +25,10 @@ GATES = Path(__file__).resolve().parents[1] / "gates"
 
 
 @pytest.fixture()
-def tp(monkeypatch):
-    """A fresh import, so the module-level `failures`/`skips` lists start empty."""
-    sys.path.insert(0, str(GATES))
-    spec = importlib.util.spec_from_file_location(
-        "tool_properties_under_test", GATES / "tool_properties.py")
-    mod = importlib.util.module_from_spec(spec)
-    try:
-        spec.loader.exec_module(mod)
-    except SystemExit as exc:               # unconfigured machine: not this test's subject
-        pytest.skip(f"gates/_env refused to resolve: {exc}")
-    finally:
-        sys.path.remove(str(GATES))
+def tp(gate_install):
+    """The gate against a stand-in install, so these tests run on CI too, with the module-level
+    `failures`/`skips` lists empty."""
+    mod = gate_install.load("tool_properties")
     mod.failures.clear()
     mod.skips.clear()
     return mod
