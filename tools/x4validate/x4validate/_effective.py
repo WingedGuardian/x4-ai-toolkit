@@ -348,7 +348,9 @@ def _defines_macro(folder_to_path: dict[str, Path], touchers: list[tuple[str, st
     """True if any toucher's copy of the file actually contains a <macro name=>.
 
     Cheap byte-level test on files the touch map already located — no XML parse,
-    no extra directory walk.
+    no extra directory walk. A mod can hold the file loose, packed or both, so both
+    copies are asked: this only decides whether to LOOK at the file, and which copy
+    the engine loads is the merge's question, not this one's.
     """
     unreadable = False
     for folder, real in touchers:
@@ -356,6 +358,9 @@ def _defines_macro(folder_to_path: dict[str, Path], touchers: list[tuple[str, st
         if base is None:
             continue
         try:
+            loose = Path(base) / real
+            if loose.is_file() and b"<macro" in loose.read_bytes():
+                return True
             data = _cat.read_path(base, real)
         except OSError:
             # silent-ok: FAIL OPEN. This helper only decides whether to LOOK at a
