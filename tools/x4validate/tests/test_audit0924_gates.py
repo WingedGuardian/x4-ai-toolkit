@@ -567,6 +567,51 @@ def test_gt3_xsd_parity_over_files_with_no_schema_is_not_parity(gate_install, tm
     assert rc == 2, f"the only file had no schema to compare against, and it read as parity:\n{out}"
 
 
+_MD_XSD = ('<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"><xs:element name="mdscript">'
+           '<xs:complexType><xs:attribute name="name" type="%s" use="required"/>'
+           '</xs:complexType></xs:element></xs:schema>')
+
+
+def _xsd_parity(gate_install, monkeypatch, capsys, scripts, name_type="xs:string"):
+    """main() over one mod's md/ *scripts*, against a one-element md.xsd."""
+    xfp = gate_install.load("xsd_fast_parity")
+    lib = gate_install.ref / "libraries"
+    lib.mkdir()
+    (lib / "md.xsd").write_text(_MD_XSD % name_type, encoding="utf-8")
+    md = gate_install.ext / "somemod" / "md"
+    md.mkdir(parents=True)
+    for name, text in scripts.items():
+        (md / name).write_text(text, encoding="utf-8")
+    monkeypatch.setattr(xfp._merge, "Config",
+                        lambda *a, **k: types.SimpleNamespace(reference=gate_install.ref))
+    rc = xfp.main()
+    return rc, *capsys.readouterr()
+
+
+def test_xsd_parity_with_no_finding_on_either_side_is_not_parity(gate_install, monkeypatch, capsys):
+    rc, out, err = _xsd_parity(gate_install, monkeypatch, capsys,
+                               {"clean.xml": '<mdscript name="a"/>'})
+    assert rc == 2, out
+    assert "no missing-attribute finding on either side" in err
+
+
+def test_xsd_parity_states_what_it_compared_and_names_an_unreadable_script(
+        gate_install, monkeypatch, capsys):
+    rc, out, _err = _xsd_parity(gate_install, monkeypatch, capsys,
+                                {"bad.xml": "<mdscript/>", "torn.xml": "<mdscript"})
+    assert rc == 0, out
+    assert re.search(r"findings compared\s*: fast 1, schema 1$", out, re.M), out
+    assert "somemod  md/torn.xml" in out
+
+
+def test_xsd_parity_a_schema_that_does_not_compile_compared_nothing(gate_install, monkeypatch,
+                                                                    capsys):
+    rc, out, _err = _xsd_parity(gate_install, monkeypatch, capsys,
+                                {"clean.xml": '<mdscript name="a"/>'}, name_type="no_such_type")
+    assert rc == 2 and "script files compared : 0" in out, out
+    assert "could not compile md.xsd" in out
+
+
 # ============================================================================ GT-4 rc handling
 
 def test_gt4_edge_sweep_does_not_pass_hostile_inputs_that_all_exit_0(monkeypatch, capsys):
