@@ -1985,6 +1985,12 @@ ONLY_HELP = f"limit to these artifacts (default: all of {', '.join(ORDER)})"
 @_paths.refuses_unconfigured
 @_closedpipe.quiet_exit(finish=True)
 def main(argv: list[str] | None = None) -> int:
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.reconfigure(encoding="utf-8")
+        except (AttributeError, ValueError):
+            pass  # silent-ok: console encoding shim. Failure means the default codec
+            # stays; it affects how output LOOKS, never what was examined.
     p = argparse.ArgumentParser(prog="x4fresh", description=__doc__.split("\n\n")[0],
                                 formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--version", action="version", version=f"%(prog)s {__version__}")

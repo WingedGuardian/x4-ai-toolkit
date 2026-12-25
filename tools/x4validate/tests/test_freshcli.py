@@ -2640,3 +2640,17 @@ def test_a_process_name_the_locale_cannot_decode_does_not_stop_the_game_check(mo
         [sys.executable, "-c", f"import sys; sys.stdout.buffer.write({listing!r})"], **kw))
     monkeypatch.delenv("X4_FRESH_DEFER_WHILE", raising=False)
     assert fc._running_deferring_processes() == ["x4.exe" if os.name == "nt" else "x4"]
+
+
+def test_status_with_a_non_latin_mod_name_prints_its_report_to_a_cp1252_pipe(tmp_path):
+    code = ("import sys\n"
+            "from pathlib import Path\n"
+            "from x4validate import _freshcli as fc\n"
+            "fc.state_dir = lambda: Path(sys.argv[1])\n"
+            "fc.status = lambda only: [fc.Status('xref', 'FRESH', notes=['lost: \\u041c\\u043e\\u0434/a.xml'])]\n"
+            "fc._unaccepted = lambda results: []\n"
+            "sys.exit(fc.main(['status', '--only', 'xref']))\n")
+    r = subprocess.run([sys.executable, "-c", code, str(tmp_path)], capture_output=True, timeout=60,
+                       env={**os.environ, "PYTHONIOENCODING": "cp1252"})
+    assert r.returncode == 0, r.stderr.decode("utf-8", "replace")
+    assert "\u041c\u043e\u0434/a.xml" in r.stdout.decode("utf-8")
