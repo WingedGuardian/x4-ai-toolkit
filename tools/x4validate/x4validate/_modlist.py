@@ -210,19 +210,12 @@ def _resolve_identity(content_id: str, auto) -> tuple[int | None, str]:
                      if installed_name else []) + [_humanize(content_id)]
 
     hits, used_hint = [], None
-    try:
-        for hint in candidates:
-            hits = _search_with_fallback(hint)
-            if hits:
-                used_hint = hint
-                break
-    except _nexus.NexusFatal:
-        raise   # the whole run must stop (RG-2); "unsearched" is a per-mod answer
-    except _nexus.NexusError:
-        # silent-ok: an upstream-lookup failure is not a statement about the mod.
-        # The caller leaves the field unset (never "no update available"), so the
-        # unknown stays visibly unknown in the registry.
-        return None, "unsearched"
+    # A failed search raises: it says nothing about this mod, so there is no state to return.
+    for hint in candidates:
+        hits = _search_with_fallback(hint)
+        if hits:
+            used_hint = hint
+            break
     if not hits:
         return None, "unmatched"
 
@@ -536,7 +529,12 @@ def cmd_refresh(args) -> int:
     reg = _registry.load_registry(reg_path)
     today = datetime.now(timezone.utc).date()
     _nexus.reset_rate_limit()
-    want = set(args.ids.split(",")) if args.ids else None
+    want = {i.strip() for i in args.ids.split(",")} if args.ids else None
+    unknown = sorted(want - {m["id"] for m in reg["mods"]}) if want else []
+    if unknown:
+        print(f"error: not in the registry: {', '.join(map(repr, unknown))}. Nothing was refreshed.",
+              file=sys.stderr)
+        return 2
 
     if want:
         # Explicit --ids targets a mod regardless of installed status (e.g. to
@@ -671,14 +669,15 @@ def _refresh_rows(mods, args, today, checked: set[str]) -> tuple:
                 nid, state = _resolve_identity(m["id"], a)
             except _nexus.NexusFatal as exc:
                 return exc, resolved, fetched, errors, skipped
-            except _nexus.SteamUnavailable as exc:
-                # A transport failure is not a fact about this mod: overwriting
+            except (_nexus.NexusError, _nexus.SteamUnavailable) as exc:
+                # A failed lookup is not a fact about this mod: overwriting
                 # id_state/resolve with "unmatched" would read as a real identity
                 # verdict. Leave the existing row exactly as it was, just report the
                 # outage (and count it, so it is not indistinguishable from "clean").
                 a["error"] = str(exc)
                 errors += 1
                 continue
+            a.pop("error", None)   # the lookup worked this time
             a["id_state"] = state
             if nid:
                 a["nexus_id"] = nid

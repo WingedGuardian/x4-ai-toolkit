@@ -436,3 +436,61 @@ def test_dry_run_honours_force_no_resolve_and_limit(tmp_path, capsys):
 def test_dry_run_still_refuses_a_registry_path_that_is_not_a_file(tmp_path, capsys):
     with pytest.raises(SystemExit):
         _dry(tmp_path / "typo.yaml")
+
+
+# --- a failed name search is an error, not an answer --------------------------------------
+
+def _rows_without_an_id(tmp_path, state="ambiguous"):
+    regp = tmp_path / "r.yaml"
+    reg = _registry._new_registry()
+    for i in range(3):
+        e = _registry._new_entry(f"mod_{i}", True)
+        e["auto"].update(installed=True, installed_name=f"Some Mod {i}", id_state=state,
+                         settled="identity ambiguous")
+        reg["mods"].append(e)
+    _registry.save_registry(reg, regp)
+    return regp
+
+
+def test_a_failed_name_search_keeps_the_stored_identity_and_counts_an_error(
+        tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("X4_NEXUS_KEY", "test-key-not-real")
+
+    def urlopen(req, timeout=None):
+        raise urllib.error.HTTPError(req.full_url, 500, "Server Error", {}, None)
+    monkeypatch.setattr(_nexus.urllib.request, "urlopen", urlopen)
+    regp = _rows_without_an_id(tmp_path)
+    _modlist.main(["--registry", str(regp), "refresh"])
+    assert "3 errors" in capsys.readouterr().out
+    for m in _registry.load_registry(regp)["mods"]:
+        assert m["auto"]["id_state"] == "ambiguous", dict(m["auto"])
+        assert m["auto"]["settled"] == "identity ambiguous"
+        assert "HTTP 500" in m["auto"]["error"]
+
+
+def test_a_name_search_that_finds_nothing_is_still_unmatched_and_clears_an_old_error(
+        tmp_path, monkeypatch, capsys):
+    """The twin: an empty result page IS an answer."""
+    monkeypatch.setenv("X4_NEXUS_KEY", "test-key-not-real")
+    monkeypatch.setattr(_nexus.urllib.request, "urlopen", lambda req, timeout=None: _Resp(
+        json.dumps({"data": {"mods": {"nodes": []}}}).encode()))
+    regp = _rows_without_an_id(tmp_path)
+    reg = _registry.load_registry(regp)
+    reg["mods"][0]["auto"]["error"] = "search_mods HTTP 500"
+    _registry.save_registry(reg, regp)
+    _modlist.main(["--registry", str(regp), "refresh"])
+    assert "0 errors" in capsys.readouterr().out
+    for m in _registry.load_registry(regp)["mods"]:
+        assert m["auto"]["id_state"] == "unmatched" and "error" not in m["auto"]
+
+
+def test_refresh_names_an_id_that_is_not_in_the_registry_and_fetches_nothing(
+        tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(_nexus.urllib.request, "urlopen",
+                        lambda *a, **k: pytest.fail("nothing may be fetched"))
+    regp = _rows_without_an_id(tmp_path)
+    before = regp.read_bytes()
+    assert _modlist.main(["--registry", str(regp), "refresh", "--ids", "mod_1, no_such_mod"]) == 2
+    err = capsys.readouterr().err
+    assert "'no_such_mod'" in err and "mod_1" not in err
+    assert regp.read_bytes() == before
