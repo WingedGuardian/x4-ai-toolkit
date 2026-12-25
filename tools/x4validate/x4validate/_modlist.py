@@ -281,7 +281,8 @@ def installed_build() -> tuple[str | None, str]:
               'printf "%s\\n" "$X4_APPMANIFEST"; x4_acf_buildid "$X4_APPMANIFEST"')
     try:
         r = subprocess.run([bash, "-c", script, "_", _X4_ENV_SH.as_posix()], env=env,
-                           capture_output=True, text=True, timeout=30)
+                           capture_output=True, text=True, encoding="utf-8",
+                           errors="replace", timeout=30)
     except (OSError, subprocess.SubprocessError) as e:
         return None, f"running x4_acf_buildid failed: {e}"
     lines = [ln.strip() for ln in r.stdout.splitlines() if ln.strip()]

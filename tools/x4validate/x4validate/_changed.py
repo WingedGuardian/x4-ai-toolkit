@@ -248,7 +248,7 @@ def usn_supplement(folders: list[str]) -> list[str]:
     def _run(*args):
         try:
             return subprocess.run(["fsutil", "usn", *args], capture_output=True,
-                                  text=True, timeout=30)
+                                  text=True, errors="replace", timeout=30)
         except (OSError, subprocess.SubprocessError) as exc:
             failure.append(str(exc))
             return None

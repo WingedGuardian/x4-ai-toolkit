@@ -2630,3 +2630,13 @@ def test_linux_threads_of_an_inherited_process_take_the_process_original(fakepro
     fakeproc["calls"].clear()
     fc._posix_set(100, 10, threads)
     assert sorted(fakeproc["calls"]) == [(100, 10), (101, 10), (102, 10)], fakeproc["calls"]
+
+
+def test_a_process_name_the_locale_cannot_decode_does_not_stop_the_game_check(monkeypatch):
+    """Byte 0x81 is not a character in Windows-1252 or in UTF-8."""
+    listing = (b'"pr\x81f.exe","1"\r\n"X4.exe","2"\r\n' if os.name == "nt" else b"pr\x81f\nX4\n")
+    real = subprocess.run
+    monkeypatch.setattr(fc.subprocess, "run", lambda cmd, **kw: real(
+        [sys.executable, "-c", f"import sys; sys.stdout.buffer.write({listing!r})"], **kw))
+    monkeypatch.delenv("X4_FRESH_DEFER_WHILE", raising=False)
+    assert fc._running_deferring_processes() == ["x4.exe" if os.name == "nt" else "x4"]
