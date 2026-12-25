@@ -1055,10 +1055,28 @@ def _diff_headline(changed: int, attrs: int) -> str:
             f"total attr changes: {attrs}\n")
 
 
+def _diff_detail(rel: str, n: int) -> str:
+    """x4diff's --detail section for *rel* with *n* identical changes, in its real shape."""
+    return f"  ~ {rel}  ({n} changes)\n" + "      /r/a @max: 1 -> 7332.5\n" * n
+
+
+def test_diff_truth_a_change_reported_under_another_file_is_not_found(capsys):
+    dt = import_gate("diff_truth", module_level=False)
+    planted = [("libraries/a.xml", "max", "1", "7332.5"), ("libraries/b.xml", "min", "2", "7333.5")]
+
+    def out(first, second):
+        return (_diff_headline(2, 2) + f"  ~ {first}  (1 changes)\n      /r/a @max: 1 -> 7332.5\n"
+                f"  ~ {second}  (1 changes)\n      /r/a @min: 2 -> 7333.5\n")
+    assert dt.judge(out("libraries/a.xml", "libraries/b.xml"), planted, 2) is True
+    capsys.readouterr()
+    assert dt.judge(out("libraries/b.xml", "libraries/a.xml"), planted, 2) is False
+    assert "found in --detail: 0/2" in capsys.readouterr().out
+
+
 def test_gt6_diff_truth_changed_files_mismatch_fails_not_notes():
     dt = import_gate("diff_truth", module_level=False)
     planted = {("a.xml", "max", "1", "7332.5")}
-    detail = "a.xml  max  1 -> 7332.5\n"
+    detail = _diff_detail("a.xml", 1)
     assert dt.judge(_diff_headline(1, 1) + detail, planted, 1) is True     # control
     assert dt.judge(_diff_headline(2, 1) + detail, planted, 1) is False, (
         "x4diff reported 2 changed files for 1 mutated file -- that was only a NOTE")
@@ -1198,8 +1216,7 @@ def test_diff_truth_counts_identical_planted_changes_as_a_multiset(tmp_path, mon
     monkeypatch.setattr(dt, "N_MUTATIONS", 2)
     planted, by_tree = dt.plant(tmp_path, random.Random(1))
     assert len(planted) == 2, planted
-    row = "a.xml  max  1 -> 7332.5\n"
-    assert dt.judge(_diff_headline(1, 2) + row + row, planted, 1) is True
+    assert dt.judge(_diff_headline(1, 2) + _diff_detail("a.xml", 2), planted, 1) is True
 
 
 def test_TWIN_diff_truth_still_fails_when_one_of_two_identical_changes_is_missing(tmp_path,
@@ -1210,8 +1227,7 @@ def test_TWIN_diff_truth_still_fails_when_one_of_two_identical_changes_is_missin
     f.write_bytes(b'<r><a max="1"/><a max="1"/></r>')
     monkeypatch.setattr(dt, "N_MUTATIONS", 2)
     planted, _ = dt.plant(tmp_path, random.Random(1))
-    row = "a.xml  max  1 -> 7332.5\n"
-    assert dt.judge(_diff_headline(1, 2) + row, planted, 1) is False, (
+    assert dt.judge(_diff_headline(1, 2) + _diff_detail("a.xml", 1), planted, 1) is False, (
         "the detail shows ONE of the two planted changes")
 
 
