@@ -344,3 +344,19 @@ def test_the_search_default_registry_is_the_private_one_not_the_machines(monkeyp
     doc = json.loads(out)
     assert rc == 0 and doc["registry"] == {"status": "checked", "active_mods": 0,
                                            "active_without_nexus_id": 0}, doc["registry"]
+
+
+def test_search_verify_and_the_worklist_say_when_the_installed_mods_were_scanned(
+        monkeypatch, capsys, tmp_path):
+    regp = _registry_file(tmp_path, [("m1", 1001, "pinned", True, False)])
+    reg = _registry.load_registry(regp)
+    reg["meta"]["generated"] = "2026-11-14T04:00Z"
+    _registry.save_registry(reg, regp)
+    _serve(monkeypatch, [_node(1001)])
+    cli = ("--registry", str(regp))
+    assert "2026-11-14T04:00Z" in _run(capsys, *cli, "search", "x")[1]
+    doc = json.loads(_run(capsys, *cli, "search", "x", "--json")[1])
+    assert doc["registry"]["installed_mods_scanned"] == "2026-11-14T04:00Z"
+    assert "2026-11-14T04:00Z" in _run(capsys, *cli, "verify")[1]
+    _run(capsys, *cli, "dashboard")
+    assert "2026-11-14T04:00Z" in (regp.parent / "WORKLIST.md").read_text(encoding="utf-8")

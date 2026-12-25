@@ -1079,6 +1079,8 @@ def cmd_verify(args) -> int:
     trusted = sum(n for s, n in counts.items() if s in _registry.TRUSTED_ID_STATES)
     print(f"identity provenance over {active} active mods: {trusted} confirmed "
           f"(pinned/exact), {active - trusted} not")
+    print(f"   (installed mods last scanned {_registry.ingested_on(reg)}; "
+          "`x4modlist ingest` scans them again)")
     for state, n in sorted(counts.items()):
         print(f"   {n:4d}  {state}")
 
@@ -1194,7 +1196,7 @@ def _search_registry_marks(args) -> tuple[dict | None, str]:
         elif state == "guess":
             guessed.setdefault(int(nid), []).append(m["id"])
     return {"trusted": trusted, "guessed": guessed, "active": active,
-            "unidentified": unidentified}, ""
+            "unidentified": unidentified, "ingested": _registry.ingested_on(reg)}, ""
 
 
 def _search_reason_text(reason: str, result: dict) -> str:
@@ -1232,7 +1234,8 @@ def cmd_search(args) -> int:
         row["installed_evidence"] = "registry" if marks is not None else "not_checked"
     result["installed_evidence"] = "registry" if marks is not None else "not_checked"
     result["registry"] = ({"status": "checked", "active_mods": marks["active"],
-                           "active_without_nexus_id": marks["unidentified"]}
+                           "active_without_nexus_id": marks["unidentified"],
+                           "installed_mods_scanned": marks["ingested"]}
                           if marks is not None else {"status": "unavailable", "reason": why})
     result["coverage"] = list(SEARCH_COVERAGE)
     if args.json:
@@ -1257,7 +1260,8 @@ def cmd_search(args) -> int:
             print(f"Local marking is unavailable ({why}); candidates were not checked "
                   "against installed mods.")
         else:
-            print(f"Marked against {marks['active']} active registry mod(s): have = a "
+            print(f"Marked against {marks['active']} active registry mod(s), installed mods last "
+                  f"scanned {marks['ingested']}: have = a "
                   "confirmed (pinned/exact) Nexus id, have? = an unconfirmed guess, new = "
                   "no active mod carries this id.")
             if marks["unidentified"]:

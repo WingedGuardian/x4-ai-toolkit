@@ -1082,6 +1082,12 @@ def not_installed(reg: CommentedMap) -> list:
             if not m["auto"].get("installed") and not m["human"].get("ignored")]
 
 
+def ingested_on(reg: CommentedMap) -> str:
+    """When the installed mods were last scanned into *reg*. Anything the registry says about
+    what is installed is as old as this."""
+    return (reg.get("meta") or {}).get("generated") or "an unrecorded date"
+
+
 def generate_dashboard(reg: CommentedMap) -> str:
     mods = [m for m in reg["mods"] if _active(m)]
     ignored = sum(1 for m in reg["mods"] if m["human"].get("ignored"))
@@ -1090,7 +1096,8 @@ def generate_dashboard(reg: CommentedMap) -> str:
     build = reg.get("meta", {}).get("game_build") or "?"
     lines = ["# Phase-A Worklist (generated)\n",
              f"**Game build {build}** · {total} installed mods "
-             f"({ignored} ignored) · {done} done\n",
+             f"({ignored} ignored) · {done} done · installed mods scanned "
+             f"{ingested_on(reg)}\n",
              f"```\nprogress  {_bar(done, total)}  {done}/{total}\n```\n"]
 
     counts = unverified_summary(reg)
