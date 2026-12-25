@@ -626,3 +626,15 @@ def test_verify_still_reports_clean_when_every_active_mod_is_confirmed(tmp_path,
     _registry.save_registry(reg, regp)
     assert _modlist.main(["--registry", str(tmp_path), "verify"]) == 0   # a folder is accepted
     assert "nothing unconfirmed" in capsys.readouterr().out
+
+
+def test_the_dashboard_lists_a_mod_with_a_classification_it_does_not_know():
+    reg = _registry._new_registry()
+    reg["mods"].append(_installed_entry("m_ready", classification="ready"))
+    reg["mods"].append(_installed_entry("m_custom", classification="custom"))
+    reg["mods"].append(_installed_entry("m_blank", classification=None))
+    out = _registry.generate_dashboard(reg)
+    lanes = out[out.index("LIKELY 9.0-READY"):]
+    for mod_id in ("m_ready", "m_custom", "m_blank"):
+        assert f"| {mod_id} |" in lanes
+    assert "UNKNOWN CLASSIFICATION `custom`" in lanes

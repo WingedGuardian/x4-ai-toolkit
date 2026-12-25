@@ -1129,7 +1129,12 @@ def generate_dashboard(reg: CommentedMap) -> str:
     by_class: dict[str, list] = {}
     for m in mods:
         by_class.setdefault(m["auto"].get("classification", "untriaged"), []).append(m)
-    for key, title in _LANES:
+    # A class this tool does not know (written by hand, or by another version) gets a section
+    # of its own, so the sections always add up to the total in the header.
+    known = {key for key, _title in _LANES}
+    other = [(key, f"❔ UNKNOWN CLASSIFICATION `{key}` (not one this tool sets)")
+             for key in sorted(by_class.keys() - known, key=str)]
+    for key, title in [*_LANES, *other]:
         group = by_class.get(key, [])
         if not group:
             continue
