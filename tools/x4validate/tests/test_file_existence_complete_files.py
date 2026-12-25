@@ -11,6 +11,8 @@ from __future__ import annotations
 import hashlib
 from pathlib import Path
 
+import pytest
+
 from x4validate import _check, _merge
 
 
@@ -181,3 +183,68 @@ def test_a_non_macro_complete_file_is_not_walked(tmp_path):
                       '<components><component name="thing"><connections><connection name="c">'
                       '<macro ref="ghost_macro"/></connection></connections></component></components>'})
     assert _file_findings(mod, ref) == []
+
+
+# --- the same sub-macros, attached by a patch instead of a complete file ----------------------
+
+def _patch_mod(tmp_path: Path, op: str, *, register: dict[str, str] | None = None,
+               rel: str = "assets/v/vanilla_shield_macro.xml") -> Path:
+    mod = tmp_path / "patchmod"
+    _w(mod / "content.xml", '<content id="patchmod" version="1"/>')
+    if register:
+        _w(mod / "index/macros.xml", '<diff><add sel="/index">' + "".join(
+            f'<entry name="{n}" value="{v}"/>' for n, v in register.items()) + "</add></diff>")
+    _w(mod / rel, f"<diff>{op}</diff>")
+    return mod
+
+
+_CONN = '<connection ref="con_x"><macro ref="{0}" connection="c"/></connection>'
+_ADD_CONNECTION = '<add sel="//macro/connections">' + _CONN + "</add>"
+
+
+@pytest.mark.parametrize("op", [
+    _ADD_CONNECTION,
+    '<replace sel="//connection[1]">' + _CONN + "</replace>",
+    '<add sel="//connection[1]"><macro ref="{0}" connection="c"/></add>',
+], ids=["added connection", "replaced connection", "macro into a connection"])
+def test_an_unregistered_sub_macro_attached_by_a_patch_is_named(tmp_path, op):
+    ref = _ref(tmp_path)
+    mod = _patch_mod(tmp_path, op.format("nobody_registered_macro"))
+    alone = _file_findings(mod, ref)
+    assert [f.severity for f in alone] == ["info"] and "nobody_registered_macro" in alone[0].message
+    other = tmp_path / "other_mod"
+    _w(other / "content.xml", '<content id="other_mod" name="o" version="1"/>')
+    assert [f.severity for f in _file_findings(mod, ref, overlays=(other, mod))] == ["warn"]
+
+
+def test_a_sub_macro_attached_by_a_patch_whose_file_is_missing_is_an_error(tmp_path):
+    ref = _ref(tmp_path)
+    mod = _patch_mod(tmp_path, _ADD_CONNECTION.format("my_storage_macro"),
+                     register={"my_storage_macro": r"extensions\patchmod\assets\s\my_storage_macro"})
+    found = _file_findings(mod, ref)
+    assert [f.severity for f in found] == ["error"] and "file missing" in found[0].message
+
+
+def test_a_vanilla_sub_macro_attached_by_a_patch_is_clean(tmp_path):
+    ref = _ref(tmp_path)
+    assert _file_findings(_patch_mod(tmp_path, _ADD_CONNECTION.format("vanilla_shield_macro")), ref) == []
+
+
+def test_a_sub_macro_in_a_patch_of_a_mod_that_is_not_active_is_info(tmp_path, monkeypatch):
+    """The engine never loads the file, so it is no defect even when other mods are loaded."""
+    ref = _ref(tmp_path)
+    monkeypatch.setattr(_check, "_inactive_target_reason", lambda vpath, config: "target not installed")
+    other = tmp_path / "other_mod"
+    _w(other / "content.xml", '<content id="other_mod" name="o" version="1"/>')
+    mod = _patch_mod(tmp_path, _ADD_CONNECTION.format("nobody_registered_macro"),
+                     rel="extensions/absent_mod/assets/a_macro.xml")
+    found = _file_findings(mod, ref, overlays=(other, mod))
+    assert [f.severity for f in found] == ["info"] and "inactive patch" in found[0].message
+
+
+def test_a_sub_macro_in_an_op_whose_guard_is_false_is_not_followed(tmp_path):
+    ref = _ref(tmp_path)
+    mod = _patch_mod(tmp_path, _ADD_CONNECTION.format("nobody_registered_macro"))
+    rep = _check.Report()
+    rep.guarded_off.add(("assets/v/vanilla_shield_macro.xml", 0))
+    assert _file_findings(mod, ref, rep) == []

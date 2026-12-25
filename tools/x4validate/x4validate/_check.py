@@ -2156,9 +2156,9 @@ def check_references(mod_dir: Path, config: _merge.Config, report: Report) -> No
 
 
 def check_file_existence(mod_dir: Path, config: _merge.Config, report: Report) -> None:
-    """For each <component ref="X_macro"> the mod introduces, verify the whole
-    chain resolves to real files: macro registered -> macro file -> its component
-    -> component file."""
+    """For each <component ref="X_macro"> the mod introduces, and each sub-macro its macro
+    files or patches attach with <connection><macro ref>, verify the whole chain resolves
+    to real files: macro registered -> macro file -> its component -> component file."""
     mod_overlay = [mod_dir]
     macro_index = _resolve.build_index(config, mod_overlay, _resolve.MACRO_INDEX, report)
     component_index = _resolve.build_index(config, mod_overlay, _resolve.COMPONENT_INDEX, report)
@@ -2199,12 +2199,42 @@ def check_file_existence(mod_dir: Path, config: _merge.Config, report: Report) -
     wild = [w.lower() for w in _resolve.wildcard_names(config, mod_overlay, _resolve.MACRO_INDEX)]
     wildcard_only: list[str] = []
 
-    def _link(msg: str, vpath: str, line: int) -> None:
+    def _link(msg: str, vpath: str, line: int, inactive: str = "") -> None:
         unreg = "not registered in index/" in msg
-        report.add(unregistered_sev if unreg else "error", "file",
-                   msg + (unregistered_hint if unreg else ""), vpath, line)
+        sev = "info" if inactive else unregistered_sev if unreg else "error"
+        report.add(sev, "file",
+                   msg + (inactive or (unregistered_hint if unreg else "")), vpath, line)
+
+    def _follow_sub_macro(sub, vpath: str, inactive: str = "") -> None:
+        """Judge one `<connection><macro ref=...>`: registered, and every file behind it there."""
+        macro = sub.get("ref")
+        if macro in seen:
+            return
+        seen.add(macro)
+        if macro not in macro_index:
+            if any(fnmatch.fnmatchcase(macro.lower(), w) for w in wild):
+                wildcard_only.append(macro)
+                return
+            _link(f"macro '{macro}' (referenced from a connection) is not registered in "
+                  "index/macros.xml", vpath, sub.sourceline or 0, inactive)
+            return
+        if docs.node("macro", macro) is EngineDocs.UNKNOWN:
+            return   # the skip is recorded; no link verdict from a guess
+        for msg in _resolve.macro_component_links(macro, macro_index, component_index):
+            _link(msg, vpath, sub.sourceline or 0, inactive)
 
     for vpath, root in iter_mod_xml_roots(mod_dir):
+        if root.tag == "diff":
+            # The same references brought in by a patch: a whole <connection>, or a <macro ref>
+            # put straight into an existing one.
+            subs = [sub for i, op in enumerate(o for o in root if isinstance(o.tag, str))
+                    if op.tag in ("add", "replace") and (vpath.lower(), i) not in report.guarded_off
+                    for sub in op.xpath(".//connection/macro[@ref] | ./macro[@ref]")]
+            # A patch of a mod that is not active is never loaded, so nothing in it is a defect.
+            sev, why = _ref_severity(vpath, config) if subs and config.overlays else ("error", "")
+            for sub in subs:
+                _follow_sub_macro(sub, vpath, why if sev == "info" else "")
+            continue
         if root.tag != "macros":
             continue
         for mac in root.xpath("/macros/macro[@name]"):
@@ -2215,21 +2245,7 @@ def check_file_existence(mod_dir: Path, config: _merge.Config, report: Report) -
                     for msg in _resolve._component_link(name, comp.get("ref"), component_index):
                         _link(msg, vpath, comp.sourceline or 0)
         for sub in root.xpath("//connection/macro[@ref]"):
-            macro = sub.get("ref")
-            if macro in seen:
-                continue
-            seen.add(macro)
-            if macro not in macro_index:
-                if any(fnmatch.fnmatchcase(macro.lower(), w) for w in wild):
-                    wildcard_only.append(macro)
-                    continue
-                _link(f"macro '{macro}' (referenced from a connection) is not registered in "
-                      "index/macros.xml", vpath, sub.sourceline or 0)
-                continue
-            if docs.node("macro", macro) is EngineDocs.UNKNOWN:
-                continue   # the skip is recorded; no link verdict from a guess
-            for msg in _resolve.macro_component_links(macro, macro_index, component_index):
-                _link(msg, vpath, sub.sourceline or 0)
+            _follow_sub_macro(sub, vpath)
     if wildcard_only:
         report.skip("sub-macro file links",
                     f"{len(wildcard_only)} sub-macro(s) are registered only by a wildcard index entry "
