@@ -210,8 +210,8 @@ def check_x4stats() -> None:
         note(False, "found macros to sample", "none under reference/")
         return
 
-    total = mismatched = 0
-    for path in macros[:SAMPLES]:
+    total = mismatched = uncompared = 0
+    for path in macros:          # already capped at SAMPLES per folder
         reported = _stats.macro_stats(path)
         if not reported:
             continue
@@ -228,7 +228,10 @@ def check_x4stats() -> None:
             for k, v in el.attrib.items():
                 truth.setdefault(f"{el.tag}.{k}", v)
         for prop, value in reported.items():
-            if prop == "class" or prop not in truth:
+            if prop == "class":
+                continue
+            if prop not in truth:
+                uncompared += 1
                 continue
             total += 1
             want = truth[prop]
@@ -241,7 +244,8 @@ def check_x4stats() -> None:
                 if mismatched <= 3:
                     print(f"          {path.name} {prop}: reported {value!r}, file says {want!r}")
     note(mismatched == 0, "reported numbers match a fresh parse of the file",
-         f"{total - mismatched}/{total} values agree")
+         f"{total - mismatched}/{total} values agree ({uncompared} reported value(s) not "
+         "compared: no plain attribute of that name in the file)")
 
 
 def _ships_vpath(mod: Path) -> set[str]:
