@@ -75,3 +75,25 @@ def test_a_locked_log_is_refused_without_a_traceback(tmp_path, monkeypatch, caps
     extra = ["--dest", tmp_path / "archive"] if command == "baseline" else []
     rc, _, err = _run(capsys, command, log, *extra)
     assert rc == 2 and "in use by another process" in err
+
+
+# --- triage names the entities ----------------------------------------------------
+
+def test_triage_names_the_top_entities_of_a_subsystem(tmp_path, capsys):
+    jobs = ["often"] * 5 + ["b", "c", "d"]
+    rc, out, _ = _run(capsys, "triage", _log(tmp_path, "\n".join(map(_JOB.format, jobs))))
+    assert rc == 0
+    lines = [ln.strip() for ln in out.splitlines()]
+    at = next(i for i, ln in enumerate(lines) if ln.startswith("8  jobengine"))
+    assert lines[at + 1] == "5 x job 'often'"
+    assert "... and 1 more job name(s)" in lines[at + 4], lines[at:at + 6]
+    assert "rows 8 == lines read 8: OK" in out
+
+
+def test_triage_names_every_index_miss(tmp_path, capsys):
+    miss = "[=ERROR=] 0.00 Cannot find XML file macro '{}' in index 'index\\macros'"
+    names = [f"gun_{i}_macro" for i in range(6)]
+    rc, out, _ = _run(capsys, "triage", _log(tmp_path, "\n".join(map(miss.format, names))))
+    assert rc == 0
+    for name in names:
+        assert f"'{name}'" in out, out

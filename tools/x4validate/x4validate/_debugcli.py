@@ -21,9 +21,9 @@ set. `crosscheck` reports three buckets, and the one that matters most is
 blind spot in the validator, and folding it into a total would hide it.
 
 **3. Subsystem errors name an ENTITY, not a mod.** `[JobEngine] ... JobID: 'x'`
-says a job could not spawn; it never says whose job it is. Attribution is
-therefore a SEARCH against the effective store, and must be reported as a search —
-with its denominator — rather than as a lookup that quietly returns nothing.
+says a job could not spawn; it never says whose job it is. `triage` therefore prints
+the entity names and stops there: finding the mod behind one is a separate search
+(`x4effective who-sets`), which this tool does not run.
 
 What this does NOT do, stated so the scope message can say it: it classifies, it
 never fixes, and it never edits a mod. Which buckets are *benign* stays a dated
@@ -360,8 +360,25 @@ _SECTIONS = (
     ("mod", "BY MOD (engine named a file the mod owns)"),
     ("script", "BY SCRIPT (resolves to a mod via its name= attribute)"),
     ("subsystem", "BY SUBSYSTEM (engine named an ENTITY, not a mod)"),
-    ("index", "INDEX LAYER"),
+    ("index", "INDEX LAYER (a macro or component no index entry defines)"),
 )
+
+#: Entity names printed per subsystem. An index miss is a broken reference, so all are.
+_TOP_ENTITIES = 3
+
+
+def _entity_lines(entries: list[_debuglog.DebugError]) -> list[str]:
+    """The entities behind one subsystem or index row, most frequent first."""
+    names = collections.Counter((e.entity_kind or e.lookup_kind, e.entity or e.lookup)
+                                for e in entries if e.entity or e.lookup)
+    ranked = sorted(names.items(), key=lambda kv: (-kv[1], kv[0]))
+    shown = ranked if any(e.lookup for e in entries) else ranked[:_TOP_ENTITIES]
+    lines = [f"{n} x {kind + ' ' if kind else ''}'{name}'" for (kind, name), n in shown]
+    if len(ranked) > len(shown):
+        kinds = {kind for (kind, _name), _n in ranked}
+        lines.append(f"... and {len(ranked) - len(shown)} more "
+                     f"{kinds.pop() + ' ' if len(kinds) == 1 and '' not in kinds else ''}name(s)")
+    return lines
 
 
 def _refuse_unreadable(log: Path, why: str) -> int:
@@ -395,9 +412,10 @@ def triage(log: Path, out=None) -> int:
     w(f"  {parsed.coverage_note()}")
     w()
 
-    groups: collections.Counter = collections.Counter()
+    members: dict[tuple[str, str], list[_debuglog.DebugError]] = collections.defaultdict(list)
     for e in parsed.entries:
-        groups[_bucket(e)] += 1
+        members[_bucket(e)].append(e)
+    groups = collections.Counter({key: len(es) for key, es in members.items()})
 
     for kind, title in _SECTIONS:
         rows = sorted(((lbl, n) for (k, lbl), n in groups.items() if k == kind),
@@ -407,6 +425,8 @@ def triage(log: Path, out=None) -> int:
         w(f"  {title}")
         for lbl, n in rows:
             w(f"    {n:6d}  {lbl}")
+            for line in _entity_lines(members[(kind, lbl)]) if kind in ("subsystem", "index") else ():
+                w(f"              {line}")
         w(f"    {sum(n for _, n in rows):6d}  = subtotal")
         w()
 
@@ -470,7 +490,8 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     sub = p.add_subparsers(dest="cmd", required=True)
 
-    pt = sub.add_parser("triage", help="bucket and attribute every [=ERROR=] line")
+    pt = sub.add_parser("triage", help="bucket every [=ERROR=] line by mod, script or subsystem, "
+                                       "and name the entities the engine named")
     pt.add_argument("log", nargs="?", help="debug.txt (default: $X4_DEBUGLOG / $X4_PROFILE)")
 
     pc = sub.add_parser(
