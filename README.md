@@ -158,7 +158,8 @@ means re-applying someone else's changes as if they were yours, and reverting th
 across most of the tree.
 
 With a common ancestor each attribute lands in exactly one bucket — author edit, upstream drift,
-converged, or **BOTH-MOVED**, the only rows that are actually a decision. Documents the baseline
+converged, or **BOTH-MOVED**, which is a decision. A file or node that one side edited and the other
+deleted has no second value to compare; those are listed separately and are decisions too. Documents the baseline
 does not contain are *named and excluded*, never guessed at: an attribute present today and absent
 in an old file is upstream **addition** far more often than author deletion, and a two-way diff
 cannot tell those apart. Exit 1 when there is a decision to make, 0 when the port is mechanical.

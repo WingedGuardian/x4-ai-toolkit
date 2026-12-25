@@ -1,5 +1,5 @@
-"""`x4xref cue` covers Mission Director libraries, and no query certifies an absence it
-could not have seen.
+"""`x4xref cue` covers Mission Director libraries, and a query for an element the index leaves
+out by design is refused instead of answered with a zero.
 
 A `<library>` under `<cues>` is defined by name like a cue and reached through `ref=` on
 `run_actions`, `include_actions` or `cue`. Neither side was indexed, so the query for an
