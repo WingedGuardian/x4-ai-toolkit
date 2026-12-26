@@ -90,19 +90,36 @@ R="${ROOT//"$BS"//}"
 # every search -- still pays one process; only an ignored root pays the second (`-v`, captured).
 # git names only the OUTERMOST ignored folder's pattern. A .gitignore at the root or in a folder between
 # may still hide everything (a virtual environment or a test cache holds one with `*`).
+# Answers 0 = every name is hidden, 2 = hidden but an exception (`!`) may bring files back, 1 = neither.
+#   * `/*` counts only in the searched folder's OWN file: there it matches every child, and ripgrep enters
+#     no ignored folder (MEASURED: rg --files -> 0 of 2). One folder up it matches the searched folder
+#     alone, whose files stay visible (MEASURED: 1 of 1).
+#   * An exception wins over a hide-all line when it comes LATER in the same file, or in a file NEARER the
+#     searched folder; written before the line in the same file it brings nothing back. MEASURED with
+#     rg --files: `*` then `!*.md` -> the .md file; a parent's `*` with the folder's own `!z.txt` -> z.txt;
+#     `!z.txt` then `*` -> nothing. Which files an exception reaches is not worked out here, so 2 is a
+#     warning and never the refusal: "cannot see ONE file" was false for those layouts.
 hides_all_names() {
-  local d="$R" line
+  local d="$R" line hide nearer=0 own
   while :; do
     if [ -f "$d/.gitignore" ]; then
+      hide=0; own=0
       while IFS= read -r line || [ -n "$line" ]; do
-        case "${line%$'\r'}" in '*'|'**'|'/**'|'**/*') return 0 ;; esac
+        case "${line%$'\r'}" in
+          '*'|'**'|'/**'|'**/*') hide=1 ;;
+          '/*') if [ "$d" = "$R" ]; then hide=1; fi ;;
+          '!'*) own=1; if [ "$hide" = 1 ]; then hide=2; fi ;;
+        esac
       done < "$d/.gitignore"
+      if [ "$hide" = 1 ] && [ "$nearer" = 0 ]; then return 0; fi
+      if [ "$hide" != 0 ]; then return 2; fi
+      if [ "$own" = 1 ]; then nearer=1; fi
     fi
     [ -e "$d/.git" ] || [ "$d" = "${d%/*}" ] && return 1
     d="${d%/*}"
   done
 }
-_ign=""
+_ign=""; _excepted=""
 if [ -n "$R" ] && [ -d "$R" ] && git -C "$R" check-ignore -q -- "$R" 2>/dev/null; then
   _ign="$(git -C "$R" check-ignore -v -- "$R" 2>/dev/null)" || _ign=""
 fi
@@ -116,7 +133,13 @@ if [ -n "$_ign" ]; then
   _pat="${_pat##*/}"                               # its last component, the part a CHILD is matched by
   # shellcheck disable=SC2254 -- the pattern IS a glob, deliberately unquoted
   case "x4-any-child-name" in $_pat) ;; *) _ign="" ;; esac
-  [ -z "$_ign" ] && hides_all_names && _ign="own .gitignore"
+  if [ -z "$_ign" ]; then
+    hides_all_names
+    case $? in 0) _ign="own .gitignore" ;; 2) _excepted=1 ;; esac
+  fi
+fi
+if [ -n "${_excepted:-}" ]; then
+  advise "UNRELIABLE ZERO: $ROOT is git-ignored, and a .gitignore here or above it hides every name and then makes an exception (a '!' line). $TOOL honours .gitignore, so it sees at most the files an exception brings back. Never read a zero from this search as absence; confirm with Bash: rg --no-ignore <pattern> '<root>' (add -uu to include hidden files)."
 fi
 if [ -n "$_ign" ]; then
   if [ "$TOOL" = "Grep" ]; then

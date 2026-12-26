@@ -142,6 +142,37 @@ def test_a_marked_folder_the_refresh_could_not_reach_stays_watched(world, monkey
     assert "removed: " + str(saves[0]) in mod.report(roots, now=later + 10)[0]
 
 
+def test_a_marked_folder_that_refuses_access_at_the_refresh_stays_watched(world, monkeypatch):
+    """Access denied is not a missing marker. Dropping the folder forgot its saves, so one removed while the folder
+    could not be read was never reported."""
+    mod, roots, _saves, tk = world
+    kept, saves = _marked(mod, tk)
+    mod.report(roots, now=1000.0)
+    later = 1000.0 + mod.MARKED_REFRESH + 1
+    real_lstat, real_lexists = os.lstat, os.path.lexists
+    def refused(path):
+        try:
+            os.stat(path)                                         # _deny's stat: PermissionError below `kept`
+        except PermissionError:
+            return True
+        except OSError:
+            return False
+        return False
+    def lstat(path, *a, **k):
+        if refused(path):
+            raise PermissionError(13, "denied", str(path))
+        return real_lstat(path, *a, **k)
+    with monkeypatch.context() as held:
+        _deny(held, kept)
+        held.setattr(os, "lstat", lstat)
+        # os.path.lexists answers False where permission is refused (documented), and is not built on os.lstat.
+        held.setattr(os.path, "lexists", lambda path: not refused(path) and real_lexists(path))
+        text, _loud = mod.report(roots, now=later)
+    assert "removed" not in text and str(kept) in text, text
+    saves[0].unlink()
+    assert "removed: " + str(saves[0]) in mod.report(roots, now=later + 10)[0]
+
+
 def test_a_failure_is_disclosed_never_silent(world, monkeypatch, capsys):
     mod, roots, saves, tk = world
     monkeypatch.setattr(sys, "stdin", type("S", (), {"buffer": type("B", (), {"read": lambda self: b"not a packet"})()})())

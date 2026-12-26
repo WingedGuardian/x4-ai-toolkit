@@ -167,12 +167,25 @@ def marked_folders(root, depth=MARKED_DEPTH):
     return sorted(found)
 
 
+def _marker_gone(folder):
+    """True only when the marker is known to be absent. A folder that refuses access, or a drive that does not answer,
+    is not a folder whose marker was taken away: os.path.lexists says False for both, and dropping such a folder forgot
+    its saves, so one changed or removed while it could not be read was never reported."""
+    try:
+        os.lstat(os.path.join(folder, MARKER))
+    except (FileNotFoundError, NotADirectoryError):
+        return True
+    except OSError:
+        return False
+    return False
+
+
 def refresh_marked(root, known):
-    """(marked folders now, folders to watch for this look only). A folder of `known` that the search did not reach but
-    that still holds its marker stays marked; one that lost its marker gets a last comparison."""
+    """(marked folders now, folders to watch for this look only). A folder of `known` that the search did not reach
+    stays marked unless its marker is known to be gone; one that lost its marker gets a last comparison."""
     now = marked_folders(root)
     missing = [folder for folder in known or () if folder not in now]
-    kept = [folder for folder in missing if os.path.lexists(os.path.join(folder, MARKER))]
+    kept = [folder for folder in missing if not _marker_gone(folder)]
     return sorted(now + kept), [folder for folder in missing if folder not in kept]
 
 

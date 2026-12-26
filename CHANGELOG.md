@@ -65,12 +65,13 @@
     restored, and an install that put no agent or guard in place.
   - **Guards and session checks**
     - Grep is no longer refused in folders below an ignore line such as `_reports/*`.
+    - Grep is refused in a folder whose own `.gitignore` hides everything in it (`*` or `/*`), and only warned where an exception (a `!` line) may bring files back.
     - A search with no path is warned about packed mods only when the working folder can reach the game's extensions folder.
     - File edits through a junction or symlink are judged by the file they reach, including session transcripts, other X4 profiles and locked reference folders.
     - A shell command that names the path config is refused when the guard could not finish checking it.
     - agent-harness.py check now judges the files changed by a patch run through the shell.
     - agent-harness.py save-restore exits 2 and gives the reason when nothing was restored.
-    - Taking away a folder's .protect-saves marker no longer reports its saves as removed.
+    - Taking away a folder's .protect-saves marker no longer reports its saves as removed. A marked folder that refuses access for a while stays watched.
     - The data-loss banner's recovery command now also restores a file whose loss was already staged.
     - The session-start check for X4_GUARD in settings files no longer stops at a file that is not UTF-8, and names any file it could not read.
     - The session start says so when reference/ records no build id, instead of staying silent.

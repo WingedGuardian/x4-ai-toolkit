@@ -89,6 +89,54 @@ def test_grep_beside_a_folder_that_ignores_all_its_own_files_is_allowed(tmp_path
     assert search(game, path=repo / "_reports" / "run") == ("allow", "")
 
 
+def test_grep_in_a_folder_whose_own_file_ignores_each_child_is_denied(tmp_path, game):
+    """`/*` in the searched folder's own .gitignore matches every child, and ripgrep enters no ignored folder.
+    MEASURED: rg --files there lists 0 of 2 files."""
+    repo = repository(tmp_path, "_reports/*")
+    (repo / "_reports" / "run" / ".gitignore").write_text("/*\n", encoding="utf-8")
+    decision, reason = search(game, path=repo / "_reports" / "run")
+    assert decision == "deny" and "git-ignored" in reason
+
+
+def test_TWIN_the_same_line_one_folder_up_hides_nothing_in_the_folder_searched(tmp_path, game):
+    """There it matches the searched folder alone, not that folder's files. MEASURED: rg --files lists 1 of 1."""
+    repo = repository(tmp_path, "_reports/*")
+    (repo / "_reports" / "run" / ".gitignore").write_text("/*\n", encoding="utf-8")
+    assert search(game, path=repo / "_reports" / "run" / "notes") == ("allow", "")
+
+
+def _layout_with_an_exception(tmp_path, name):
+    """Three layouts in which ripgrep still lists a file (MEASURED), so "cannot see ONE file" would be false."""
+    if name == "in the folder's own file":
+        repo = repository(tmp_path, "_reports/")
+        (repo / "_reports" / "run" / ".gitignore").write_text("*\n!*.txt\n", encoding="utf-8")
+        (repo / "_reports" / "run" / "kept.txt").write_text("x\n", encoding="utf-8")
+        return repo / "_reports" / "run"
+    if name == "nearer the search than the star":
+        repo = repository(tmp_path, "_reports/")
+        (repo / "_reports" / ".gitignore").write_text("*\n", encoding="utf-8")
+        (repo / "_reports" / "run" / ".gitignore").write_text("!kept.txt\n", encoding="utf-8")
+        (repo / "_reports" / "run" / "kept.txt").write_text("x\n", encoding="utf-8")
+        return repo / "_reports" / "run"
+    repo = repository(tmp_path, "*", "!pkg/", "!pkg/**", "pkg/build/")      # a whitelist that lets the files back in
+    return repo / "pkg" / "build"
+
+
+@pytest.mark.parametrize("name", ["in the folder's own file", "nearer the search than the star", "in a whitelist"])
+def test_grep_where_an_exception_may_bring_files_back_is_warned_not_denied(tmp_path, game, name):
+    decision, text = search(game, path=_layout_with_an_exception(tmp_path, name))
+    assert decision == "advise" and "UNRELIABLE ZERO" in text and "exception" in text, (decision, text)
+
+
+def test_TWIN_an_exception_written_before_the_star_brings_nothing_back(tmp_path, game):
+    """A later line wins. MEASURED: rg --files lists 0 of 1."""
+    repo = repository(tmp_path, "_reports/")
+    (repo / "_reports" / "run" / ".gitignore").write_text("!kept.txt\n*\n", encoding="utf-8")
+    (repo / "_reports" / "run" / "kept.txt").write_text("x\n", encoding="utf-8")
+    decision, reason = search(game, path=repo / "_reports" / "run")
+    assert decision == "deny" and "git-ignored" in reason
+
+
 @pytest.mark.parametrize("folder", ["", "sub"])
 def test_a_search_with_no_path_outside_the_game_is_not_told_about_extensions(tmp_path, game, folder):
     cwd = tmp_path / "project" / folder
