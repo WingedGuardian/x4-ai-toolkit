@@ -1,6 +1,7 @@
 """What an installer cannot finish it refuses before it moves, copies or rewrites anything of the user's."""
 from __future__ import annotations
 
+import json
 import os
 import stat
 from pathlib import Path
@@ -54,6 +55,30 @@ def test_a_global_install_refuses_settings_it_cannot_merge_into_first(installer,
     assert _changed(claude, _tree(home)) == [] and _changed(toolkit, _tree(dest)) == [], _ok(r)
     assert r.returncode == 1, _ok(r)
     assert "settings.json" in r.stdout + r.stderr, _ok(r)
+
+
+@INSTALLERS
+def test_a_global_install_merges_into_settings_whose_env_is_null(installer, tmp_path):
+    """`"env": null` passed the check above and then stopped install.ps1 with a raw error, after x4-paths.env was
+    written and the skills were copied. install.sh merged it."""
+    dest, home = _global_only_fixture(tmp_path)
+    (home / "settings.json").write_text('{"mine": 1, "env": null}', encoding="utf-8")
+    r = _install(installer, tmp_path, dest, method="global")
+    after = json.loads((home / "settings.json").read_text(encoding="utf-8-sig"))
+    assert after["mine"] == 1 and after["env"]["X4_TOOLKIT"], _ok(r)
+    assert "null array" not in r.stdout + r.stderr, _ok(r)
+
+
+@pytest.mark.parametrize("installer", ["ps1", "ps51"])
+def test_a_path_config_in_the_windows_code_page_is_refused_not_damaged(installer, tmp_path):
+    """Its accented letters were read as U+FFFD and written back, so X4_GAME named a folder that does not exist."""
+    dest, _home = _global_only_fixture(tmp_path)
+    config = dest / "x4-paths.env"
+    config.write_bytes('X4_GAME="C:/Jeux/Été/X4"\nMY_KEY="é"\n'.encode("cp1252"))
+    before = _tree(dest)
+    r = _install(installer, tmp_path, dest)
+    assert r.returncode == 1 and "UTF-8" in r.stdout + r.stderr, _ok(r)
+    assert _changed(before, _tree(dest)) == [], _ok(r)
 
 
 @INSTALLERS

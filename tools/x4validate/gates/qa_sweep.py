@@ -334,15 +334,16 @@ _ALL_CELLS: list[Cell] = [
     # mutate the state it is inspecting — that is how a sweep turns into an edit.
     Cell("x4modlist", "dashboard", ["--registry", _sandbox_registry(), "dashboard"],
          expect=(0, 1), findings_ok=True),
+    # 2 = the registry holds no mods, which is what the sandbox is where none is configured.
     Cell("x4modlist", "needs-review", ["--registry", _sandbox_registry(), "needs-review"],
-         expect=(0, 1), findings_ok=True),
+         expect=(0, 1, 2), findings_ok=True),
     # `verify` exits 1 while any identity is unconfirmed — that is a FINDING, not a
     # failure, so it is usable as a gate without making a normal run look broken.
     Cell("x4modlist", "verify", ["--registry", _sandbox_registry(), "verify"],
-         expect=(0, 1), findings_ok=True),
+         expect=(0, 1, 2), findings_ok=True),
     Cell("x4modlist", "verify --rescore", ["--registry", _sandbox_registry(),
                                            "verify", "--rescore"],
-         expect=(0, 1), findings_ok=True),
+         expect=(0, 1, 2), findings_ok=True),
     # A pin is offline and must not need the network: `source` records a non-Nexus
     # origin, which is exactly the case where no API call can help.
     Cell("x4modlist", "source (off-nexus)", ["--registry", _sandbox_registry(),
@@ -449,7 +450,7 @@ _ALL_CELLS: list[Cell] = [
     # without spending the rate budget. A gate must not depend on a remote host.
     Cell("x4modlist", "refresh (no network)", ["--registry", _sandbox_registry(),
                                                "refresh", "--ids", "__no_such_mod__"],
-         expect=(0, 1), findings_ok=True),
+         expect=(2,), findings_ok=True),       # refused: an id the registry does not hold
     # `search` is the other cell that COULD reach the network, so it is swept only through its
     # REFUSAL: with no key it must exit 2 naming X4_NEXUS_KEY (in stdout or stderr, which
     # `wants` matches combined) before any request is made. The child gets an empty config

@@ -1501,6 +1501,18 @@ function Test-ConfigPrecheck($t) {
   }
   if (-not (Test-Path -LiteralPath $f)) { $f = $old }    # judged where it IS: the move keeps its bytes
   if (-not (Test-Path -LiteralPath $f)) { return }
+  # Saved in the Windows code page by a hand edit, an accented letter in a path is read as U+FFFD, and the
+  # rewritten config would point the guards at a folder that does not exist.
+  $bytes = $null
+  try { $bytes = [System.IO.File]::ReadAllBytes($f) } catch { $bytes = $null }    # unreadable: refused just below
+  if ($null -ne $bytes) {
+    try { [void]([System.Text.UTF8Encoding]::new($false, $true).GetString($bytes)) } catch {
+      Write-Host "REFUSING: $f is not saved as UTF-8, so its accented letters cannot be read"
+      Write-Host '      and your paths would be written back damaged. Open it in Notepad, choose Save As,'
+      Write-Host '      Encoding: UTF-8, and re-run. Nothing has been changed.'
+      exit 1
+    }
+  }
   $now = (Get-OwnedEnvLinesFromFile $f) -join "`n"
   if ($now -eq '__X4_UNREADABLE__') {
     Write-Host "REFUSING: $f exists but cannot be READ, so this run cannot tell whether"
@@ -1776,8 +1788,16 @@ function Remove-TrailingSep([string]$p) {
 #: would protect nothing. An absolute path (Windows, UNC, or Git Bash's /c/... form) and a blank
 #: one come back exactly as given. The provider call resolves against PowerShell's own location,
 #: which [IO.Path]::GetFullPath does not know, and accepts a path that does not exist yet.
+#: Except here: Windows PowerShell 5.1 started in a folder with `[ ]` in its name reads the name as a
+#: pattern, matches nothing, and silently sets its location to its own program folder (MEASURED
+#: 2026-12-26 on 5.1; 7 does not). `..\game` then named a folder under C:\Windows. The process still
+#: knows where it was started.
 function Get-AbsolutePath([string]$p) {
   if (-not $p -or $p -match '^([A-Za-z]:([\\/]|$)|[\\/]{2}|/)') { return $p }
+  $started = [Environment]::CurrentDirectory
+  if ($PWD.ProviderPath -eq $PSHOME -and $started -ne $PSHOME) {
+    return [System.IO.Path]::GetFullPath([System.IO.Path]::Combine($started, $p))
+  }
   return $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($p)
 }
 
@@ -2573,7 +2593,8 @@ function Install-Global($t) {
   # merge env into settings.json
   $sj = Join-Path $hc 'settings.json'
   $cfg = Read-GlobalSettings 'Your settings are unchanged; the skills, agents and x4-paths.env were already written.'
-  if (-not $cfg.PSObject.Properties['env']) { $cfg | Add-Member -NotePropertyName env -NotePropertyValue ([pscustomobject]@{}) }
+  # An explicit `"env": null` is no env, as install.sh reads it; -Force replaces that property.
+  if ($null -eq $cfg.env) { $cfg | Add-Member -Force -NotePropertyName env -NotePropertyValue ([pscustomobject]@{}) }
   $ref = if ($Reference) { $Reference } else { Join-DerivedPath $t 'reference' }
   $ext = if ($Extensions) { $Extensions } elseif ($Game) { Join-DerivedPath $Game 'extensions' } else { '' }
   function setenv($k,$v){ if ($v) { if ($cfg.env.PSObject.Properties[$k]) { $cfg.env.$k = $v } else { $cfg.env | Add-Member -NotePropertyName $k -NotePropertyValue $v } } }
@@ -2866,7 +2887,9 @@ if ($bash) {
 # of several stays a note (Get-AgentsLanded leaves it out of the summary). Mirror: install.sh.
 if ($Method -ne 'global' -and -not (Get-AgentsLanded)) {
   $absent = @($X4Items | Where-Object { ($X4CopyItems -notcontains $_) -and -not (Test-Path -LiteralPath (Join-Path $SRC $_)) })
-  $failed += "no agent was installed, so no guard runs: the source $SRC has no " + ($absent -join ' ') + " (a copy made with 'cp -r folder/*' leaves out names that start with a dot; copy the whole folder or extract the release again)"
+  $hooked = @('.claude', '.codex', '.opencode' | Where-Object { Test-Path -LiteralPath (Join-Path (Join-Path $Toolkit $_) 'hooks') })
+  $why = if ($hooked.Count) { 'no agent is complete' } else { 'no agent was installed, so no guard runs' }
+  $failed += "${why}: the source $SRC has no " + ($absent -join ' ') + " (a copy made with 'cp -r folder/*' leaves out names that start with a dot; copy the whole folder or extract the release again)"
 }
 
 # The launcher: a WARNING on failure, so it sits outside the INCOMPLETE accounting below.

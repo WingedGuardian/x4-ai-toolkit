@@ -2235,9 +2235,31 @@ def check_file_existence(mod_dir: Path, config: _merge.Config, report: Report) -
     wildcard_only: list[str] = []
     # The game reads the map documents whole, so a zone or sector defined in one needs no index entry of its
     # own. MEASURED 2026-12-25: three zones an overlay adds in maps/**/zones.xml, none of them indexed, are all
-    # in a save made with that overlay.
-    in_map_files = {name.lower() for vpath, root in iter_mod_xml_roots(mod_dir)
-                    if "maps" in vpath.lower().split("/")[:-1] for name in root.xpath("//macro/@name")}
+    # in a save made with that overlay. The document may be another loaded mod's, a DLC's or the base game's
+    # (a submod attaches its map mod's zone), so all are read, once, and only when a name is not registered.
+    def _mapped(roots) -> set[str]:
+        return {name.lower() for vpath, root in roots
+                if "maps" in vpath.lower().split("/")[:-1] for name in root.xpath("//macro/@name")}
+
+    def _base_maps():
+        for tree in (config.reference, *config.dlc_dirs()):
+            for path in sorted((tree / "maps").rglob("*.xml")):
+                try:
+                    yield path.relative_to(tree).as_posix(), _merge.parse_file(path)
+                except (OSError, etree.XMLSyntaxError) as exc:
+                    report.skip(f"base map file {path.name}", f"{exc}; a zone it defines may be called unregistered")
+
+    own_map_names = _mapped(iter_mod_xml_roots(mod_dir))
+    other_map_names: set[str] | None = None
+
+    def _in_a_map_file(name: str) -> bool:
+        nonlocal other_map_names
+        if name in own_map_names:
+            return True
+        if other_map_names is None:
+            loaded = {Path(p).resolve() for p in (*config.overlays, *config.final_overlays)} - {mod_dir.resolve()}
+            other_map_names = _mapped(_base_maps()).union(*(_mapped(iter_mod_xml_roots(p)) for p in sorted(loaded)))
+        return name in other_map_names
 
     def _link(msg: str, vpath: str, line: int, inactive: str = "") -> None:
         unreg = "not registered in index/" in msg
@@ -2255,7 +2277,7 @@ def check_file_existence(mod_dir: Path, config: _merge.Config, report: Report) -
             if any(fnmatch.fnmatchcase(macro.lower(), w) for w in wild):
                 wildcard_only.append(macro)
                 return
-            if macro.lower() in in_map_files:
+            if _in_a_map_file(macro.lower()):
                 return
             _link(f"macro '{macro}' (referenced from a connection) is not registered in "
                   "index/macros.xml", vpath, line, inactive)
@@ -3245,7 +3267,7 @@ def check_debug_correlation(mod_dir: Path, config: _merge.Config, report: Report
             f"debug: {len(subsystem)} engine subsystem error(s)"
             + (f" (e.g. {named.subsystem} '{named.entity}')" if named else "")
             + " name a game entity, not a file -- NOT attributed to this or any mod "
-              "here. Check whether this mod defines them with `x4debug triage`")
+              "here. `x4effective who-sets <entity>` names the mods that set one")
     unattributed = len(lookups) + len(subsystem) + len(parsed.unclassified)
     for e in entries:
         if e.ident_kind == "path":

@@ -43,9 +43,14 @@ class Reading:
 
     @property
     def ready(self):
-        """Whether x4run may use the world now. UNKNOWN counts only for a helper that has no `gametime` verb,
+        """Whether x4run may use the world now. UNKNOWN counts only for a helper that has no working `gametime`,
         where waiting cannot help; a read that failed can be asked again."""
         return self.state == RUNNING or (self.state == UNKNOWN and self.raw.get("unsupported", False))
+
+
+#: The helper's answer when the engine function behind `gametime` could not be declared (live_query.lua). It answers
+#: this for the life of the game, so it is like having no such verb, not like a read that may work next time.
+GAMETIME_NEVER = "the GetCurrentGameTime ffi declaration did not load"
 
 
 def _header(reply):
@@ -110,7 +115,7 @@ def classify(*, window, pause, first, second, host_elapsed, unsupported=False):
     if paused is True:
         return reading(PAUSED, "the game is " + _OWNER.get(owner, f"paused (owner {owner})"))
     if unsupported:
-        return reading(UNKNOWN, "game time cannot be read (the helper answers no `gametime`: an older build), "
+        return reading(UNKNOWN, "game time cannot be read (the helper has no working `gametime`: an older build, or the engine function did not load), "
                                 "so running and held cannot be told apart")
     if first is None:
         return reading(UNKNOWN, "the game-time read (`gametime`) failed")
@@ -147,7 +152,7 @@ def observe(world, *, flags, clock, sleep, window=WINDOW_S):
         sleep(window)
         second = parse_gametime(world.ask("gametime"))
     return classify(window=flags(), pause=pause, first=first, second=second, host_elapsed=clock() - started,
-                    unsupported=reply.status == "ERR" and reply.payload.startswith("unknown verb"))
+                    unsupported=reply.status == "ERR" and reply.payload.startswith(("unknown verb", GAMETIME_NEVER)))
 
 
 def window_flags(process):

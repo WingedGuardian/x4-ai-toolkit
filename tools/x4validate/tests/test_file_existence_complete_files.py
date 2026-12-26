@@ -338,3 +338,18 @@ def test_a_zone_that_no_map_file_defines_is_still_named(tmp_path, rel, defined):
     mod = _patch_mod(tmp_path, _ADD_CONNECTION.format("my_fortress_zone_macro"), rel="maps/u/sectors.xml")
     _w(mod / rel, _ZONES.format(defined))
     assert [f.severity for f in _file_findings(mod, ref)] == ["info"]
+
+
+@pytest.mark.parametrize("zone_in", ["another mod", "the base game", "nowhere"])
+def test_a_zone_another_loaded_document_defines_needs_no_index_entry_either(tmp_path, zone_in):
+    """A submod of a map mod attaches the map mod's zone. With the other mods loaded, only that mod's own map files
+    were read, so the submod got a warning that --tier b exists to settle."""
+    ref = _ref(tmp_path)
+    mod = _patch_mod(tmp_path, _ADD_CONNECTION.format("mycore_zone_1_macro"), rel="maps/u/sectors.xml")
+    core = tmp_path / "mapmod"
+    _w(core / "content.xml", '<content id="mapmod" version="1"/>')
+    where = {"another mod": core / "maps/u/zones.xml", "the base game": ref / "maps/u/zones.xml"}.get(zone_in)
+    if where:
+        _w(where, _ZONES.format("mycore_zone_1_macro"))
+    found = [f.severity for f in _file_findings(mod, ref, overlays=(core, mod))]
+    assert found == ([] if where else ["warn"])

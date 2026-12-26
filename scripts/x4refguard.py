@@ -942,6 +942,12 @@ def _posix_remove(root: Path, yes: bool = False) -> int:
         if any(flags.values()):
             mark = "immutable"
     if mark is None:
+        # The chmod way clears the root first too. Only said, not undone: files can be read-only for the user's own reasons.
+        held = [p for p in _walk(root) if _readonly(p)]
+        if held:
+            print("NOT REMOVED: %s itself is writable, but %d object(s) below it are read-only, e.g. %s. A remove that was "
+                  "interrupted leaves this. To finish it: chmod -R u+w \"%s\"" % (root, len(held), held[0], root), file=sys.stderr)
+            return 1
         print("nothing to remove: %s carries no protection this tool recognises" % root)
         return 0
     rc = _confirm(root, "remove", yes)

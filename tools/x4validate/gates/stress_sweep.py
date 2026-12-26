@@ -318,7 +318,8 @@ def main() -> int:
              ["x4similar", "--ext-dir", str(tmp), "--threshold", "0.5"], _f({0})),
             # No candidate = the whole set (`--all` was removed, AUDIT-2026-09-24 AN-7).
             ("compat over the synthesized set",
-             ["x4compat", "check", "--ext-dir", str(tmp)], _f({0, 1})),
+             # 3: the malformed files here took no part, so no answer of 0 or 1 would be complete.
+             ["x4compat", "check", "--ext-dir", str(tmp)], _f({3})),
             ("xref who-calls after a foreign corpus",
              ["x4xref", "who-calls", "find_station"], _f({0})),
         ]

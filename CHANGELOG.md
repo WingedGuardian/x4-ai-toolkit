@@ -166,13 +166,14 @@
     - Freshness: switching off a mod without a manifest id now marks stores stale, and the reference build is read from the reference folder's own lock file. Existing stores may need one rebuild.
     - x4modlist ingest: a mod whose manifest another program holds open stays recorded as installed.
   - **Installers, scripts and docs**
-    - Installers: a relative path such as `--game .` is made absolute, so the write guards protect the game and reference folders.
+    - Installers: a relative path such as `--game .` is made absolute, so the write guards protect the game and reference folders. This also works under Windows PowerShell 5.1 from a folder with `[ ]` in its name; install.sh refuses `C:game` (no slash), which Git Bash cannot resolve.
+    - install.ps1: refuses an x4-paths.env that is not saved as UTF-8 instead of writing its accented letters back damaged.
     - install.ps1: accented letters in skills, settings.json and x4-paths.env survive an install under Windows PowerShell 5.1.
     - Installers: an install that put no agent and no guard in place now ends INCOMPLETE with exit 1 and names the missing folders.
     - Installers: an upgrade that needs Python says so before it moves your CLAUDE.md and AGENTS.md.
     - Installers, global method: a read-only, empty or invalid ~/.claude/settings.json is refused before anything is written.
     - restore-from-backup: reads the folder the backup hook writes to (X4_BACKUPS included), says how many backups the list leaves out, finds a backup by its path, and fails when there is no backup folder.
-    - x4refguard on Linux and macOS: apply and remove check every object, report a partial run as failed, and finish it on the next run.
+    - x4refguard on Linux and macOS: apply and remove check every object and report a partial run as failed. The next run finishes it; where the chmod fallback was used, an interrupted remove is named with the command that finishes it.
     - generate-baseline: a mod file that cannot be read stops the snapshot and is named, instead of recording a wrong hash.
     - deploy-mod: renaming a file by letter case only no longer removes the deployed file on Windows.
     - Guard deploy: also refuses while deploy_parity.py or _paths.py has uncommitted changes.

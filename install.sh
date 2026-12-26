@@ -2332,6 +2332,10 @@ settle_paths() {   # VARIABLE...
   local v old new
   for v in "$@"; do
     old="$(strip_trailing_sep "${!v}")"
+    # `C:game` is a path from the current folder OF THAT DRIVE, which Git Bash cannot name (cygpath makes a file name of it).
+    if [ "$OS" = windows ]; then case "$old" in [A-Za-z]:[!/\\]*)
+      echo "ERROR: '$old' is relative to the current folder of that drive. Give the full path (${old%%:*}:/...). Nothing has been changed." >&2
+      exit 2 ;; esac; fi
     # A bare tool name is looked up on PATH by bin/xrcat; made absolute, it would name nothing.
     if [ "$v" = XRCAT ] && [ ! -e "$old" ]; then case "$old" in */*|*\\*) ;; *) printf -v "$v" '%s' "$old"; continue ;; esac; fi
     new="$(abs_path "$old")"
@@ -2848,7 +2852,9 @@ if [ "$METHOD" != global ] && [ -z "$(_agents_landed)" ]; then
     case " $X4_COPY_ITEMS " in *" $_i "*) continue ;; esac
     [ -e "$SRC/$_i" ] || _absent="$_absent $_i"
   done
-  add_failed "no agent was installed, so no guard runs: the source $SRC_SHOW has no$_absent (a copy made with 'cp -r folder/*' leaves out names that start with a dot; copy the whole folder or extract the release again)"
+  _why="no agent was installed, so no guard runs"
+  for _i in .claude .codex .opencode; do [ -d "$TOOLKIT/$_i/hooks" ] && _why="no agent is complete"; done
+  add_failed "$_why: the source $SRC_SHOW has no$_absent (a copy made with 'cp -r folder/*' leaves out names that start with a dot; copy the whole folder or extract the release again)"
 fi
 
 # The launcher: a WARNING on failure, so it sits outside the INCOMPLETE accounting below.

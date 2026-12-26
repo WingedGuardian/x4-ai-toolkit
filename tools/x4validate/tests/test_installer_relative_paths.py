@@ -79,3 +79,27 @@ def test_a_bare_XRCatTool_name_is_left_for_the_PATH_lookup(installer, tmp_path):
     r = _install(installer, tmp_path, dest, "--xrcattool", "XRCatTool.exe", "--agent", "claude", source=src, cwd=dest)
     assert r.returncode == 0, _ok(r)
     assert _config(dest)["XRCATTOOL"] == "XRCatTool.exe"
+
+
+@INSTALLERS
+def test_a_relative_path_from_a_folder_with_brackets_in_its_name(installer, tmp_path):
+    """Windows PowerShell 5.1 started in `toolkit [v4.4]` reads the brackets as a pattern and silently sets its own
+    location to its program folder, so `../game` was written as a folder under C:/Windows and the guards protected that."""
+    src = _agent_source(tmp_path)
+    dest = _fresh(tmp_path)
+    here = tmp_path / "toolkit [v4.4]"
+    here.mkdir()
+    r = _install(installer, tmp_path, dest, "--game", "../game", "--agent", "claude", source=src, cwd=here,
+                 omit=("extensions",))
+    assert r.returncode == 0, _ok(r)
+    assert Path(_config(dest)["X4_GAME"]) == tmp_path / "game"
+
+
+@pytest.mark.skipif(os.name != "nt", reason="`C:game` is a drive-relative path on Windows only")
+def test_a_drive_relative_path_is_never_written_as_a_folder_that_does_not_exist(tmp_path):
+    src = _agent_source(tmp_path)
+    dest = _fresh(tmp_path)
+    r = _install("sh", tmp_path, dest, "--game", tmp_path.drive + "game", "--agent", "claude", source=src,
+                 omit=("extensions",))
+    assert r.returncode != 0 and "drive" in r.stdout + r.stderr, _ok(r)
+    assert not (dest / "x4-paths.env").exists(), "refused after writing"

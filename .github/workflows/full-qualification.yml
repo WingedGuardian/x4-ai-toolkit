@@ -856,9 +856,12 @@ jobs:
           # 2026-12-25 (toolkit audit fixes, #88): READ on run 51888173888 (9169cc2e, base 519/96): ubuntu 535, windows 92. The new ones
           #   are `ps51` installer cases (no Windows PowerShell 5.1): test_installer_refuses_before_writing 9, relative_paths 4,
           #   non_ascii_text 2, source_without_agents 2. Windows +3: test_generate_baseline_refusals, where the hosted runner's Git
-          #   Bash reads a file held without sharing. With the 4.4 rows above: ubuntu 535 + 8 = 543, windows at most 96 + 3 = 99.
-          #   Ceilings: 543 + 3, 99 + 3.
-          X4_MAX_SKIPS: ${{ matrix.os == 'ubuntu-latest' && '546' || '102' }}
+          #   Bash reads a file held without sharing. With the 4.4 rows above: ubuntu 535 + 8 = 543, windows 92 + 3 = 95 (the 92
+          #   already lacks four test_tool_properties_skip_is_not_a_pass rows this change made runnable).
+          # Review fixes of #88, DERIVED: ubuntu +5, windows 0. `ps51` cases: relative_paths 1, source_without_agents 1,
+          #   refuses_before_writing 2; and relative_paths' drive-relative path (Windows only) 1. 543 + 5 = 548.
+          #   Ceilings: 548 + 3, 95 + 3. Re-READ per file on the next run.
+          X4_MAX_SKIPS: ${{ matrix.os == 'ubuntu-latest' && '551' || '98' }}
           # No .pyc from CI: a stale cache cannot then masquerade as the source.
           PYTHONDONTWRITEBYTECODE: '1'
         # --extra geometry (4.0.1): without it test_geometry*.py skip whole, and the x4similar
@@ -1035,7 +1038,10 @@ jobs:
     # junction 1). 1223 + 6 = 1229, + 3 = 1232. READ on run 51867244938 (0524328f): 1229, as derived.
     # 2026-12-25 (toolkit audit fixes, #88): READ 1270 on run 51888173888 (9169cc2e). New there: installer tests 31 (21 REPO-ONLY,
     # 10 `ps51`), test_mutate_mod_lua 7, test_no_detached_launch_mutants 2, workflow scan 1, test_livedialogport 9 (no capture extra).
-    # With the 4.4 rows above (+11 over 1218): 1270 + 11 = 1281. Ceiling 1281 + 3 = 1284.
+    # New over the 1221 read before it: 49, the rows named here and test_x4testdeploy 3 (Windows NTFS publication) among them.
+    # On the 4.4 base of 1229 READ: 1229 + 49 = 1278.
+    # Review fixes of #88, DERIVED +9: relative_paths 4 and source_without_agents 3 (REPO-ONLY), refuses_before_writing 2 (`ps51`).
+    # 1278 + 9 = 1287. Ceiling 1287 + 3 = 1290. Re-READ per file on the next run.
     runs-on: ubuntu-latest
     timeout-minutes: 120
     steps:
@@ -1120,7 +1126,7 @@ jobs:
           python3 .github/scripts/installed_suite_verdict.py \
             --junit "$RUNNER_TEMP/installed-suite.xml" \
             --root "$RUNNER_TEMP/installed-toolkit" \
-            --min-tests 6000 --min-passed 5300 --max-skips 1284
+            --min-tests 6000 --min-passed 5300 --max-skips 1290
 
   hook-mutation:
     name: hook mutation (${{ matrix.os }}, shard ${{ matrix.shard }}/8)
