@@ -852,8 +852,7 @@ jobs:
           #   a directory junction). Windows: none expected (two more if the runner cannot create a symlink).
           #   ubuntu 521 + 6 = 527. Ceilings: 527 + 3, windows unchanged.
           #   READ on run 51867244938 (0524328f): ubuntu 527, as derived (the launcher rows at test_x4launcher.py:276 and
-          #   :288 and the junction row at test_x4_guarded_update.py:1462 are in the log). Windows was not read: that
-          #   run was stopped for one failing test before its Windows leg finished.
+          #   :288 and the junction row at test_x4_guarded_update.py:1462 are in the log), windows 96, unchanged.
           X4_MAX_SKIPS: ${{ matrix.os == 'ubuntu-latest' && '530' || '100' }}
           # No .pyc from CI: a stale cache cannot then masquerade as the source.
           PYTHONDONTWRITEBYTECODE: '1'
