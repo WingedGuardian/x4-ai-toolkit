@@ -2233,6 +2233,11 @@ def check_file_existence(mod_dir: Path, config: _merge.Config, report: Report) -
         " by base, DLC or this mod (a dependency may register it: check with --tier b)")
     wild = [w.lower() for w in _resolve.wildcard_names(config, mod_overlay, _resolve.MACRO_INDEX)]
     wildcard_only: list[str] = []
+    # The game reads the map documents whole, so a zone or sector defined in one needs no index entry of its
+    # own. MEASURED 2026-12-25: three zones an overlay adds in maps/**/zones.xml, none of them indexed, are all
+    # in a save made with that overlay.
+    in_map_files = {name.lower() for vpath, root in iter_mod_xml_roots(mod_dir)
+                    if "maps" in vpath.lower().split("/")[:-1] for name in root.xpath("//macro/@name")}
 
     def _link(msg: str, vpath: str, line: int, inactive: str = "") -> None:
         unreg = "not registered in index/" in msg
@@ -2249,6 +2254,8 @@ def check_file_existence(mod_dir: Path, config: _merge.Config, report: Report) -
         if macro not in macro_index:
             if any(fnmatch.fnmatchcase(macro.lower(), w) for w in wild):
                 wildcard_only.append(macro)
+                return
+            if macro.lower() in in_map_files:
                 return
             _link(f"macro '{macro}' (referenced from a connection) is not registered in "
                   "index/macros.xml", vpath, line, inactive)

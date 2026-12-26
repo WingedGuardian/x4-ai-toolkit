@@ -313,3 +313,28 @@ def test_the_same_missing_file_in_an_inactive_patch_does_not_hide_the_error(tmp_
 def test_a_sub_macro_swapped_through_its_ref_attribute_is_followed(tmp_path, op):
     found = _file_findings(_patch_mod(tmp_path, op), _ref(tmp_path))
     assert len(found) == 1 and "nobody_registered_macro" in found[0].message, found
+
+
+# --- map objects: the game reads the map documents whole, so a zone needs no index entry -------
+
+_ZONES = '<diff><add sel="/macros"><macro name="{0}" class="zone"/></add></diff>'
+
+
+@pytest.mark.parametrize("zones", [_ZONES, '<macros><macro name="{0}" class="zone"/></macros>'],
+                         ids=["zones patch", "complete zones file"])
+def test_a_zone_the_mod_defines_in_its_own_map_file_needs_no_index_entry(tmp_path, zones):
+    ref = _ref(tmp_path)
+    mod = _patch_mod(tmp_path, _ADD_CONNECTION.format("My_Fortress_Zone_macro"), rel="maps/u/sectors.xml")
+    _w(mod / "maps/u/zones.xml", zones.format("my_fortress_zone_macro"))
+    assert _file_findings(mod, ref) == []
+
+
+@pytest.mark.parametrize("rel, defined", [
+    ("maps/u/zones.xml", "another_zone_macro"),
+    ("assets/s/zones.xml", "my_fortress_zone_macro"),
+], ids=["the map file defines another zone", "defined outside the map files"])
+def test_a_zone_that_no_map_file_defines_is_still_named(tmp_path, rel, defined):
+    ref = _ref(tmp_path)
+    mod = _patch_mod(tmp_path, _ADD_CONNECTION.format("my_fortress_zone_macro"), rel="maps/u/sectors.xml")
+    _w(mod / rel, _ZONES.format(defined))
+    assert [f.severity for f in _file_findings(mod, ref)] == ["info"]
