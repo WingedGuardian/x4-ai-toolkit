@@ -5186,6 +5186,105 @@ class TestLinkNamesGitBashSpellsDifferently(unittest.TestCase):
         got = self.f("touch " + DQ + self.W + "/s /x/../refq$X/x.xml" + DQ)
         self.assertFalse(got["writes_reference"] or got["links_unresolved"])
 
+    def test_RED_a_folder_typed_with_one_dot_after_a_space_is_the_folder_ending_in_the_space(self):
+        # Win32 drops ONE trailing dot of a folder that more path follows and keeps what is before it: typed `s .`,
+        # `t. .` and `u  .` open the folders really named `s `, `t. ` and `u  `. MEASURED 2026-12-26 over every
+        # dot/space suffix up to three characters, the junction only in the folder Win32 reaches: these 3 of 15
+        # read no link, listed or resolved. The spellings read until then were `s` (every trailing dot and space
+        # dropped) and the text as written.
+        for typed, real in (("s .", "s "), ("t. .", "t. "), ("u  .", "u  ")):
+            self.mkdir(real)
+            self.junction(real + BS + "refj")
+            for cmd in ("touch " + DQ + self.W + "/" + typed + "/refj$X/libraries/wares.xml" + DQ,    # listed
+                        "touch " + DQ + self.W + "/" + typed + "/x/../refj$X/libraries/wares.xml" + DQ,
+                        "touch " + Q + self.W + "/" + typed + "/refj/libraries/wares.xml" + Q):        # resolved
+                with self.subTest(typed=typed, cmd=cmd[-37:]):
+                    got = self.f(cmd)
+                    self.assertTrue(got["writes_reference"], cmd)
+                    self.assertFalse(got["links_unresolved"], cmd)
+
+    def test_RED_one_typed_name_that_two_folders_answer_with_links_landing_apart_is_refused(self):
+        # `d .` is `d` to the conservative reading and `d ` to Win32. When both folders exist and each holds a link
+        # of that name, landing in different places, the guard cannot say which the program takes: refused.
+        self.mkdir("elsewhere")
+        self.mkdir("d")
+        self.junction("d" + BS + "refj", target=self.work / "elsewhere")
+        self.mkdir("d ")
+        self.junction("d " + BS + "refj")
+        got = self.f("touch " + Q + self.W + "/d ./refj/libraries/wares.xml" + Q)
+        self.assertTrue(got["links_unresolved"])
+        self.assertTrue(got["links_disagree"])
+
+    def test_RED_a_junction_typed_with_one_dot_after_a_space_before_an_unresolved_part(self):
+        # The junction itself is the folder that more path follows: `<W>/v ./$X/...` goes through `v `.
+        self.junction("v ")
+        got = self.f("touch " + DQ + self.W + "/v ./$X/wares.xml" + DQ)
+        self.assertTrue(got["writes_reference"])
+        self.assertFalse(got["links_unresolved"])
+
+    def test_RED_a_stream_suffix_leaves_the_folder_name_before_it_as_written(self):
+        # NTFS takes the name before a `:` exactly as written: `m.::$INDEX_ALLOCATION` is the folder `m.`, not `m`
+        # (MEASURED 2026-12-26: 4 of 6 stream forms on such folders read no link).
+        for real in ("m.", "n ", "o ."):
+            self.mkdir(real)
+            self.junction(real + BS + "refj")
+            for stream in ("::$INDEX_ALLOCATION", ":$I30:$INDEX_ALLOCATION"):
+                cmd = "touch " + Q + self.W + "/" + real + stream + "/refj/libraries/wares.xml" + Q
+                with self.subTest(real=real, stream=stream):
+                    got = self.f(cmd)
+                    self.assertTrue(got["writes_reference"], cmd)
+                    self.assertFalse(got["links_unresolved"], cmd)
+
+    def test_TWIN_the_same_typed_folders_with_no_link_add_nothing(self):
+        for typed, real in (("s .", "s "), ("t. .", "t. "), ("m.::$INDEX_ALLOCATION", "m.")):
+            self.mkdir(real)
+            self.mkdir(real + BS + "refq")
+            cmds = ["touch " + Q + self.W + "/" + typed + "/refq/x.xml" + Q]
+            if ":" not in typed:
+                cmds.append("touch " + DQ + self.W + "/" + typed + "/refq$X/x.xml" + DQ)
+            for cmd in cmds:
+                with self.subTest(typed=typed, cmd=cmd[-22:]):
+                    got = self.f(cmd)
+                    self.assertFalse(got["writes_reference"] or got["links_unresolved"], cmd)
+
+    def test_the_conservative_reading_of_trailing_dots_and_spaces_is_kept(self):
+        # _win_alias reads `refj..` and `refj ` on the way as `refj`. No program opens them so (Win32 keeps two dots
+        # and a space there, Git Bash keeps the text), but the reading can only add a verdict, and the exact one
+        # (_win32_opens) is read beside it, never instead of it.
+        for typed in ("refj..", "refj "):
+            with self.subTest(typed=typed):
+                self.assertTrue(self.f("touch " + Q + self.W + "/" + typed + "/libraries/wares.xml" + Q)["writes_reference"])
+
+    def test_the_model_of_what_win32_opens_agrees_with_windows(self):
+        # The oracle is GetFullPathNameW, the routine a plain Win32 path goes through before it is opened. Every
+        # suffix over {dot, space} up to four characters, on a folder that more path follows and on the last name.
+        import ctypes
+        import itertools
+        get = ctypes.windll.kernel32.GetFullPathNameW
+        get.argtypes = [ctypes.c_wchar_p, ctypes.c_uint32, ctypes.c_wchar_p, ctypes.c_void_p]
+
+        def windows(path):
+            buf = ctypes.create_unicode_buffer(32768)
+            self.assertTrue(0 < get(path.replace("/", BS), 32768, buf, None) < 32768, path)
+            return buf.value.replace(BS, "/")
+
+        checked = 0
+        for base in ("a", "a.b"):
+            for n in range(5):
+                for suffix in map("".join, itertools.product(". ", repeat=n)):
+                    typed = "C:/w/" + base + suffix
+                    with self.subTest(typed=typed):
+                        self.assertEqual(H._win32_opens(typed + "/x"), windows(typed + "/x"))
+                        self.assertEqual(H._win32_opens(typed), windows(typed))
+                        self.assertEqual(H._win32_opens(typed, last_is_final=False) + "/x", windows(typed + "/x"))
+                        checked += 1
+        self.assertEqual(checked, 62)
+
+    def test_the_model_of_what_win32_opens_keeps_a_pattern_class_whole(self):
+        # `[[:space:]]` in a pattern holds colons and names no stream: cutting there made a folder name of `X4[[`.
+        for typed in ("C:/w/X4[[:space:]]Foundations/x", "C:/w/X4[[:space:]]Foundations"):
+            self.assertEqual(H._win32_opens(typed), typed)
+
     def test_TWIN_the_win32_listing_is_still_followed(self):
         # PowerShell opens `<W>/b./refj$X` as `<W>/b/refj$X`: the folder Win32 lists, its entries named under it.
         self.mkdir("b")

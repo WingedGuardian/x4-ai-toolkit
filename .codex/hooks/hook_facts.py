@@ -102,6 +102,41 @@ def _win_alias(s: str) -> str:
     return "/".join(out)
 
 
+def _stream_at(c: str) -> int:
+    """Where the `:` of an NTFS stream suffix is in the component `c`; -1 when it has none. A glob's POSIX class
+    (`X4[[:space:]]Foundations`) is a pattern, not a stream (_win_alias)."""
+    return _POSIX_CLASS.sub(lambda m: "#" * len(m.group()), c).find(":")
+
+
+def _win32_opens(s: str, last_is_final: bool = True) -> str:
+    """Each `/`-separated component of `s` as Win32 names it ON DISK, where _win_alias is the conservative superset:
+
+    - a component that more path follows loses ONE trailing dot when it ends in exactly one (`a.` is `a`, `a .` is
+      `a `) and nothing else: spaces and two or more dots stay (`a `, `a..`);
+    - the last component loses every trailing dot and space. `last_is_final=False` says more path follows it in
+      the operand (a folder head), so it is read by the first rule;
+    - a component with an NTFS stream suffix is the name before the `:` exactly as written
+      (`m.::$INDEX_ALLOCATION` is the folder `m.`).
+
+    MEASURED 2026-12-26 against GetFullPathNameW and against real folders, every dot/space suffix up to three
+    characters: 15 of 15, and 6 stream forms. Used only to find links, beside the two spellings link_resolved and
+    link_entries_matched already read: with those alone a junction under a folder really named `s ` was not
+    found when the folder was typed `s .` (3 of the 15), nor one under `m.` typed `m.::$INDEX_ALLOCATION`."""
+    parts = s.split("/")
+    out = []
+    for n, c in enumerate(parts):
+        if c and c not in (".", ".."):
+            colon = _stream_at(c)
+            if colon > 0 and n:
+                c = c[:colon]                   # the first component's colon is a drive (_win_alias)
+            elif last_is_final and n == len(parts) - 1:
+                c = c.rstrip(". ") or c
+            elif c.endswith(".") and not c.endswith(".."):
+                c = c[:-1]
+        out.append(c)
+    return "/".join(out)
+
+
 _SHORT_NAME = re.compile(r"~[0-9]")
 _MSYS_DRIVE = re.compile(r"^/([A-Za-z])(/|$)")
 
@@ -135,7 +170,18 @@ def long_name(p: str) -> str:
     return p
 
 
-def link_resolved(p: str, literal: bool = False, refuse: bool = True) -> str:
+def _or_landing_of(real: str, spelling: str, refuse: bool) -> str:
+    """`real`, or where `spelling` (the same text as one more program names it, opened verbatim) lands through a
+    link when `real` shows none. Both landing through links in different places is refused, as link_resolved
+    refuses its other two spellings: links_unresolved and links_disagree (when `refuse`)."""
+    landed = _unverbatim(_resolve_spelling("//?/" + spelling, refuse))
+    if real and landed and _lexical_norm(_unmsys(real)) != _lexical_norm(_unmsys(landed)):
+        _LINKS_UNRESOLVED[0] = _LINKS_UNRESOLVED[0] or refuse
+        _LINKS_DISAGREE[0] = _LINKS_DISAGREE[0] or refuse
+    return real or landed
+
+
+def link_resolved(p: str, literal: bool = False, refuse: bool = True, folder: bool = False) -> str:
     """The path a write or delete of `p` reaches through an EXISTING link on it (a symlink or a Windows
     junction), when that differs from `p` as written; "" when nothing on it is a link, it is not an
     absolute drive path, or the filesystem cannot answer -- which, when `refuse`, also sets links_unresolved
@@ -154,7 +200,9 @@ def link_resolved(p: str, literal: bool = False, refuse: bool = True) -> str:
     because has_unresolved() read the literal `$DATA` as a variable, and `touch '<junction>:s'` (a write
     to it lands in a stream of the TARGET folder, MEASURED) False, because the leaf lstat'd as no link.
     `refuse=False` (operands only read checks use): past the budget the path is left lexical WITHOUT
-    setting links_unresolved -- no write or delete verdict reads such an operand."""
+    setting links_unresolved -- no write or delete verdict reads such an operand.
+    `folder`: more path follows `p` in the operand (link_head_resolved's head), so Win32 reads its last component
+    as a folder on the way, not as the final name (_win32_opens)."""
     if not p or (not literal and has_unresolved(p)) or not is_abs(p):
         return ""
     s = p.replace(chr(92), "/")
@@ -174,8 +222,12 @@ def link_resolved(p: str, literal: bool = False, refuse: bool = True) -> str:
         # rejects `j|`; Git Bash opens `j.` as written and `j|` as j U+F07C (_msys_spelling). Both are resolved,
         # the second only when it differs; when both land through links in different places, refused.
         alt = _msys_spelling(s)
+        opened = _win32_opens(s, last_is_final=not folder)
         s = _win_alias(s)
         real = _resolve_spelling(s, refuse)
+        if opened not in (s, alt):
+            # A third folder: the one Win32 reaches where _win_alias is not exact (`s .` is `s `, not `s`).
+            real = _or_landing_of(real, opened, refuse)
         if alt == s:
             return real
         other = _resolve_spelling("//?/" + alt, refuse)
@@ -402,7 +454,7 @@ def link_head_resolved(p: str, refuse: bool = True) -> str:
     head = "/".join(parts[:i])
     if i == len(parts) or not head or not is_abs(head):
         return ""
-    real = link_resolved(head, refuse=refuse)
+    real = link_resolved(head, refuse=refuse, folder=True)
     return real.rstrip("/") + "/" + "/".join(parts[i:]) if real else ""
 
 
@@ -453,6 +505,14 @@ def link_entries_matched(p: str, refuse: bool = True) -> list:
         written = "//?/" + os.path.normpath(_msys_spelling(head)).replace(chr(92), "/")
         if _msys_spelling(head) != _win_alias(head) and written != win32:   # one folder is listed once
             heads.append(written)
+        # ...and the folder Win32 reaches where neither is exact: typed `<w>/s ./ref$X` it is `<w>/s ` (_win32_opens;
+        # more path follows every component of the head).
+        # Compared with the two FOLDERS above, not with how they are spelled for the listing: this third listing is
+        # for a third folder only, never a second try at one of theirs.
+        opened = os.path.normpath(_win32_opens(head, last_is_final=False)).replace(chr(92), "/")
+        models = {os.path.normpath(f(head)).replace(chr(92), "/") for f in (_win_alias, _msys_spelling)}
+        if opened not in models:
+            heads.append("//?/" + opened)
     rest = "/".join(parts[i + 1:])
     out = []
     for listed in heads:
