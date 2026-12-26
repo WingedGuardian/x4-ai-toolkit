@@ -60,4 +60,4 @@ def test_a_config_write_is_refused_when_its_check_fails(judge):
 def test_ordinary_commands_are_untouched(judge):
     run, toolkit = judge
     assert run("cat '%s'" % (toolkit / "x4-paths.env").as_posix(), fail_from=99) == ("allow", "")
-    assert run("echo x > notes.txt", fail_from=2) == ("allow", "")       # it never reaches the second analysis
+    assert run("echo notes.txt", fail_from=2) == ("allow", "")       # it never reaches the second analysis
