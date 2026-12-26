@@ -314,6 +314,9 @@ def _unreadable(path):
         handle = create(str(path), 0x80000000, 0, None, 3, 0, None)   # GENERIC_READ, no sharing, OPEN_EXISTING
         assert handle != wintypes.HANDLE(-1).value, ctypes.get_last_error()
         try:
+            bash = _gitbash.find_bash()
+            if bash and subprocess.run([bash, "-c", 'cat < "$1"', "_", path.as_posix()], capture_output=True, timeout=60).returncode == 0:
+                pytest.skip("Git Bash reads a file held without sharing here (seen on the hosted Windows runner)")
             yield
         finally:
             ctypes.WinDLL("kernel32").CloseHandle(wintypes.HANDLE(handle))
