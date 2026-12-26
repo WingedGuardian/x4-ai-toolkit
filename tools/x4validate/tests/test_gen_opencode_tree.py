@@ -24,8 +24,10 @@ def load():
 
 @pytest.fixture(autouse=True)
 def _source_checkout():
-    if not (REPO / "agent").is_dir():
-        pytest.skip("not a source checkout (no agent/) -- OpenCode generation NOT checked here")
+    from _layout import has_source
+    if not has_source("agent", REPO):
+        pytest.skip("no agent/ of this release (not a source checkout, or an update left it behind) "
+                    "-- OpenCode generation NOT checked here")
 
 
 def test_opencode_hooks_carry_every_guard_byte_for_byte():

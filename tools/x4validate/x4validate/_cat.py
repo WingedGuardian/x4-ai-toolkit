@@ -83,6 +83,24 @@ def _parse_line(line: str) -> tuple[str, int, int, str] | None:
     return normalized, size, mtime, md5
 
 
+def _line_size(line: str) -> int | None:
+    """The SIZE field of a line `_parse_line` rejected, or ``None`` if even that is unreadable.
+
+    A line can be unusable as a member (bad md5, non-numeric mtime) and still say how
+    many ``.dat`` bytes it occupies. Those bytes must still advance the offset, or every
+    later member of the catalog is read from the wrong place.
+    """
+    parts = line.strip().rsplit(" ", 3)
+    if len(parts) != 4:
+        return None
+    try:
+        size = int(parts[1])
+    except ValueError:
+        # silent-ok: the caller reports None as "offsets unknowable" and stops the catalog.
+        return None
+    return size if size >= 0 else None
+
+
 def _iter_mod_cats(mod_dir: Path) -> list[Path]:
     """Return a mod's readable catalogs (subst_* then ext_*, numeric order).
 
@@ -122,20 +140,38 @@ def _read_index(cat_path: Path, xml_only: bool) -> list[CatMember]:
 
     Offsets accumulate over EVERY member (even non-XML ones we don't return), because
     the ``.dat`` concatenates all payloads regardless of what we choose to expose.
+
+    A line that is unusable as a member but still has a readable size is skipped and its
+    size is still added. A line whose size cannot be read makes every later offset
+    unknowable, so the rest of that catalog is NOT returned and the count of dropped
+    lines is logged -- members at guessed offsets would only fail their MD5 later,
+    under a misleading name.
     """
     members: list[CatMember] = []
     offset = 0
     with open(cat_path, encoding="utf-8", errors="replace") as f:
-        for line in f:
-            parsed = _parse_line(line)
-            if parsed is None:
-                if line.strip():
-                    logger.warning("Malformed catalog line in %s: %r", cat_path.name, line.strip())
+        lines = f.readlines()
+    for lineno, line in enumerate(lines, 1):
+        parsed = _parse_line(line)
+        if parsed is None:
+            if not line.strip():
                 continue
-            path, size, mtime, md5 = parsed
-            if not xml_only or path.lower().endswith(_XML_SUFFIXES):
-                members.append(CatMember(path, size, mtime, md5, cat_path, offset))
-            offset += size
+            size = _line_size(line)
+            if size is not None:
+                logger.warning("Malformed catalog line in %s (line %d, skipped; its %d bytes "
+                               "still advance the offset): %r",
+                               cat_path.name, lineno, size, line.strip())
+                offset += size
+                continue
+            rest = sum(1 for ln in lines[lineno:] if ln.strip())
+            logger.warning("Unreadable size in catalog %s line %d: %r. Every later offset is "
+                           "unknowable, so the remaining %d line(s) of this catalog are NOT "
+                           "indexed.", cat_path.name, lineno, line.strip(), rest)
+            break
+        path, size, mtime, md5 = parsed
+        if not xml_only or path.lower().endswith(_XML_SUFFIXES):
+            members.append(CatMember(path, size, mtime, md5, cat_path, offset))
+        offset += size
     return members
 
 

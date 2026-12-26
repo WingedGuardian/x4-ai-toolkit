@@ -264,24 +264,34 @@ def _nonascii(tmp_path):
     return folder
 
 
-def test_a_non_ASCII_install_path_gets_no_cmd_launcher_and_a_WARNING(tmp_path):
-    """MEASURED by the reviewer: the core writes the .cmd as UTF-8 without a BOM and cmd reads it in the OEM code page,
-    so `x4agent.cmd` in a `M\u00fcller kit` folder said 'install folder not found'. Refuse to write a launcher that lies."""
+def test_a_non_ASCII_install_path_gets_a_cmd_launcher_that_starts_in_that_folder(tmp_path):
+    """The 4.3.1 launcher refused a `M\u00fcller kit` folder: the .cmd was read in the OEM code page and said 'install
+    folder not found'. The core now switches the code page around the path line, so the .cmd is written and works."""
     folder = _nonascii(tmp_path)
+    (folder / "marker.txt").write_text("x", encoding="utf-8")
     r = _run(["--toolkit", str(folder), "--agents", "claude", "--shells", "bash,cmd"])
     assert r.returncode == 0, r.stderr
-    assert _bin(folder) == ["x4agent"]
-    text = r.stdout + r.stderr
-    assert "WARNING" in text and ".cmd" in text and "not ASCII" in text and "cd into" in text
-    start = next(x for x in r.stdout.splitlines() if x.startswith("launcher: start with: "))
-    assert not start.endswith(".cmd")
+    assert _bin(folder) == ["x4agent", "x4agent.cmd"] and "WARNING" not in r.stdout + r.stderr
+    if os.name != "nt":
+        pytest.skip("the .cmd launcher runs on Windows only; here it was only written")
+    # Started from ANOTHER folder: the marker is found only if the launcher changed into the install folder.
+    ran = subprocess.run([str(folder / "bin" / "x4agent.cmd"), "cmd", "/d", "/c",
+                          "if exist marker.txt (echo FOUND-MARKER) else (echo NO-MARKER)"],
+                         capture_output=True, cwd=tmp_path, creationflags=NO_WINDOW, timeout=120,
+                         stdin=subprocess.DEVNULL)
+    assert ran.returncode == 0 and b"FOUND-MARKER" in ran.stdout, (ran.stdout, ran.stderr)
 
 
-def test_a_non_ASCII_path_with_only_the_cmd_shell_is_a_failure_and_writes_nothing(tmp_path):
+def test_TWIN_the_marker_check_fails_when_no_launcher_changes_folder(tmp_path):
+    """The same command without the launcher answers NO-MARKER, so the test above can fail."""
+    if os.name != "nt":
+        pytest.skip("cmd.exe is Windows only")
     folder = _nonascii(tmp_path)
-    r = _run(["--toolkit", str(folder), "--agents", "claude", "--shells", "cmd"])
-    assert r.returncode != 0 and "WARNING" in r.stderr
-    assert _bin(folder) == []
+    (folder / "marker.txt").write_text("x", encoding="utf-8")
+    ran = subprocess.run(["cmd", "/d", "/c", "if exist marker.txt (echo FOUND-MARKER) else (echo NO-MARKER)"],
+                         capture_output=True, cwd=tmp_path, creationflags=NO_WINDOW, timeout=120,
+                         stdin=subprocess.DEVNULL)
+    assert b"NO-MARKER" in ran.stdout, (ran.stdout, ran.stderr)
 
 
 def test_an_ASCII_install_path_still_gets_the_cmd_launcher(tk):
@@ -290,12 +300,12 @@ def test_an_ASCII_install_path_still_gets_the_cmd_launcher(tk):
     assert _bin(tk) == ["x4agent", "x4agent.cmd"] and "not ASCII" not in r.stdout + r.stderr
 
 
-def test_a_dry_run_applies_the_same_non_ASCII_rule(tmp_path):
+def test_a_dry_run_names_the_cmd_launcher_for_a_non_ASCII_path_too(tmp_path):
     folder = _nonascii(tmp_path)
     r = _run(["--toolkit", str(folder), "--agents", "claude", "--shells", "bash,cmd", "--dry-run"])
     assert r.returncode == 0, r.stderr
     assert not (folder / "bin").exists()
-    assert "would write" in r.stdout and "x4agent.cmd" not in r.stdout and "not ASCII" in r.stdout + r.stderr
+    assert "would write" in r.stdout and "x4agent.cmd" in r.stdout
 
 
 def test_a_dry_run_against_a_missing_or_invalid_folder_FAILS(tmp_path):

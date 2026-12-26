@@ -56,10 +56,13 @@ def _world(tmp_path):
     # real mods use (a `/text()` selector is 0 of 22,457 corpus selectors and our merge does not apply it).
     (mod / "t" / "0001-l044.xml").write_bytes(
         b"<diff><replace sel=\"//page[@id='20101']/t[@id='4']\"><t id=\"4\">Shiny New Name</t></replace></diff>")
-    # And a mod that puts English in the NEUTRAL file, which l044 must override for the same id.
-    (mod / "t" / "0001.xml").write_bytes(
-        b'<language><page id="20101"><t id="1">Neutral M0 that l044 overrides</t>'
-        b'<t id="9">only neutral</t></page></language>')
+    # And a mod that puts English in the NEUTRAL file. A second mod, because the engine opens ONE t-file
+    # per mod: the English one when it ships it (tests/test_text_layer_order.py has both rules).
+    neutral = exts / "neutral_namer"
+    (neutral / "t").mkdir(parents=True)
+    (neutral / "content.xml").write_bytes(b'<content id="neutral_namer" name="N" version="1"/>')
+    (neutral / "t" / "0001.xml").write_bytes(
+        b'<language><page id="20101"><t id="9">only neutral</t></page></language>')
     return ref, exts
 
 
@@ -75,7 +78,7 @@ def db(tmp_path, monkeypatch):
 def test_the_store_holds_merged_english_over_neutral(db):
     texts = _text.load(sqlite3.connect(db))
     assert texts[("20101", "4")] == "Shiny New Name"                   # the mod's t-diff applied
-    assert texts[("20101", "1")].startswith("M0")                      # l044 beat the neutral file
+    assert texts[("20101", "1")].startswith("M0")                      # base text nobody overrides
     assert texts[("20101", "9")] == "only neutral"                     # neutral-only text kept
 
 

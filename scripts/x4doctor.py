@@ -348,7 +348,8 @@ def windows_path_bash_sites(ctx: Ctx) -> list[str]:
 
     READ from the hook definitions, never assumed: Claude Code runs a hook command in its Git
     Bash unless the hook names another `shell`, so only such a hook resolves `bash` from the
-    Windows PATH; Codex runs `commandWindows` (else `command`) through cmd.exe on Windows."""
+    Windows PATH; on Windows Codex runs `commandWindows` (else `command`) through cmd.exe
+    (0.160.0) or its own PowerShell (0.179.0), and neither is Git Bash."""
     out = []
     if ctx.targets.get("claude"):
         for name in ("settings.json", "settings.local.json"):
@@ -1900,7 +1901,7 @@ def _windows_codex_pretooluse(ctx: Ctx) -> Check:
             raise ValueError("the Windows Codex entry point is missing or redirected")
         wrapper_windows = str(wrapper).replace("/", chr(92))
         options = f' -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "{wrapper_windows}" pre_tool_use'
-        if command != f"pwsh{options} || powershell{options}":
+        if command != f"powershell{options}":
             raise ValueError("the Windows hook template does not invoke the X4 entry point")
         configured = render._json(render._read(ctx.root / ".codex" / "hooks.json"))
         matches = [h for g in configured["hooks"]["PreToolUse"] if g.get("matcher") == ".*"
@@ -1923,7 +1924,9 @@ def _windows_codex_pretooluse(ctx: Ctx) -> Check:
         quoted = str(probe).replace("'", "''")
         system = Path(ctx.env.get("SystemRoot", r"C:\Windows"))
         cmd = system / "System32" / "cmd.exe"
-        # A native command line preserves the quoting inside commandWindows, including its shell fallback.
+        # A native command line preserves the quoting inside commandWindows. This starts the hook through
+        # cmd.exe only: it does not show whether the command parses under Windows PowerShell 5.1 (issue #81;
+        # tests/test_gen_codex_tree.py checks that with 5.1's parser).
         argv = f'"{cmd}" /d /s /v:off /c "{command}"'
         controls = (("protected", f"Remove-Item -LiteralPath '{quoted}'"),
                     ("harmless", "Write-Output x4doctor"))

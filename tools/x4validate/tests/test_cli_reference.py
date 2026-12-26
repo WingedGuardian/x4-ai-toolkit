@@ -48,8 +48,10 @@ def test_the_generation_has_a_denominator(expected):
 
 
 def test_the_committed_skill_is_fresh(expected):
-    if not (PKG.parents[1] / "agent").is_dir():
-        pytest.skip("not a source checkout (no agent/) -- generated-skill freshness NOT checked here")
+    from _layout import has_source
+    if not has_source("agent", PKG.parents[1]):
+        pytest.skip("no agent/ of this release (not a source checkout, or an update left it behind) "
+                    "-- generated-skill freshness NOT checked here")
     found = gen.problems(expected)
     assert found == [], (
         "the generated CLI reference is out of date -- run "
