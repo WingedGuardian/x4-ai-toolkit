@@ -11,7 +11,7 @@ from _layout import ROOT, require_repo
 
 @pytest.fixture
 def gate():
-    require_repo("scripts/verify-no-detached-launch.py", why="the hook mutation gate is not shipped")
+    require_repo("agent/guards/claude-hooks/test_no_detached_launch.py", why="the gate mutates the hook SOURCE")
     spec = importlib.util.spec_from_file_location("verify_ndl_test", ROOT / "scripts/verify-no-detached-launch.py")
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)

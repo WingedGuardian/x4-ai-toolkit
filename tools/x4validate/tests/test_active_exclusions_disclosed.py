@@ -209,12 +209,13 @@ def test_F139_a_mod_named_once_across_checks_not_once_per_check(env):
 
 def test_F139_x4live_extensions_discloses(env, monkeypatch):
     from x4validate import _livecli
+    _ext, tmp, _cfg = env
     rows = [{"id": i, "enabled": "true", "egosoftextension": "false"}
             for i in ("AAA", "needy")]
     monkeypatch.setattr(_livecli, "_load",
                         lambda path: types.SimpleNamespace(extensions=lambda: rows, one=lambda kind: None))
     out = io.StringIO()
-    _livecli.cmd_extensions(None, "active", out=out)
+    _livecli.cmd_extensions(str(tmp / "uidata.xml"), "active", out=out)   # named, so no configured profile is needed
     assert _names_needy(out.getvalue()), out.getvalue()
 
 
