@@ -168,9 +168,10 @@ def marked_folders(root, depth=MARKED_DEPTH):
 
 
 def _marker_gone(folder):
-    """True only when the marker is known to be absent. A folder that refuses access, or a drive that does not answer,
-    is not a folder whose marker was taken away: os.path.lexists says False for both, and dropping such a folder forgot
-    its saves, so one changed or removed while it could not be read was never reported."""
+    """True only when the system says the marker is not there. A folder that refuses access is not a folder whose
+    marker was taken away: os.path.lexists says False for both, and dropping such a folder forgot its saves, so one
+    changed or removed while it could not be read was never reported. A missing drive or share still reads as gone
+    (the system answers "not found" for it), so a marked folder reached through a link to one is dropped."""
     try:
         os.lstat(os.path.join(folder, MARKER))
     except (FileNotFoundError, NotADirectoryError):

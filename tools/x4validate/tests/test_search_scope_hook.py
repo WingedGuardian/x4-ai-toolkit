@@ -105,6 +105,50 @@ def test_TWIN_the_same_line_one_folder_up_hides_nothing_in_the_folder_searched(t
     assert search(game, path=repo / "_reports" / "run" / "notes") == ("allow", "")
 
 
+@pytest.mark.parametrize("where,line", [
+    ("own", "* "),                # git drops the trailing space
+    ("own", "/**/*"),
+    ("own", "**/**"),
+    ("own", "?*"),
+    ("above", "run/*"),           # written one folder up, anchored in the searched folder
+    ("above", "run/**"),
+])
+def test_grep_below_other_spellings_of_hide_everything_is_denied(tmp_path, game, where, line):
+    """MEASURED for each: rg --files in the searched folder lists 0 files."""
+    repo = repository(tmp_path, "_reports/*")
+    folder = repo / "_reports" / ("run" if where == "own" else "")
+    (folder / ".gitignore").write_text(line + "\n", encoding="utf-8")
+    decision, reason = search(game, path=repo / "_reports" / "run")
+    assert decision == "deny" and "git-ignored" in reason, (decision, reason)
+
+
+def test_grep_is_denied_when_git_names_a_harmless_line_and_a_line_further_up_hides_everything(tmp_path, game):
+    """git names `run/` from the nearer file, which hides no file by itself; the root's `_reports/**` still hides
+    them all. MEASURED: rg --files lists 0 of 2, and the guard was silent."""
+    repo = repository(tmp_path, "_reports/**")
+    (repo / "_reports" / ".gitignore").write_text("run/\n", encoding="utf-8")
+    decision, reason = search(game, path=repo / "_reports" / "run")
+    assert decision == "deny" and "git-ignored" in reason, (decision, reason)
+
+
+@pytest.mark.parametrize("where,line", [
+    ("own", "*/"),                # folders only: the folder's own files stay visible
+    ("own", "\\*"),               # a file named `*`
+    ("own", "*.log"),
+    ("own", "**/notes"),
+    ("own", "# *"),
+    ("above", "other/*"),
+    ("above", "run/notes/*"),     # hides one folder below the searched one, not all of it
+])
+def test_TWIN_a_line_that_hides_only_some_names_is_allowed(tmp_path, game, where, line):
+    """MEASURED for each: rg --files in the searched folder lists kept.txt."""
+    repo = repository(tmp_path, "_reports/*")
+    (repo / "_reports" / "run" / "kept.txt").write_text("x\n", encoding="utf-8")
+    folder = repo / "_reports" / ("run" if where == "own" else "")
+    (folder / ".gitignore").write_text(line + "\n", encoding="utf-8")
+    assert search(game, path=repo / "_reports" / "run") == ("allow", "")
+
+
 def _layout_with_an_exception(tmp_path, name):
     """Three layouts in which ripgrep still lists a file (MEASURED), so "cannot see ONE file" would be false."""
     if name == "in the folder's own file":

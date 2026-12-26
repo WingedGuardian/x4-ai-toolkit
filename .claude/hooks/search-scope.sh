@@ -90,25 +90,60 @@ R="${ROOT//"$BS"//}"
 # every search -- still pays one process; only an ignored root pays the second (`-v`, captured).
 # git names only the OUTERMOST ignored folder's pattern. A .gitignore at the root or in a folder between
 # may still hide everything (a virtual environment or a test cache holds one with `*`).
+#
+# hides_line <line> <rel>: does this line of a .gitignore hide every name in the searched folder? <rel> is
+# the searched folder as seen from that file's folder, "" for its own file.
+#   * A line with no slash matches a name at any depth, so it hides everything when it matches any name
+#     (`*`, `**`, `?*`). One ending in a slash matches folders only: the folder's own files stay visible.
+#   * A line with a slash is anchored to its file's folder. It hides everything when what is left of it
+#     INSIDE the searched folder matches any name: `/*` in the folder's own file, `run/*` one folder up.
+#     ripgrep enters no ignored folder, so one depth is enough (MEASURED: rg --files -> 0 of 2). `/*`
+#     one folder up matches the searched folder alone, whose files stay visible (MEASURED: 1 of 1).
+#   * `**/` in front reaches every depth from wherever the line is written (`**/*`, `/**/*`, `run/**`).
+hides_line() {
+  local p="$1" rel="$2" anchored=0
+  while [ "${p% }" != "$p" ]; do p="${p% }"; done       # git drops trailing spaces
+  case "$p" in ''|'#'*|'!'*|*/) return 1 ;; esac        # blank, comment, exception, folders only
+  case "$p" in */*) anchored=1 ;; esac
+  p="${p#/}"
+  if [ "$anchored" = 1 ]; then
+    while [ -n "$rel" ]; do                             # walk the line down towards the searched folder
+      case "$p" in
+        "${rel%%/*}"/*) p="${p#*/}"; case "$rel" in */*) rel="${rel#*/}" ;; *) rel="" ;; esac ;;
+        *) break ;;
+      esac
+    done
+    if [ -n "$rel" ]; then                              # it stops above the searched folder (`_reports/**`,
+      case "$p" in '**'|'**'/*) ;; *) return 1 ;; esac  # `**/*`): only `**` reaches the rest of the way down
+    fi
+  fi
+  while :; do
+    case "$p" in '**'/*) p="${p#'**'/}" ;; *) break ;; esac
+  done
+  case "$p" in */*) return 1 ;; esac                    # a fixed folder below: only part is hidden
+  # shellcheck disable=SC2254 -- the line IS a glob, deliberately unquoted
+  case "x4-any-child-name" in $p) return 0 ;; esac
+  return 1
+}
 # Answers 0 = every name is hidden, 2 = hidden but an exception (`!`) may bring files back, 1 = neither.
-#   * `/*` counts only in the searched folder's OWN file: there it matches every child, and ripgrep enters
-#     no ignored folder (MEASURED: rg --files -> 0 of 2). One folder up it matches the searched folder
-#     alone, whose files stay visible (MEASURED: 1 of 1).
-#   * An exception wins over a hide-all line when it comes LATER in the same file, or in a file NEARER the
-#     searched folder; written before the line in the same file it brings nothing back. MEASURED with
-#     rg --files: `*` then `!*.md` -> the .md file; a parent's `*` with the folder's own `!z.txt` -> z.txt;
-#     `!z.txt` then `*` -> nothing. Which files an exception reaches is not worked out here, so 2 is a
-#     warning and never the refusal: "cannot see ONE file" was false for those layouts.
+# An exception wins over a hide-all line when it comes LATER in the same file, or in a file NEARER the
+# searched folder; written before the line in the same file it brings nothing back. MEASURED with
+# rg --files: `*` then `!*.md` -> the .md file; a parent's `*` with the folder's own `!z.txt` -> z.txt;
+# `!z.txt` then `*` -> nothing. Which files an exception reaches is not worked out here, so 2 is a
+# warning and never the refusal: "cannot see ONE file" was false for those layouts.
+# NOT READ: ripgrep's own `.ignore` and `.rgignore` files. An exception written there is not seen, so
+# the refusal can be wrong for a folder that uses one (MEASURED: `*` in .gitignore, `!*` in .ignore).
 hides_all_names() {
-  local d="$R" line hide nearer=0 own
+  local d="$R" line hide nearer=0 own rel
   while :; do
     if [ -f "$d/.gitignore" ]; then
-      hide=0; own=0
+      hide=0; own=0; rel=""
+      if [ "$d" != "$R" ]; then rel="${R#"$d"/}"; fi
       while IFS= read -r line || [ -n "$line" ]; do
-        case "${line%$'\r'}" in
-          '*'|'**'|'/**'|'**/*') hide=1 ;;
-          '/*') if [ "$d" = "$R" ]; then hide=1; fi ;;
+        line="${line%$'\r'}"
+        case "$line" in
           '!'*) own=1; if [ "$hide" = 1 ]; then hide=2; fi ;;
+          *) if hides_line "$line" "$rel"; then hide=1; fi ;;
         esac
       done < "$d/.gitignore"
       if [ "$hide" = 1 ] && [ "$nearer" = 0 ]; then return 0; fi
