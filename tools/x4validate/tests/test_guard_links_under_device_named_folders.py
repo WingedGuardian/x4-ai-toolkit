@@ -8,7 +8,8 @@ for several device-like names, under whichever Python runs the suite. On the Win
 the affected versions; the hook unit tests run under the runner's own `python`, which need not be.
 
 The oracle is the operating system, not Python: where a plain path reaches the link's target, the guard must
-follow the link or say that it could not tell. Reading "no link" there is the failure.
+follow the link or say that it could not tell. Reading "no link" there is the failure. For the control name
+`plain` a refusal does not count: that link must be followed.
 """
 import ctypes
 import importlib.util
@@ -19,8 +20,9 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[3]
 WINDOWS = os.name == "nt"
 BS = chr(92)
-#: `plain` is the control: an ordinary name every Python and every Windows reaches.
-NAMES = ("plain", "nul", "con", "aux", "com1", "nul.txt")
+#: An ordinary name every Python and every Windows reaches, asked every question below.
+CONTROL = "plain"
+NAMES = (CONTROL, "nul", "con", "aux", "com1", "nul.txt")
 
 
 def _guard():
@@ -45,7 +47,7 @@ def _link(target: Path, at: Path) -> None:
         os.symlink(target, at, target_is_directory=True)
 
 
-def _system_reaches(path: Path) -> bool:
+def _system_reaches(path: str) -> bool:
     """Does the operating system open the plain `path`? Asked of Windows itself, not of Python's wrappers."""
     if not WINDOWS:
         return os.path.exists(path)
@@ -53,7 +55,7 @@ def _system_reaches(path: Path) -> bool:
     create.restype = ctypes.c_void_p
     create.argtypes = [ctypes.c_wchar_p, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_void_p, ctypes.c_uint32,
                        ctypes.c_uint32, ctypes.c_void_p]
-    handle = create(str(path), 0x80000000, 7, None, 3, 0x02000000, None)     # read, share all, open existing
+    handle = create(path, 0x80000000, 7, None, 3, 0x02000000, None)     # read, share all, open existing
     if handle in (None, ctypes.c_void_p(-1).value):
         return False
     ctypes.windll.kernel32.CloseHandle(ctypes.c_void_p(handle))
@@ -76,36 +78,45 @@ def test_a_link_under_or_named_like_a_device_folder_is_followed_or_refused(tmp_p
             _link(target, link)
             made.append(link)
     try:
-        asked = wrong = 0
-        report = []
+        asked = dict.fromkeys(NAMES, 0)
+        wrong = []
+        notes = []
+        slashes = work.as_posix()
         for name in NAMES:
-            under = work / "deep" / name / "refj" / "keep.txt"
-            through = work / "named" / name / "keep.txt"
-            slashes = work.as_posix()
+            under = str(work / "deep" / name / "refj" / "keep.txt")
+            through = str(work / "named" / name / "keep.txt")
+            the_link = str(work / "named" / name)
             questions = (
                 ("a link listed under it", under, "link_entries_matched", f"{slashes}/deep/{name}/refj$X/keep.txt"),
                 ("a link resolved under it", under, "link_resolved", f"{slashes}/deep/{name}/refj/keep.txt"),
-                ("a link of that name", through, "link_resolved", f"{slashes}/named/{name}/keep.txt"),
+                ("a link of that name on the way", through, "link_resolved", f"{slashes}/named/{name}/keep.txt"),
                 ("a link of that name before an unknown part", through, "link_head_resolved",
                  f"{slashes}/named/{name}/$X/keep.txt"),
+                # As the last name the plain path of `nul` is the device, which the system opens too: asked all the
+                # same, because Git Bash writes through the link of that name (measured with its `cp`).
+                ("a link of that name, given last", the_link, "link_resolved", f"{slashes}/named/{name}"),
+                ("a link of that name, given last with a slash", the_link + os.sep, "link_resolved",
+                 f"{slashes}/named/{name}/"),
             )
             for what, reached_by, function, operand in questions:
                 if not _system_reaches(reached_by):
-                    report.append(f"{name}: {what}: the system does not reach the target by this path; not asked")
+                    notes.append(f"{name}: {what}: the system does not open this path; not asked")
                     continue
                 guard = _guard()
                 answer = getattr(guard, function)(operand)
                 landings = [answer] if isinstance(answer, str) else list(answer)
                 followed = any(os.path.normcase(os.path.normpath(landing)).startswith(os.path.normcase(str(target)))
                                for landing in landings if landing)
-                asked += 1
-                if not (followed or guard._LINKS_UNRESOLVED[0]):
-                    wrong += 1
-                    report.append(f"{name}: {what}: {function}({operand!r}) read NO LINK and did not refuse")
+                refused = bool(guard._LINKS_UNRESOLVED[0])
+                asked[name] += 1
+                if not (followed or (refused and name != CONTROL)):
+                    wrong.append(f"{name}: {what}: {function}({operand!r}) read NO LINK"
+                                 + (" and refused, which the control name may not" if refused else " and did not refuse"))
         python = sys.version.split()[0]
-        assert not wrong, f"Python {python}: {wrong} of {asked} read no link:\n" + "\n".join(report)
-        # The control name must have been asked all four questions, or this test measured nothing.
-        assert asked >= 4, f"Python {python}: only {asked} question(s) could be asked:\n" + "\n".join(report)
+        total = sum(asked.values())
+        assert not wrong, f"Python {python}: {len(wrong)} of {total} wrong:\n" + "\n".join(wrong + notes)
+        # The control name must have been asked every question, or the names beside it were measured against nothing.
+        assert asked[CONTROL] == 6, f"Python {python}: the control was asked {asked[CONTROL]} of 6:\n" + "\n".join(notes)
     finally:
         for path in reversed(made):
             os.rmdir(_exact(path)) if WINDOWS or not path.is_symlink() else os.unlink(path)

@@ -5243,6 +5243,33 @@ class TestLinkNamesGitBashSpellsDifferently(unittest.TestCase):
         self.assertTrue(got["writes_reference"])
         self.assertFalse(got["links_unresolved"])
 
+    def test_RED_a_junction_named_like_a_device_given_last(self):
+        # Git Bash's `cp x '<W>/nul'` writes through a junction named `nul`, and so do `'<W>/nul/'` and
+        # `'<W>/nul/.'` (second independent review, MEASURED 4 of 4 with `cp`; cmd's `copy x "<W>\nul\"` too). The
+        # plain lstat of that last name answers for the device.
+        self.junction("nul")
+        for typed in ("nul", "nul/", "nul/."):
+            with self.subTest(typed=typed):
+                got = self.f("cp a.xml " + Q + self.W + "/" + typed + Q)
+                self.assertTrue(got["writes_reference"], typed)
+                self.assertFalse(got["links_unresolved"], typed)
+
+    def test_only_a_name_like_a_device_is_opened_verbatim_as_well(self):
+        # ...whatever its extension (older Windows answers `con.txt` for the device too), and no other name.
+        for name, again in (("nul", True), ("NUL", True), ("con.txt", True), ("com1", True), ("plain", False),
+                            ("nulls", False), ("console.txt", False)):
+            for path in ("C:/w/" + name, "C:/w/" + name + "/"):
+                with self.subTest(path=path):
+                    self.assertEqual(H._other_win32_folders(path, path), [path] if again else [])
+
+    def test_a_head_that_is_a_link_spends_no_more_of_the_link_budget_than_before(self):
+        # 40 operands through one junction, each with an unresolved part: read before this change (the budget is
+        # 64). Opening every head verbatim as well refused the command from 32 (second independent review).
+        cmd = "touch " + " ".join(DQ + self.W + "/refj/$X%d/wares.xml" % i + DQ for i in range(40))
+        got = self.f(cmd)
+        self.assertTrue(got["writes_reference"])
+        self.assertFalse(got["links_unresolved"])
+
     def test_the_older_readings_keep_their_answer_and_a_read_only_operand_is_not_refused(self):
         # `d .` as Git Bash opens it holds a link into the reference; `d `, which Win32 opens, holds one elsewhere.
         # The answer the guard gave before the Win32 reading existed stays (independent review: a read rule lost

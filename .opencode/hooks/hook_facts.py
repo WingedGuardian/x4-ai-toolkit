@@ -170,22 +170,30 @@ def long_name(p: str) -> str:
     return p
 
 
-def _other_win32_folders(s: str, alt: str, folder: bool) -> list:
+#: A name Win32 may answer for a device and not for the folder or link of that name: the plain path of a last
+#: component `nul` is the device, on older Windows also with an extension (`con.txt`).
+_DEVICE_NAME = re.compile(r"^(?:nul|con|prn|aux|conin\$|conout\$|com[0-9]|lpt[0-9])(?:\.[^/]*)?$", re.I)
+
+
+def _other_win32_folders(s: str, alt: str) -> list:
     """Spellings of the folders Win32 may reach for the text `s` that link_resolved does not read by itself.
     It reads _win_alias(s) by its plain path, and `alt` (Git Bash's spelling) verbatim when that differs. Beyond:
 
     - what Win32 opens exactly (_win32_opens), with the last component read as the final name and ALSO as a
-      folder that more path follows. With `folder` the second is the operand's own case. Without, it is a
-      directory a program appends a file name to: `copy x "<w>/v ."` opens `<w>/v ./x`, which is under `v `
+      folder that more path follows: `s` is the head of a longer operand (link_head_resolved), or a directory
+      a program appends a file name to. `copy x "<w>/v ."` opens `<w>/v ./x`, which is under `v `
       (independent review of 41a1fa95, MEASURED with cmd's copy and PowerShell's Copy-Item);
-    - with `folder`, that reading is opened verbatim even when it is the same text as _win_alias(s). A head
-      named like a device (`nul`) is a real folder when more path follows, and the plain lstat of it as a last
-      name answers for the device (MEASURED 2026-12-26: a junction named `nul` before an unresolved part read
-      no link). Without `folder` the plain reading of that text is the answer already."""
+    - a last name like a device (`nul`) is opened verbatim as well, although it is the same text as
+      _win_alias(s): its plain lstat answers for the device, while it is a real folder when more path follows
+      (`<w>/nul/$X/x`) and the entry itself to Git Bash (`cp x '<w>/nul'`). MEASURED 2026-12-26: a junction
+      named `nul` read no link in both places. Only such names: opening EVERY head verbatim spent one more
+      realpath where the head is itself a link, a drive root or a short name, which refused a command after 32
+      such operands where it had taken 64 (second independent review of this change)."""
     alias = _win_alias(s)
-    readings = [_win32_opens(s, last_is_final) for last_is_final in ((False,) if folder else (True, False))]
+    readings = [_win32_opens(s, last_is_final) for last_is_final in (True, False)]
     already = {alt} if alt != alias else set()
-    if not folder:
+    names = [c for c in alias.split("/") if c not in ("", ".")]
+    if not _DEVICE_NAME.match(names[-1]):
         already.add(alias)
     return [reading for reading in dict.fromkeys(readings) if reading not in already]
 
@@ -209,7 +217,7 @@ def _or_landings_of(real: str, spellings: list, refuse: bool) -> str:
     return real
 
 
-def link_resolved(p: str, literal: bool = False, refuse: bool = True, folder: bool = False) -> str:
+def link_resolved(p: str, literal: bool = False, refuse: bool = True) -> str:
     """The path a write or delete of `p` reaches through an EXISTING link on it (a symlink or a Windows
     junction), when that differs from `p` as written; "" when nothing on it is a link, it is not an
     absolute drive path, or the filesystem cannot answer -- which, when `refuse`, also sets links_unresolved
@@ -228,9 +236,7 @@ def link_resolved(p: str, literal: bool = False, refuse: bool = True, folder: bo
     because has_unresolved() read the literal `$DATA` as a variable, and `touch '<junction>:s'` (a write
     to it lands in a stream of the TARGET folder, MEASURED) False, because the leaf lstat'd as no link.
     `refuse=False` (operands only read checks use): past the budget the path is left lexical WITHOUT
-    setting links_unresolved -- no write or delete verdict reads such an operand.
-    `folder`: more path follows `p` in the operand (link_head_resolved's head), so Win32 reads its last component
-    as a folder on the way, not as the final name (_other_win32_folders)."""
+    setting links_unresolved -- no write or delete verdict reads such an operand."""
     if not p or (not literal and has_unresolved(p)) or not is_abs(p):
         return ""
     s = p.replace(chr(92), "/")
@@ -251,7 +257,7 @@ def link_resolved(p: str, literal: bool = False, refuse: bool = True, folder: bo
         # the second only when it differs; when both land through links in different places, refused.
         alt = _msys_spelling(s)
         # Folders Win32 reaches where _win_alias is not exact (`s .` is `s `, not `s`): read last, below.
-        others = _other_win32_folders(s, alt, folder)
+        others = _other_win32_folders(s, alt)
         s = _win_alias(s)
         real = _resolve_spelling(s, refuse)
         if alt == s:
@@ -480,7 +486,7 @@ def link_head_resolved(p: str, refuse: bool = True) -> str:
     head = "/".join(parts[:i])
     if i == len(parts) or not head or not is_abs(head):
         return ""
-    real = link_resolved(head, refuse=refuse, folder=True)
+    real = link_resolved(head, refuse=refuse)
     return real.rstrip("/") + "/" + "/".join(parts[i:]) if real else ""
 
 
