@@ -348,7 +348,9 @@ def _defines_macro(folder_to_path: dict[str, Path], touchers: list[tuple[str, st
     """True if any toucher's copy of the file actually contains a <macro name=>.
 
     Cheap byte-level test on files the touch map already located — no XML parse,
-    no extra directory walk.
+    no extra directory walk. A mod can hold the file loose, packed or both, so both
+    copies are asked: this only decides whether to LOOK at the file, and which copy
+    the engine loads is the merge's question, not this one's.
     """
     unreadable = False
     for folder, real in touchers:
@@ -356,6 +358,9 @@ def _defines_macro(folder_to_path: dict[str, Path], touchers: list[tuple[str, st
         if base is None:
             continue
         try:
+            loose = Path(base) / real
+            if loose.is_file() and b"<macro" in loose.read_bytes():
+                return True
             data = _cat.read_path(base, real)
         except OSError:
             # silent-ok: FAIL OPEN. This helper only decides whether to LOOK at a
@@ -831,9 +836,9 @@ class _SkipCount:
 #: adding one without listing it here fails loudly rather than silently.
 #: Derived, never re-typed: every flat registry, plus the two per-file kinds.
 BUILDABLE_KINDS = tuple(LIBRARY_REGISTRIES) + ("macro", "component")
-#: Merged in this order into the `texts` table, the later overriding: neutral, then English. The engine
-#: opens exactly these two (KB #29: 21 of 21 t-file opens are l044, plus the neutral 0001.xml).
-TEXT_VPATHS = ("t/0001.xml", "t/0001-l044.xml")
+#: The two t-files the engine opens for English. Of ONE layer the English file when it ships one, else
+#: the neutral one; ACROSS layers load order wins (`_merge.build_language`, `_merge.LANGUAGE_VPATHS`).
+TEXT_VPATHS = _merge.LANGUAGE_VPATHS
 
 
 def build(config: _merge.Config | None = None, db_path: Path | None = None,
@@ -1002,25 +1007,28 @@ def _build_from(config, db_path, snap, kinds, progress) -> None:
                          f"{sum(1 for e in entities if e.kind == 'component')} components")
         progress(f"components: {sum(1 for e in entities if e.kind == 'component')}")
 
-    # Display text: the MERGED neutral t-file overlaid by the English one (English wins, as
-    # gates/oracle_reverse.py orders them; many mods put English in 0001.xml). Raw strings, resolved at
-    # query time by _text.Resolver -- the store holds what the files say, not an interpretation of it.
+    # Display text: ONE language document, built LAYER BY LAYER in load order (base, DLC, mods; of each
+    # layer its English file, else its neutral one) -- `_merge.build_language` says why. Until 2026-12-05
+    # this merged every neutral file into one tree and laid every English file over it, so the base
+    # game's 0001-l044.xml beat a later mod's 0001.xml: 290 of VRO's 729 weapon names were vanilla
+    # here and VRO's in the game. Raw strings, resolved at query time by _text.Resolver -- the store
+    # holds what the files say, not an interpretation of it.
     texts: dict[tuple[str, str], str] = {}
-    for vpath in TEXT_VPATHS:
-        ov = touchers_for(vpath, touch, folder_to_path)
-        try:
-            tree, _rec, dropped = _merge_one(vpath, config, ov)
-        except etree.LxmlError as exc:
-            skipped.add(vpath, exc)
-            continue
-        skipped.add_overlay(vpath, dropped)
-        if tree is None:
-            continue
-        for page in tree.iter("page"):
+    _touching = {p for v in TEXT_VPATHS for p in touchers_for(v, touch, folder_to_path)}
+    try:
+        lang = _merge.build_language(config, [p for p in overlay_paths if p in _touching],
+                                     vpaths=TEXT_VPATHS)
+    except etree.LxmlError as exc:
+        skipped.add("t/0001-l044.xml", exc)
+        lang = None
+    if lang is not None:
+        skipped.add_overlay("t/", lang.skipped)
+        for page in lang.tree.iter("page"):
             for t in page.iter("t"):
                 if page.get("id") is not None and t.get("id") is not None:
                     texts[(page.get("id"), t.get("id"))] = t.text or ""
-    progress(f"texts: {len(texts)} display string(s) from {', '.join(TEXT_VPATHS)}")
+    progress(f"texts: {len(texts)} display string(s) from {', '.join(TEXT_VPATHS)}, "
+             f"{len(_touching)} mod(s) shipping them, merged layer by layer in load order")
 
     if skipped.n:
         progress(f"skipped {skipped.n} unparseable file(s); e.g. {skipped.samples[0]}")

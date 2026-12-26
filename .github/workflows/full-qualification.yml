@@ -843,7 +843,17 @@ jobs:
           # Ubuntu +18: 11 Codex adapter mutations, 4 launcher, 2 installer junctions, 1 driver.
           # Windows +1: POSIX launcher. Preserve three slots of slack on Ubuntu.
           # Reconcile per-test skips on the exact 4.3.1 qualification run.
-          X4_MAX_SKIPS: ${{ matrix.os == 'ubuntu-latest' && '521' || '100' }}
+          # 2026-12-25 (4.4 fixes): READ on run 51812103545 (261c4789): ubuntu 519, windows 96. READ on run
+          #   51815606443 (9d593e87): ubuntu 521, windows 96; the +2 are the two tests/test_gen_codex_tree.py checks
+          #   that parse the Codex hook commands under Windows PowerShell 5.1.
+          # DERIVED for the rest of this branch, ubuntu +6, each a Windows-only case: tests/test_install_over_existing.py
+          #   +3 (the BUILD-INFO link test under the `ps51` installer: no Windows PowerShell 5.1), tests/test_x4launcher.py
+          #   +2 (running the written .cmd launcher, and its twin), tests/test_x4_guarded_update.py +1 (a folder that is
+          #   a directory junction). Windows: none expected (two more if the runner cannot create a symlink).
+          #   ubuntu 521 + 6 = 527. Ceilings: 527 + 3, windows unchanged.
+          #   READ on run 51867244938 (0524328f): ubuntu 527, as derived (the launcher rows at test_x4launcher.py:276 and
+          #   :288 and the junction row at test_x4_guarded_update.py:1462 are in the log), windows 96, unchanged.
+          X4_MAX_SKIPS: ${{ matrix.os == 'ubuntu-latest' && '530' || '100' }}
           # No .pyc from CI: a stale cache cannot then masquerade as the source.
           PYTHONDONTWRITEBYTECODE: '1'
         # --extra geometry (4.0.1): without it test_geometry*.py skip whole, and the x4similar
@@ -1013,6 +1023,11 @@ jobs:
     # guarded update 6, update 14, Codex mutations 11, launcher 4, installer junctions 2, driver 1.
     # Maintenance sources, Git metadata, or Windows are absent from this installed Ubuntu lane.
     # Expected 1218, upper bound 1221. Reconcile per-test skips on the exact qualification run.
+    # 2026-12-25 (4.4 fixes): 1221 READ on run 51812103545 (261c4789). 1223 READ on run 51815606443 (9d593e87),
+    # which this ceiling failed: the +2 are tests/test_gen_codex_tree.py's two Windows PowerShell 5.1 parse checks
+    # (REPO-ONLY here: an install has no agent/ to generate from). DERIVED for the rest of this branch, +6, the same
+    # six Windows-only cases the `tests` ubuntu leg itemises (installer link test under `ps51` 3, .cmd launcher 2,
+    # junction 1). 1223 + 6 = 1229, + 3 = 1232. READ on run 51867244938 (0524328f): 1229, as derived.
     runs-on: ubuntu-latest
     timeout-minutes: 120
     steps:
@@ -1097,7 +1112,7 @@ jobs:
           python3 .github/scripts/installed_suite_verdict.py \
             --junit "$RUNNER_TEMP/installed-suite.xml" \
             --root "$RUNNER_TEMP/installed-toolkit" \
-            --min-tests 6000 --min-passed 5300 --max-skips 1221
+            --min-tests 6000 --min-passed 5300 --max-skips 1232
 
   hook-mutation:
     name: hook mutation (${{ matrix.os }}, shard ${{ matrix.shard }}/8)

@@ -405,6 +405,74 @@ def selection(root, source):
     return wanted, skip, agents
 
 
+#: Where an update notes the release folders it did not write (issue #67); the toolkit's own tests read it
+#: (`tests/_layout.left_behind`). Beside the other per-install state, which no release and no installer touches.
+LEFT_BEHIND = ".modding-agent-harness/update-left-behind.json"
+LEFT_BEHIND_LINE = (
+    "Not updated: {}. No installer list names these release folders, so the update left them as they were; in an "
+    "install made by extracting a release zip they still hold the previous release. The toolkit's own tests skip the "
+    "checks that read them. To refresh them, extract the new release zip over this folder.")
+
+
+def _is_link(path):
+    """A symlink or a Windows reparse point (a junction): its content lives elsewhere and was not left here."""
+    try:
+        info = os.lstat(path)
+    except OSError:
+        return False                    # silent-ok: the caller's is_dir() already decides an unreadable path
+    return os.path.islink(path) or bool(getattr(info, "st_file_attributes", 0) & 0x400)
+
+
+def tree_fingerprint(folder):
+    """sha256 over every file under `folder`: its path, then its bytes. MIRRORED by `_tree_fingerprint` in
+    tools/x4validate/tests/_layout.py (the tests cannot import this module cheaply); a test pins the two together."""
+    base = Path(folder)
+    digest = hashlib.sha256()
+    for path in sorted(p for p in base.rglob("*") if p.is_file()):
+        digest.update(path.relative_to(base).as_posix().encode("utf-8") + b"\0")
+        digest.update(hashlib.sha256(path.read_bytes()).digest())
+    return digest.hexdigest()
+
+
+def left_behind(installed, source):
+    """The release's top-level folders this install also has and no update can write: no installer list names them or
+    anything in them, neither the common items nor ANY agent's (agent/, docs/ and .github/ today). Derived from the
+    release's install.sh, not listed here. A folder an agent's list names is never one of these: installed, the update
+    writes it; not installed, a folder of that name here is the user's or the agent's own (`.codex/` with a config,
+    `.opencode/`), and calling it a stale release folder told the user to extract a zip over it."""
+    items, agent_items, _skip = install_selection(source)
+    named = [*items, *(item for listed in agent_items.values() for item in listed)]
+    out = []
+    for entry in sorted(Path(source).iterdir(), key=lambda path: path.name):
+        name = entry.name
+        here = Path(installed) / name
+        if (entry.is_dir() and here.is_dir() and not _is_link(here)
+                and not any(_under(name, [item]) or _under(item, [name]) for item in named)):
+            out.append(name)
+    return out
+
+
+def record_left_behind(installed, left):
+    """Write the note for `left`, or remove an earlier one when nothing was left behind. It holds two things the
+    tests compare: the sha256 of the CHANGELOG this update installed (a rollback, or another release, changes it) and
+    a fingerprint of each folder as the update left it (extracting a release over the install changes that, also when
+    it is this same release). Either difference retires the note without anyone having to delete it."""
+    path = Path(installed) / LEFT_BEHIND
+    if not left:
+        try:
+            path.unlink()
+        except FileNotFoundError:
+            pass                        # silent-ok: no earlier note to retire
+        return
+    digest = hashlib.sha256((Path(installed) / "CHANGELOG.md").read_bytes()).hexdigest()
+    note = {"v": 1, "changelog_sha256": digest,
+            "left": {name: tree_fingerprint(Path(installed) / name) for name in left}}
+    path.parent.mkdir(parents=True, exist_ok=True)
+    scratch = path.with_name(path.name + ".tmp")
+    scratch.write_bytes(json.dumps(note, sort_keys=True).encode("utf-8"))
+    os.replace(scratch, path)
+
+
 def select_files(inventory, wanted, skip):
     """The part of a {path: sha256} inventory install.sh would copy: under a wanted item, not under a never-copied path."""
     return {name: digest for name, digest in inventory.items() if _under(name, wanted) and not _under(name, skip)}
@@ -645,4 +713,13 @@ def guarded_handle(args, root, *, candidate_preparer=None, candidate_validator=N
                                 generated_paths=GENERATED_PATHS, new_policy=pol)
     if isinstance(result, dict) and result.get("ok") is True and isinstance(result.get("report"), str):
         result["report"] = CODEX_LINE + "\n" + result["report"]
+        try:
+            left = left_behind(installed, source)
+            if left:
+                result["report"] += "\n" + LEFT_BEHIND_LINE.format(", ".join(name + "/" for name in left))
+            record_left_behind(installed, left)
+        except (OSError, guarded.UpdateRefused) as error:
+            # The update itself succeeded and is settled; say that only the note is missing, never fail it for this.
+            result["report"] += "\nThe note for the toolkit's tests could not be written ({}: {}).".format(
+                type(error).__name__, error)
     return result

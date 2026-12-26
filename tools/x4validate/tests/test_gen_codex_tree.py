@@ -21,7 +21,7 @@ TEMPLATE = REPO / "agent" / "targets" / "codex" / "hooks.json.tmpl"
 #: re-review it (spike R5; Codex keys trust on the definition's hash). Changing this pin needs a
 #: CHANGELOG entry headed "Codex users must re-review hooks" carrying the new value
 #: (test_codex_disclosure.py checks that).
-TEMPLATE_SHA256 = "9e50f5517b2e895cc412ca1727d00e85a8e54ba910286b1c662870f321f00212"
+TEMPLATE_SHA256 = "b79884cbc067538e72064000599bb1b989265887322875334516e52da9ac62f8"
 
 
 def load():
@@ -39,8 +39,10 @@ _NO_AGENT_SOURCE = {"test_hooks_json_is_not_a_generated_file"}
 def _source_checkout(request):
     if request.function.__name__ in _NO_AGENT_SOURCE:
         return
-    if not (REPO / "agent").is_dir():
-        pytest.skip("not a source checkout (no agent/) -- Codex generation NOT checked here")
+    from _layout import has_source
+    if not has_source("agent", REPO):
+        pytest.skip("no agent/ of this release (not a source checkout, or an update left it behind) "
+                    "-- Codex generation NOT checked here")
 
 
 def test_codex_hooks_template_is_frozen():
@@ -64,9 +66,43 @@ def test_rendered_hooks_json_is_valid_and_uses_wrappers(tmp_path):
             assert str(root).replace("\\", "/") + "/.codex/hooks/codex-entry.sh" in posix
             # MEASURED: a hook command that STARTS with a double quote never runs (0/3) -- fails open
             assert not win.startswith('"') and not posix.startswith('"')
-            # MEASURED: pwsh first, Windows PowerShell as the fallback when pwsh is absent
-            assert win.startswith("pwsh ") and " || powershell " in win
+            # ONE command, started with Windows PowerShell: every Windows has it, and the entry
+            # script runs under 5.1 and 7 alike. A `pwsh ... || powershell ...` chain does not parse
+            # under 5.1, the shell Codex uses for hooks when PowerShell 7 is absent (#81).
+            assert win.startswith("powershell -NoProfile ") and "pwsh" not in win
             assert "-File" in win and "ExecutionPolicy Bypass" in win
+
+
+def _parse_errors_under_windows_powershell(command: str) -> list:
+    """What Windows PowerShell 5.1's own parser says about COMMAND, one message per error."""
+    import os
+    import shutil
+
+    exe = shutil.which("powershell.exe") if os.name == "nt" else None
+    if not exe:
+        pytest.skip("needs Windows PowerShell 5.1 (powershell.exe) -- the 5.1 parse was NOT checked here")
+    script = ("$e = $null; [void][System.Management.Automation.Language.Parser]::ParseInput("
+              "$env:X4_HOOK_COMMAND, [ref]$null, [ref]$e); $e | ForEach-Object { $_.Message }")
+    done = subprocess.run([exe, "-NoProfile", "-NonInteractive", "-Command", script],
+                          env=dict(os.environ, X4_HOOK_COMMAND=command), capture_output=True, text=True,
+                          timeout=120, creationflags=subprocess.CREATE_NO_WINDOW)
+    assert done.returncode == 0, done.stderr
+    return [line for line in done.stdout.splitlines() if line.strip()]
+
+
+def test_every_windows_hook_command_parses_under_windows_powershell_5(tmp_path):
+    """A hook whose command does not parse never starts, and Codex then runs the tool call
+    unchecked. So each rendered command is given to 5.1's parser, not matched against a pattern."""
+    d = json.loads(load().render_codex_hooks_json(tmp_path / "X4 Foundations"))
+    commands = [h["commandWindows"] for groups in d["hooks"].values() for g in groups for h in g["hooks"]]
+    assert len(commands) == 3
+    for command in commands:
+        assert _parse_errors_under_windows_powershell(command) == [], command
+
+
+def test_TWIN_the_parse_check_reports_an_or_chain():
+    errors = _parse_errors_under_windows_powershell("pwsh -File a.ps1 x || powershell -File a.ps1 x")
+    assert len(errors) == 1 and "||" in errors[0]
 
 
 @pytest.mark.parametrize("bad", ['C:/a"b', "C:/a\nb", "C:/a%USERNAME%b", "C:/a\rb"])
@@ -130,8 +166,8 @@ def test_hooks_json_is_not_a_generated_file(tmp_path):
     FX-H2 / I-1: three halves, each where it can be answered. Generation needs agent/; the
     SHIPPED rule is asked git-free in a scratch repo, so a release zip (no .git) still checks
     it; this tree's own repository is asked only when it IS this toolkit's checkout."""
-    from _layout import own_checkout, shipped_rules_repo
-    if (REPO / "agent").is_dir():
+    from _layout import has_source, own_checkout, shipped_rules_repo
+    if has_source("agent", REPO):
         assert ".codex/hooks.json" not in load().generate(REPO)
     rules = shipped_rules_repo(tmp_path, REPO)
     r = subprocess.run(["git", "-C", str(rules), "check-ignore", "-q", "--no-index", ".codex/hooks.json"])

@@ -17,9 +17,11 @@ checkout that lost `agent/rules/codex-rules.yaml` is broken, not "installed".
 from __future__ import annotations
 
 import functools
+import hashlib
+import json
 import os
 import subprocess
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 import pytest
 
@@ -50,6 +52,69 @@ def installed_layout(root: Path = ROOT) -> bool:
     `.gitattributes` only), so a `.git` at an install root is always SOMEONE ELSE's repo;
     asking it whether its HEAD tracks `agent/` tells the two apart."""
     return not _TL.is_source_checkout(root)
+
+
+#: The note `x4_update.record_left_behind` writes after an update (issue #67).
+LEFT_BEHIND = ".modding-agent-harness/update-left-behind.json"
+
+
+def _tree_fingerprint(folder: Path) -> str:
+    """sha256 over every file under `folder`: its path, then its bytes. MIRRORS `tree_fingerprint` in
+    agent/guards/adapters/x4_update.py, which writes the value this is compared with."""
+    base = Path(folder)
+    digest = hashlib.sha256()
+    for path in sorted(p for p in base.rglob("*") if p.is_file()):
+        digest.update(path.relative_to(base).as_posix().encode("utf-8") + b"\0")
+        digest.update(hashlib.sha256(path.read_bytes()).digest())
+    return digest.hexdigest()
+
+
+def left_behind(root: Path = ROOT) -> frozenset:
+    """Top-level folders of an INSTALLED toolkit that the last update did not write, so they still hold
+    the previous release: `agent/`, `docs/` and `.github/` in a release extracted in place (issue #67,
+    MEASURED by the reporter: about 48 tests failed after an upgrade, all reading a stale `agent/`).
+
+    A folder counts only while BOTH still hold: the CHANGELOG is the one that update installed (a
+    rollback or another release changes it) and the folder's files are as the update left them
+    (extracting a release over the install changes them, also when it is the same release). So the
+    note retires itself. Empty in a checkout, whatever file lies there."""
+    root = Path(root)
+    return _left_behind_of_this_toolkit() if root == ROOT else _left_behind(root)
+
+
+@functools.lru_cache(maxsize=1)
+def _left_behind_of_this_toolkit() -> frozenset:
+    """`left_behind(ROOT)`, answered once: every test that asks would otherwise hash `agent/` again."""
+    return _left_behind(ROOT)
+
+
+def _left_behind(root: Path) -> frozenset:
+    if not installed_layout(root):
+        return frozenset()
+    try:
+        note = json.loads((root / LEFT_BEHIND).read_text(encoding="utf-8"))
+        current = hashlib.sha256((root / "CHANGELOG.md").read_bytes()).hexdigest()
+    except (OSError, ValueError):
+        return frozenset()      # silent-ok: no readable note means no update left anything behind
+    if not isinstance(note, dict) or note.get("changelog_sha256") != current:
+        return frozenset()
+    left = note.get("left")
+    if not isinstance(left, dict):
+        return frozenset()
+    stale = set()
+    for name, recorded in left.items():
+        try:
+            if isinstance(name, str) and (root / name).is_dir() and _tree_fingerprint(root / name) == recorded:
+                stale.add(name)
+        except OSError:
+            continue            # silent-ok: a folder that cannot be read is not proven stale; its tests run
+    return frozenset(stale)
+
+
+def has_source(name: str = "agent", root: Path = ROOT) -> bool:
+    """Is the repo-only folder `name` here AND of this release? False for one an update left behind:
+    a test that asks `(root / "agent").is_dir()` on its own ran against the previous release's files."""
+    return (Path(root) / name).is_dir() and name not in left_behind(root)
 
 
 def layout_caveat(root: Path = ROOT) -> str:
@@ -183,10 +248,17 @@ def require_repo(*rel: str, why: str = "", module_level: bool = False, root: Pat
     if not installed_layout(root):
         return
     missing = [r for r in rel if not (Path(root) / r).exists()]
-    if not missing:
+    stale = left_behind(root)
+    old = [r for r in rel if r not in missing and PurePosixPath(r).parts[0] in stale]
+    if not missing and not old:
         return
-    reason = "%s: needs %s, which an install does not ship%s%s" % (
-        REASON, ", ".join(missing), (" -- " + why) if why else "", layout_caveat(root))
+    needs = []
+    if missing:
+        needs.append("needs %s, which an install does not ship" % ", ".join(missing))
+    if old:
+        needs.append("needs %s, which the last toolkit update left at the previous release (extract the "
+                     "release zip over the install to refresh it)" % ", ".join(old))
+    reason = "%s: %s%s%s" % (REASON, "; ".join(needs), (" -- " + why) if why else "", layout_caveat(root))
     pytest.skip(reason, allow_module_level=module_level)
 
 
@@ -204,7 +276,7 @@ def claude_hooks_source(root: Path = ROOT, why: str = "", module_level: bool = F
         install did not select the Claude target either. `module_level=True` for a call at import
         time (as `require_repo`), else that skip is a collection ERROR."""
     src = Path(root) / "agent" / "guards" / "claude-hooks"
-    if src.is_dir() or not installed_layout(root):
+    if (src.is_dir() and "agent" not in left_behind(root)) or not installed_layout(root):
         return src
     require_repo(".claude/hooks", why=why or "the Claude hooks (this install did not select the Claude target)",
                  root=root, module_level=module_level)
@@ -216,7 +288,7 @@ def codex_hooks_template(root: Path = ROOT) -> Path:
     checkout (or wherever `agent/` is present), and in an installed layout the byte-identical copy the
     installer renders from, `tools/x4_harness/codex-hooks.json.tmpl`, which every install ships."""
     src = Path(root) / "agent" / "targets" / "codex" / "hooks.json.tmpl"
-    if src.is_file() or not installed_layout(root):
+    if (src.is_file() and "agent" not in left_behind(root)) or not installed_layout(root):
         return src
     require_repo("tools/x4_harness/codex-hooks.json.tmpl", why="the frozen Codex hook template", root=root)
     return Path(root) / "tools" / "x4_harness" / "codex-hooks.json.tmpl"

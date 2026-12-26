@@ -63,6 +63,15 @@ def test_only_an_unselected_installed_codex_transport_can_skip(tmp_path, monkeyp
         _layout.require_native_codex(tmp_path)
 
 
+def _runs(*rel, root):
+    """`require_repo` must NOT skip here. Called bare, a wrong skip would skip the calling test, which
+    reads as "not run" and never as a failure: a mutant that made it skip wrongly survived that way."""
+    try:
+        _layout.require_repo(*rel, root=root)
+    except pytest.skip.Exception as skipped:
+        pytest.fail('require_repo skipped where the content is present and current: %s' % skipped)
+
+
 def _installed(tmp_path):
     (tmp_path / "tools").mkdir(parents=True)     # an install: no agent/
     return tmp_path
@@ -84,13 +93,13 @@ def test_installed_layout_and_ABSENT_content_SKIPS_with_a_counted_named_reason(t
 
 def test_TWIN_a_CHECKOUT_missing_the_same_file_does_NOT_skip(tmp_path):
     """A checkout that lost a source file is broken, not installed: the test must run (and fail)."""
-    _layout.require_repo("agent/rules/codex-rules.yaml", root=_checkout(tmp_path))
+    _runs("agent/rules/codex-rules.yaml", root=_checkout(tmp_path))
 
 
 def test_TWIN_an_installed_layout_WITH_the_content_does_NOT_skip(tmp_path):
     root = _installed(tmp_path)
     (root / "docs").mkdir()
-    _layout.require_repo("docs", root=root)
+    _runs("docs", root=root)
 
 
 def test_installed_layout_is_keyed_on_the_toolkit_s_own_git_checkout(tmp_path):
@@ -557,3 +566,79 @@ def test_TWIN_a_skip_on_a_SETTLED_install_carries_no_caveat(tmp_path):
     with pytest.raises(pytest.skip.Exception) as e:
         _layout.require_repo("agent/rules/codex-rules.yaml", root=root)
     assert "UNKNOWN" not in str(e.value)
+
+
+# ---- issue #67: folders a toolkit update left at the previous release ------------------------------
+
+def _updated_install(tmp_path, left=("agent",), note_for=None):
+    """An install with an agent/ folder and the note an update writes for `left`. `note_for` is the
+    CHANGELOG the note was written against, when that is not the one installed now."""
+    import hashlib
+    import json
+    root = _installed(tmp_path)
+    (root / "agent" / "rules").mkdir(parents=True)
+    (root / "agent" / "rules" / "codex-rules.yaml").write_text("previous release", encoding="utf-8")
+    (root / "agent" / "guards" / "claude-hooks").mkdir(parents=True)
+    (root / "agent" / "targets" / "codex").mkdir(parents=True)
+    (root / "agent" / "targets" / "codex" / "hooks.json.tmpl").write_text("previous release", encoding="utf-8")
+    (root / "docs").mkdir()
+    changelog = b"# Changelog\n\n## v4.4.0\n"
+    (root / "CHANGELOG.md").write_bytes(changelog)
+    digest = hashlib.sha256(changelog if note_for is None else note_for).hexdigest()
+    (root / ".modding-agent-harness").mkdir()
+    (root / _layout.LEFT_BEHIND).write_text(json.dumps({
+        "v": 1, "changelog_sha256": digest,
+        "left": {name: _layout._tree_fingerprint(root / name) for name in left}}), encoding="utf-8")
+    return root
+
+
+def test_content_an_update_left_at_the_previous_release_SKIPS_and_the_reason_names_the_update(tmp_path):
+    root = _updated_install(tmp_path)
+    with pytest.raises(pytest.skip.Exception, match="left at the previous release"):
+        _layout.require_repo("agent/rules/codex-rules.yaml", root=root)
+    assert not _layout.has_source("agent", root)
+
+
+def test_TWIN_a_note_written_for_ANOTHER_release_is_ignored(tmp_path):
+    """A release extracted over the install, or a rollback, changes the CHANGELOG: the folders are current again."""
+    root = _updated_install(tmp_path, note_for=b"# Changelog\n\n## v4.3.1\n")
+    _runs("agent/rules/codex-rules.yaml", root=root)
+    assert _layout.has_source("agent", root)
+
+
+def test_TWIN_a_folder_refreshed_since_the_update_is_current_again(tmp_path):
+    """Independent review of the #67 change: the note was keyed on the CHANGELOG alone, so extracting the SAME release
+    over the install (what the update report tells the user to do) left it standing and the tests kept skipping."""
+    root = _updated_install(tmp_path)
+    (root / "agent" / "rules" / "codex-rules.yaml").write_text("this release", encoding="utf-8")
+    _runs("agent/rules/codex-rules.yaml", root=root)
+    assert _layout.has_source("agent", root)
+
+
+def test_TWIN_a_folder_the_note_does_not_name_is_current(tmp_path):
+    root = _updated_install(tmp_path, left=("docs",))
+    _runs("agent/rules/codex-rules.yaml", root=root)
+    assert _layout.has_source("agent", root)
+
+
+def test_TWIN_a_CHECKOUT_never_reads_the_note(tmp_path, monkeypatch):
+    root = _updated_install(tmp_path)
+    monkeypatch.setattr(_layout, "installed_layout", lambda root=None: False)
+    assert _layout.left_behind(root) == frozenset()
+    _runs("agent/rules/codex-rules.yaml", root=root)
+
+
+def test_an_updated_install_tests_its_RENDERED_hooks_and_template_not_the_stale_agent_copies(tmp_path):
+    root = _updated_install(tmp_path)
+    (root / ".claude" / "hooks").mkdir(parents=True)
+    (root / "tools" / "x4_harness").mkdir(parents=True)
+    (root / "tools" / "x4_harness" / "codex-hooks.json.tmpl").write_text("new", encoding="utf-8")
+    assert _layout.claude_hooks_source(root) == root / ".claude" / "hooks"
+    assert _layout.codex_hooks_template(root) == root / "tools" / "x4_harness" / "codex-hooks.json.tmpl"
+
+
+def test_TWIN_an_install_extracted_in_place_tests_its_agent_copies(tmp_path):
+    root = _updated_install(tmp_path, note_for=b"another release\n")
+    (root / ".claude" / "hooks").mkdir(parents=True)
+    assert _layout.claude_hooks_source(root) == root / "agent" / "guards" / "claude-hooks"
+    assert _layout.codex_hooks_template(root) == root / "agent" / "targets" / "codex" / "hooks.json.tmpl"

@@ -215,11 +215,25 @@ class _Writer:
             # Exactly how `_cat._read_index` reads it: text, utf-8 with replacement, so a
             # line this keeps parses to the same member there. newline="" keeps endings.
             from x4validate import _cat
+            stopped = False
             with open(src_cat, encoding="utf-8", errors="replace", newline="") as f:
                 for line in f:
-                    parsed = _cat._parse_line(line)
+                    parsed = None if stopped else _cat._parse_line(line)
                     if parsed is None:
-                        lines.append(line)   # malformed: the reader skips it either way
+                        # malformed: the reader skips it either way. If its size is
+                        # readable the reader still advances by it, so it is written
+                        # with size 0 here (no bytes copied) to keep later offsets
+                        # aligned; if not, the reader stops the catalog at this line,
+                        # and so does the copying.
+                        size = None if stopped or not line.strip() else _cat._line_size(line)
+                        if size is not None:
+                            offset += size
+                            body = line.rstrip("\r\n")
+                            raw_path, _size_s, mtime_s, md5 = body.strip().rsplit(" ", 3)
+                            lines.append(f"{raw_path} 0 {mtime_s} {md5}{line[len(body):]}")
+                        else:
+                            stopped = stopped or bool(line.strip())
+                            lines.append(line)
                         continue
                     path, size, _mtime, _md5 = parsed
                     if path.lower().endswith(COPY_SUFFIXES):

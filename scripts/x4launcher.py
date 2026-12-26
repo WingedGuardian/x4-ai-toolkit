@@ -19,9 +19,6 @@ USAGE (run it isolated, `python -I`, so no folder in the way can shadow an impor
                   run, where the `.cmd` ran every time. So a default `.ps1` would shadow the working launcher.
   --dry-run       print what would be written and write nothing (the folder and names are still validated).
 
-A non-ASCII install path gets no .cmd launcher (cmd.exe would read the UTF-8 file in the OEM code page and name the wrong
-folder): a WARNING says so, and the bash launcher is still written.
-
 Output lines the installers read: `launcher: start with: <file to run>` and `launcher: agents: claude|codex`.
 
 Writes `<DIR>/bin/x4agent`, `x4agent.cmd` (and `x4agent.ps1` when asked for). The files bake an absolute path,
@@ -79,20 +76,7 @@ def _foreign(core, path):
         return True
 
 
-def _drop_cmd_for_non_ascii(root, shells, warn):
-    """The core writes the .cmd as UTF-8 without a BOM and cmd.exe reads it in the OEM code page, so a non-ASCII install
-    path (MEASURED by a reviewer with a folder named Muller with an umlaut: 'install folder not found', exit 2) cannot be carried. Refuse
-    to write a launcher that names the wrong folder; the other shells are unaffected."""
-    resolved = str(Path(root).resolve())
-    if "cmd" not in shells or resolved.isascii():
-        return shells
-    warn("WARNING: no .cmd launcher written: the install path is not ASCII (%s), and cmd.exe would read it in the "
-         "wrong code page. cd into the folder, then start the agent there; the bash launcher is unaffected." % (resolved,))
-    return tuple(s for s in shells if s != "cmd")
-
-
-def run(toolkit, agents, shells, dry_run, out=print, warn=None):
-    warn = warn or (lambda text: print(text, file=sys.stderr))
+def run(toolkit, agents, shells, dry_run, out=print):
     core = _core()
     table = agent_table(agents)
     if not table:
@@ -104,9 +88,6 @@ def run(toolkit, agents, shells, dry_run, out=print, warn=None):
     # "would write" for a folder the real run refuses.
     for shell in shells:
         core.render(root, shell, table, name=NAME)
-    shells = _drop_cmd_for_non_ascii(root, shells, warn)
-    if not shells:
-        raise ValueError("nothing to write: the only requested launcher, .cmd, cannot carry this install path")
     if dry_run:
         for shell in shells:
             target = bin_dir / (NAME + SUFFIX[shell])

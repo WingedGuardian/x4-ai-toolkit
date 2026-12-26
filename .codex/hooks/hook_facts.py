@@ -430,25 +430,32 @@ def link_entries_matched(p: str, refuse: bool = True) -> list:
     comp = parts[i]
     cut = min(m.start() for m in (_EXPANSION.search(comp), _SUBST.search(comp)) if m)
     prefix = comp[:cut]
-    # (folder to list, the folder its entries are named under). 4.1.2 release review, I1c: the head was listed only as
-    # Win32 opens it, so a folder Git Bash made (`<w>/a|`, `<w>/b.`) was not listed (or `<w>/b` was); it is listed under
-    # Git Bash's spelling too, verbatim, when that differs. I1b: an entry is resolved by its OWN name, verbatim, under
-    # the folder as Win32 names it (abspath: GetFullPathNameW), so a junction named `m.` or `n ` is not read as `m`/`n`.
-    heads = [(head, head)]
+    # The folders to list. 4.1.2 release review, I1c: the head was listed only as Win32 opens it, so a folder Git Bash
+    # made (`<w>/a|`, `<w>/b.`) was not listed (or `<w>/b` was); it is listed under Git Bash's spelling too when that
+    # differs. On Windows each is listed by its VERBATIM spelling, so an entry's own path is verbatim as well and a
+    # junction named `m.` or `n ` is resolved by its OWN name, not read as `m`/`n` (I1b).
+    heads = [head]
     if os.name == "nt":
         # Win32's and Git Bash's spelling of the prefix (link_resolved): an entry starting with either.
         prefix = tuple({f("x/" + prefix).split("/", 1)[1].casefold() for f in (_win_alias, _msys_spelling)})
         # 4.1.2 release review round 2 (A), MEASURED (nulentries.py): os.path.abspath turned a last component named `nul`
         # into the device `\\.\nul`, so the entries of a real folder `<w>/deep/nul` were named under `//./nul` and
-        # `touch "<w>/deep/nul/ref$X/x"` read 0 (v4.1.1 and 9368d5db: 1). The folder Win32 lists is `head` with
-        # trailing dots and spaces dropped (`<w>/deep/nul/*` lists the real folder: the v4.1.1 reading found its entry)
-        # and `..` collapsed lexically: _win_alias and normpath, which converts no device name.
-        heads = [(head, "//?/" + os.path.normpath(_win_alias(head)).replace(chr(92), "/"))]
-        if _msys_spelling(head) != _win_alias(head):
-            heads.append(("//?/" + _msys_spelling(head),) * 2)
+        # `touch "<w>/deep/nul/ref$X/x"` read 0 (v4.1.1 and 9368d5db: 1). The folder Win32 opens for `head` is
+        # modelled as _win_alias (trailing dots and spaces dropped) plus normpath (`..` collapsed lexically), which
+        # converts no device name. It is LISTED by that verbatim spelling too (issue #77): one Windows 11 install
+        # answered the plain path of a real folder `<w>/deep/nul` with WinError 1, the device, and the listing found
+        # no link. The model is exact for the LAST component only: Win32 keeps trailing spaces and several trailing
+        # dots on an intermediate one. The as-written spelling below covers those folders, with its `..` collapsed
+        # the same lexical way, because a verbatim path resolves none: `<w>/s /x/../ref$X` listed nothing where
+        # Win32 reaches the folder `s ` (MEASURED 2026-12-25).
+        win32 = "//?/" + os.path.normpath(_win_alias(head)).replace(chr(92), "/")
+        heads = [win32]
+        written = "//?/" + os.path.normpath(_msys_spelling(head)).replace(chr(92), "/")
+        if _msys_spelling(head) != _win_alias(head) and written != win32:   # one folder is listed once
+            heads.append(written)
     rest = "/".join(parts[i + 1:])
     out = []
-    for listed, named in heads:
+    for listed in heads:
         if _LINK_PROBED[0] >= _MAX_LINK_PROBED:
             _LINKS_UNRESOLVED[0] = _LINKS_UNRESOLVED[0] or refuse
             return out
@@ -472,8 +479,7 @@ def link_entries_matched(p: str, refuse: bool = True) -> list:
                         continue
                     if not (stat.S_ISLNK(st.st_mode) or getattr(st, "st_file_attributes", 0) & 0x400):
                         continue
-                    real = _realpath_budgeted(named.rstrip("/") + "/" + e.name if os.name == "nt"
-                                              else e.path.replace(chr(92), "/"), refuse)
+                    real = _realpath_budgeted(e.path.replace(chr(92), "/"), refuse)
                     if real is None:
                         return out
                     out.append(_unverbatim(real.replace(chr(92), "/")).rstrip("/") + ("/" + rest if rest else ""))

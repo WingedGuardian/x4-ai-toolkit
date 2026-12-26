@@ -613,3 +613,16 @@ def test_a_build_persists_its_truncations_in_the_store(tmp_path, monkeypatch):
     samples = json.loads(meta["truncated_prop_samples"])
     assert "ship_x_macro.xml" in samples[0]
     assert any(k.startswith("truncated ") and "ship_x_macro.xml" in k for k in json.loads(meta["loss_keys"]))
+
+
+def test_a_loose_mods_macro_file_is_found_by_content(tmp_path):
+    """Issue #80: the content check read only the mod's catalogs, so a LOOSE mod's macro file whose name
+    does not end in `_macro.xml` read as holding no macro and was left out with nothing reported."""
+    mod = tmp_path / "mymod"
+    (mod / "assets" / "fx").mkdir(parents=True)
+    (mod / "assets" / "fx" / "rotor.xml").write_text("<macros><macro name='bullet_x_macro'/></macros>", encoding="utf-8")
+    (mod / "assets" / "fx" / "plain.xml").write_text("<components><component name='x'/></components>", encoding="utf-8")
+    assert _effective._defines_macro({"mymod": mod}, [("mymod", "assets/fx/rotor.xml")]) is True
+    # the twin: a loose file with no macro is still left out, and so is a path the mod does not hold
+    assert _effective._defines_macro({"mymod": mod}, [("mymod", "assets/fx/plain.xml")]) is False
+    assert _effective._defines_macro({"mymod": mod}, [("mymod", "assets/fx/absent.xml")]) is False
