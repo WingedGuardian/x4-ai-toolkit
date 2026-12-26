@@ -689,10 +689,20 @@ def test_both_installers_leave_OPTIONAL_items_out_of_the_tracked_set_coverage_ch
 
 def test_both_installers_remove_a_BUILD_INFO_LINK_themselves_not_through_the_recycler():
     """6b review L6: the recycler refuses links, install.sh used to test `-e || -L` and PowerShell's Test-Path calls a
-    dangling link absent. Both: a link of that name is removed itself (never followed); anything else is recycled."""
+    dangling link absent. Both: a link of that name is removed itself (never followed); anything else is recycled.
+
+    install.ps1 unlinks with the .NET calls, not Remove-Item, which on Windows PowerShell 5.1 throws on a directory
+    junction and leaves it in place (issue #37). `test_install_over_existing.py` runs that case; this pins the shape."""
     sh = SH.read_text(encoding="utf-8")
     ps = PS1.read_text(encoding="utf-8")
     assert re.search(r'if \[ -L "\$dest/BUILD-INFO" \]; then\s+rm -f -- "\$dest/BUILD-INFO" \|\| return 1\s+else\s+'
                      r'recycle_installer_paths "\$dest/BUILD-INFO" \|\| return 1', sh), "install.sh lost its link branch"
-    assert ("[System.IO.File]::GetAttributes($stale)" in ps
-            and "FileAttributes]::ReparsePoint) { Remove-Item -LiteralPath $stale" in ps), "install.ps1 lost its link branch"
+    link_branch = re.search(
+        r'\$attrs = \[System\.IO\.File\]::GetAttributes\(\$stale\).*?'
+        r'if \(\$attrs -band \[System\.IO\.FileAttributes\]::ReparsePoint\) \{(?P<link>.*?)\n      \}\s+'
+        r'else \{ Recycle-InstallerPaths @\(\$stale\) \}', ps, re.S)
+    assert link_branch, "install.ps1 lost its link branch"
+    unlink = "\n".join(line for line in link_branch["link"].splitlines() if not line.lstrip().startswith("#"))
+    assert "[System.IO.Directory]::Delete($stale, $false)" in unlink, "a directory link must be unlinked, not emptied"
+    assert "[System.IO.File]::Delete($stale)" in unlink, "install.ps1 no longer unlinks a file link"
+    assert "Remove-Item" not in unlink and "Recycle-InstallerPaths" not in unlink, "a link goes to neither"

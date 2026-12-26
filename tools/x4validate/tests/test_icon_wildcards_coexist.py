@@ -66,8 +66,8 @@ def test_base_and_each_DLC_upgrade_wildcard_all_survive(tmp_path):
     r = _merge.build_effective(ICONS, cfg)
     assert _decls(r.tree, "upgrade_*") == [
         ("upgrade_*", "ui\\base\\*.tga"),
-        ("upgrade_*", "ui\\ego_dlc_boron\\*.tga"),
         ("upgrade_*", "ui\\ego_dlc_split\\*.tga"),
+        ("upgrade_*", "ui\\ego_dlc_boron\\*.tga"),
     ], r.sources
 
 
@@ -170,7 +170,7 @@ def test_a_diff_selecting_a_now_duplicated_wildcard_is_reported_ambiguous(tmp_pa
     r = _merge.build_effective(ICONS, _merge.Config(reference=ref, overlays=(mod,),
                                                     include_packed_dlc=False))
     assert [t for _, t in _decls(r.tree, "upgrade_*")] == [
-        "ui\\base\\*.tga", "ui\\ego_dlc_boron\\*.tga", "ui\\ego_dlc_split\\*.tga"]
+        "ui\\base\\*.tga", "ui\\ego_dlc_split\\*.tga", "ui\\ego_dlc_boron\\*.tga"]
 
 
 # --------------------------------------------------------------------------- #
@@ -202,8 +202,8 @@ def test_the_effective_store_holds_one_icon_entity_per_wildcard_declaration(
                        "name='upgrade_*' ORDER BY id").fetchall()
     assert [(r["klass"], r["origin"]) for r in rows] == [
         ("ui\\base\\*.tga", "base"),
-        ("ui\\ego_dlc_boron\\*.tga", "ego_dlc_boron"),
         ("ui\\ego_dlc_split\\*.tga", "ego_dlc_split"),
+        ("ui\\ego_dlc_boron\\*.tga", "ego_dlc_boron"),
         ("ui\\icon_mod\\*.tga", "icon_mod"),
     ]
     # the plain icon is still exactly one entity
@@ -222,8 +222,8 @@ def test_x4effective_show_names_each_same_named_row_by_class_and_origin(
     assert rc == 0, err
     assert "NOTE: 4 entities share (icon, 'upgrade_*')" in err
     for tex, origin in (("ui\\base\\*.tga", "base"),
-                        ("ui\\ego_dlc_boron\\*.tga", "ego_dlc_boron"),
                         ("ui\\ego_dlc_split\\*.tga", "ego_dlc_split"),
+                        ("ui\\ego_dlc_boron\\*.tga", "ego_dlc_boron"),
                         ("ui\\icon_mod\\*.tga", "icon_mod")):
         line = [ln for ln in err.splitlines() if tex in ln]
         assert len(line) == 1 and origin in line[0], (tex, err)

@@ -164,3 +164,65 @@ def test_read_path_reads_non_xml_members(tmp_path):
     assert _cat.read_path(mod, "ui/missing.lua") is None
     # The XML index every XML reader shares is unchanged: still XML-only.
     assert set(_cat.mod_vfs(mod, packed_only=True)) == {"md/after.xml"}
+
+
+def _write_raw_cat(mod_dir, cat_name, rows):
+    """Write a .cat/.dat pair from explicit rows: (vpath, data, mtime_field, md5_field|None).
+
+    md5_field None = the real md5 of *data*. Lets a test write the non-standard fields
+    real mods ship, which `_write_cat` never produces.
+    """
+    mod_dir.mkdir(parents=True, exist_ok=True)
+    lines, blob = [], bytearray()
+    for vpath, data, mtime, md5 in rows:
+        md5 = hashlib.md5(data).hexdigest() if md5 is None else md5
+        lines.append(f"{vpath} {len(data)} {mtime} {md5}")
+        blob += data
+    (mod_dir / cat_name).write_text("\n".join(lines) + "\n", encoding="utf-8")
+    (mod_dir / cat_name).with_suffix(".dat").write_bytes(bytes(blob))
+
+
+def test_malformed_line_with_readable_size_still_advances_the_offset(tmp_path, caplog):
+    """A line unusable as a member (here: a bad md5) still occupies its size in the .dat."""
+    mod = tmp_path / "m"
+    _write_raw_cat(mod, "ext_01.cat", [
+        ("sfx/broken.wav", b"X" * 77, 1700000000, "not-an-md5"),
+        ("md/after.xml", b"<ok/>", 1700000000, None),
+    ])
+    with caplog.at_level("WARNING", logger="x4validate._cat"):
+        vfs = _cat.build_mod_vfs(mod, xml_only=False)
+    assert set(vfs) == {"md/after.xml"}
+    assert _cat.read_member(vfs["md/after.xml"]) == b"<ok/>"
+    assert "still advance the offset" in caplog.text
+
+
+def test_unreadable_size_stops_the_catalog_and_says_so(tmp_path, caplog):
+    """After a line whose size cannot be read every later offset is a guess: nothing
+    after it is indexed, and the warning names how many lines that drops."""
+    mod = tmp_path / "m"
+    mod.mkdir()
+    (mod / "ext_01.cat").write_text(
+        "md/a.xml 4 1700000000 " + hashlib.md5(b"<a/>").hexdigest() + "\n"
+        "garbage line without numbers here\n"
+        "md/b.xml 4 1700000000 " + hashlib.md5(b"<b/>").hexdigest() + "\n",
+        encoding="utf-8")
+    (mod / "ext_01.dat").write_bytes(b"<a/>JUNK<b/>")
+    with caplog.at_level("WARNING", logger="x4validate._cat"):
+        vfs = _cat.build_mod_vfs(mod)
+    assert set(vfs) == {"md/a.xml"}
+    assert "remaining 1 line(s)" in caplog.text
+
+
+def test_input_snapshot_keeps_offsets_past_negative_mtime_and_malformed_lines(tmp_path):
+    """`_inputs._Writer.put_cat` rewrites a catalog for the store snapshot; it must keep
+    every later member readable past a ``-1`` mtime line and a malformed-but-sized line."""
+    from x4validate import _inputs
+    src = tmp_path / "src"
+    _write_raw_cat(src, "ext_01.cat", [
+        ("sfx/a.wav", b"A" * 123, -1, None),
+        ("sfx/b.wav", b"B" * 45, 1700000000, "zz"),
+        ("t/0001.xml", b"<t/>", 1790785882, None),
+    ])
+    w = _inputs._Writer(tmp_path / "snap")
+    w.put_cat("mod/ext_01.cat", src / "ext_01.cat", 0)
+    assert _cat.read_path(tmp_path / "snap" / "mod", "t/0001.xml") == b"<t/>"

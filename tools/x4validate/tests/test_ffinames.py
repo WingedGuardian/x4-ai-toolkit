@@ -147,6 +147,7 @@ def test_the_census_keeps_PROVENANCE_per_name(tmp_path):
     c = F.census_from_texts(files)
     assert c.names == {"Shared": ["ui/a.lua", "ui/b.lua"], "OnlyA": ["ui/a.lua"]}
     assert c.files_scanned == 3
+    assert c.scanned == ["ui/a.lua", "ui/b.lua", "ui/none.lua"]
     assert c.files_with_names == 2
     assert c.blocks == 2
     assert c.unparsed == [("ui/b.lua", 1)]
@@ -167,6 +168,11 @@ def test_the_REAL_corpus_reproduces_the_independent_strict_parse():
     c = F.census(cfg)
     base = {n for n, files in c.names.items()
             if any(not f.lower().startswith("extensions/") for f in files)}
-    assert c.files_scanned >= 82
+    # Split by source: which DLC ship Lua depends on the DLC installed (0 files with the seven DLC of issue #41,
+    # 1 with Ventures as well), so one total cannot be pinned. The oracle counted the BASE files.
+    assert c.files_scanned == len(c.scanned)
+    base_files = [v for v in c.scanned if not v.lower().startswith("extensions/")]
+    dlc_files = [v for v in c.scanned if v.lower().startswith("extensions/")]
+    assert len(base_files) == 81, (len(base_files), "DLC lua files:", dlc_files)
     assert len(base) == 2066, len(base)
     assert c.unparsed == [], c.unparsed

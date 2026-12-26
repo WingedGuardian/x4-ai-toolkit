@@ -18,6 +18,7 @@ for any mod patching a base entry.
 from __future__ import annotations
 
 import copy
+import logging
 import math
 import os
 from collections.abc import Callable
@@ -30,6 +31,8 @@ from lxml import etree
 
 from x4validate import _cat, _loadorder, _paths
 from x4validate._provenance import Origin, Recorder
+
+logger = logging.getLogger(__name__)
 
 # --- Workspace defaults (overridable via Config / --reference / $X4_REFERENCE) ---
 # Keep this injectable: no hardcoded user path should be the only way to point at
@@ -75,6 +78,54 @@ def is_dlc_folder(name: str) -> bool:
     case-sensitive prefix test anywhere else.
     """
     return name.lower().startswith("ego_dlc_")
+
+
+#: What each DLC's own content.xml declares (READ from the 9.00 install, 2026-12-23).
+#: Used only for a DLC whose manifest cannot be read here: `reference/` is unpacked
+#: without content.xml, so without a game install there is nothing else to ask.
+_DLC_DEPS_9_00 = {
+    "ego_dlc_split": (),
+    "ego_dlc_terran": ("ego_dlc_split",),
+    "ego_dlc_pirate": ("ego_dlc_split", "ego_dlc_terran"),
+    "ego_dlc_boron": ("ego_dlc_split", "ego_dlc_terran", "ego_dlc_pirate"),
+    "ego_dlc_timelines": ("ego_dlc_split", "ego_dlc_terran", "ego_dlc_pirate",
+                          "ego_dlc_boron"),
+    "ego_dlc_mini_01": ("ego_dlc_split", "ego_dlc_terran", "ego_dlc_pirate",
+                        "ego_dlc_boron", "ego_dlc_timelines"),
+    "ego_dlc_mini_02": ("ego_dlc_split", "ego_dlc_terran", "ego_dlc_pirate",
+                        "ego_dlc_boron", "ego_dlc_timelines", "ego_dlc_mini_01"),
+    "ego_dlc_ventures": ("ego_dlc_split", "ego_dlc_terran", "ego_dlc_pirate",
+                         "ego_dlc_boron", "ego_dlc_timelines", "ego_dlc_mini_01",
+                         "ego_dlc_mini_02"),
+}
+
+#: DLC sets already warned about, so a loop over every document cannot repeat the line.
+_warned_dlc_order: set[tuple[str, ...]] = set()
+
+
+def order_dlc_dirs(dirs: list[Path], reference: Path) -> list[Path]:
+    """*dirs* (DLC roots) in engine load order. The manifests come from *reference* and,
+    for the configured reference only, from the game install it mirrors."""
+    manifests = [Path(reference) / "extensions"]
+    if is_configured_reference(reference):
+        manifests.append(GAME_ROOT / "extensions")
+    # Every root given comes back: two roots may share a folder name (an unpacked and a packed copy,
+    # or spellings that differ only in case), and a dict keyed by name returned one of them.
+    by_name: dict[str, list[Path]] = {}
+    for p in dirs:
+        by_name.setdefault(p.name.lower(), []).append(p)
+    undeclared: list[str] = []
+    order = _loadorder.dlc_order([ps[0].name for ps in by_name.values()], manifests,
+                                 _DLC_DEPS_9_00, undeclared)
+    key = tuple(undeclared)
+    if key and key not in _warned_dlc_order:
+        _warned_dlc_order.add(key)
+        logger.warning(
+            "DLC load order is a guess for %s: no readable content.xml under %s and no entry in "
+            "the built-in dependency table (game 9.00). Ordered by folder name; a patch "
+            "it makes on another DLC, or another DLC makes on it, may be applied in the "
+            "wrong order.", ", ".join(undeclared), " or ".join(map(str, manifests)))
+    return [p for n in order for p in by_name[n.lower()]]
 
 
 def is_configured_reference(ref: Path | None) -> bool:
@@ -190,13 +241,11 @@ class Config:
         tree would inject content that is not part of what they asked about.
         """
         ext = self.reference / "extensions"
-        # Deterministic order; inter-DLC order is order-independent in practice
-        # (DLC diffs guard with if="not(...)"). The ENGINE's folder key on every return
-        # path: the two early returns below used a plain sort, which puts `_` before the
-        # letters (release review, finding 9).
-        dirs = (sorted((p for p in ext.iterdir()
-                        if p.is_dir() and is_dlc_folder(p.name)),
-                       key=lambda p: _loadorder.sort_key(p.name))
+        # The ENGINE's order on every return path: by the DLC's own dependencies, ties by
+        # its folder key (`order_dlc_dirs`). It was the folder key alone, on the belief
+        # that DLC order does not matter; it does (see `_loadorder.dlc_order`).
+        dirs = (order_dlc_dirs([p for p in ext.iterdir()
+                                if p.is_dir() and is_dlc_folder(p.name)], self.reference)
                 if ext.is_dir() else [])
         if not self.include_packed_dlc or not is_configured_reference(self.reference):
             return dirs
@@ -209,8 +258,8 @@ class Config:
                   and p.name.lower() not in have and _cat.is_packed(p)]
         # ONE order across both kinds (AUDIT-2026-09-24 LO-6): packed DLC used to be
         # appended AFTER every unpacked one whatever their names, a second ordering rule
-        # beside the load order. The engine's folder key is used for both.
-        return sorted(dirs + packed, key=lambda p: _loadorder.sort_key(p.name))
+        # beside the load order.
+        return order_dlc_dirs(dirs + packed, self.reference)
 
     def packed_dlc_names(self) -> set[str]:
         """Lowercased names of DLC that exist only PACKED, outside reference/.
@@ -948,6 +997,63 @@ def _union_children(tree: etree._Element, overlay: etree._Element,
             index[key] = new
 
 
+def _union_text(tree: etree._Element, overlay: etree._Element,
+                recorder: Recorder | None = None, source: str = "") -> None:
+    """Merge a COMPLETE language file into *tree* per `<t>`, never per `<page>`.
+
+    The engine keeps one text entry per (page, t): a mod's `<page id="20105">` that lists only
+    its own weapons ADDS and REPLACES those `<t>` and leaves the page's other entries alone.
+    The `_union_children` dedupe keyed the whole `<page>`, so a later complete file with the same
+    page id discarded every earlier `<t>` it did not repeat. READ evidence for the per-`<t>`
+    rule: VRO ships `t/0001.xml` page 20105 with 729 of its own entries, and the game still
+    shows vanilla names for the weapons VRO does not list (2026-12-05).
+
+    A page's own attributes (title, descr) stay the first supplier's: UNMEASURED, no consumer.
+    Non-`<page>` children (none measured) are appended."""
+    # The LAST page of an id is the one merged into. A mod's `<add sel="/language"><page id=...>` puts a
+    # second copy of a base page in the document (39 base pages on one 236-mod list), and every reader of
+    # the table takes the last copy of a (page, t). Merging into the first copy let that diff hide every
+    # later complete file's entries.
+    # UNMEASURED: that the GAME shows the last copy of an entry two copies of a page both hold. The readers
+    # assume it; the evidence is indirect (a published mod consists of nothing but such adds, and the game
+    # opens its file without an error). If the game shows the first copy, the readers and this choice flip.
+    pages: dict[str, etree._Element] = {}
+    for p in tree:
+        if isinstance(p.tag, str) and p.tag == "page" and p.get("id") is not None:
+            pages[p.get("id")] = p
+    for page in overlay:
+        if not isinstance(page.tag, str):
+            continue
+        pid = page.get("id") if page.tag == "page" else None
+        target = pages.get(pid) if pid is not None else None
+        if target is None:
+            new = copy.deepcopy(page)
+            tree.append(new)
+            if pid is not None:
+                pages[pid] = new
+            if recorder is not None:
+                recorder.elem_created(new, Origin(source, "union-add"))
+            continue
+        index = {t.get("id"): t for t in target
+                 if isinstance(t.tag, str) and t.tag == "t" and t.get("id") is not None}
+        for t in page:
+            if not isinstance(t.tag, str):
+                continue
+            new = copy.deepcopy(t)
+            tid = t.get("id") if t.tag == "t" else None
+            old = index.get(tid) if tid is not None else None
+            if old is not None:
+                target.replace(old, new)
+                if recorder is not None:
+                    recorder.elem_replaced(old, new, Origin(source, "union-replace"))
+            else:
+                target.append(new)
+                if recorder is not None:
+                    recorder.elem_created(new, Origin(source, "union-add"))
+            if tid is not None:
+                index[tid] = new
+
+
 def _registry_rel(vpath: str) -> str:
     """The path a MERGE-KIND test must see: the document's path within its OWNER.
 
@@ -1411,6 +1517,10 @@ def apply_overlay(
             and plain_on_game and merges_plain_copy(vpath, oroot.tag)):
         _append_children(tree, oroot, recorder, source)
         return tree, "merge"
+    if (tree is not None and oroot.tag == tree.tag == "language"
+            and _is_text_vpath(_registry_rel(vpath))):
+        _union_text(tree, oroot, recorder=recorder, source=source)
+        return tree, "union"
     if (tree is not None and oroot.tag == tree.tag
             and _kind.startswith(_ADDITIVE_DIRS)):
         _union_children(tree, oroot, recorder=recorder, source=source,
@@ -1836,3 +1946,104 @@ def build_effective(
                        base_found=base_found or tree is not None,
                        base_from_game=from_game, skipped=skipped,
                        unmeasured=unmeasured)
+
+
+#: The t-files the engine opens for an English game, in PREFERENCE order: of ONE layer it opens the
+#: English file when the layer ships it, else the language-neutral one, never both.
+#: MEASURED 2026-12-25 from one game log (9.00): 114 mods have a t-file open logged, each exactly one of
+#: the two (52 English, 62 neutral); of the mods that ship BOTH as loose files, 21 of 21 show only the
+#: English file opened. The line is logged for files inside a mod's catalog as well as for loose ones.
+LANGUAGE_VPATHS = ("t/0001-l044.xml", "t/0001.xml")
+
+
+def build_language(config: Config | None = None, extra_overlays: list[Path] | None = None,
+                   recorder: Recorder | None = None,
+                   vpaths: tuple[str, ...] = LANGUAGE_VPATHS) -> MergeResult:
+    """The ONE text document the player reads: every layer's t-files, LAYER BY LAYER in load order.
+
+    Base, then each DLC, then *extra_overlays* (mods, in load order). Of one layer, the FIRST of
+    *vpaths* it ships is applied and the other is not opened (see `LANGUAGE_VPATHS`): applying both
+    put a mod's page in the document twice when it ships the same `<add>` in both files, and every
+    later patch of that page then matched two nodes. A complete file merges per `<t>`
+    (`_union_text`); a `<diff>` applies to everything loaded so far, whichever file of whichever
+    earlier layer supplied it. The document's root keeps the base file's attributes (`id="44"`):
+    mods select `/language[@id='44']/page[...]`, and against a bare `<language>` those ops match
+    nothing.
+
+    WHY NOT one tree per vpath, English laid over neutral (the store's model until 2026-12-05):
+    that ranked the FILE above the LAYER, so the base game's `0001-l044.xml` beat every mod's
+    `0001.xml`. MEASURED 2026-12-05: VRO's complete `t/0001.xml` (729 entries, page 20105 weapon
+    names) lost 290 entries to base l044 text in the store, while the game shows VRO's names
+    ("SL Fragmentation Bomb Launcher (FBL)" for {20105,1254}, per in-game screenshot).
+
+    Nested patches `extensions/<owner>/<vpath>` follow `build_effective`'s rule: applied when
+    *owner* (a mod) supplied a complete file at that vpath; a patcher loading before the owner
+    applies right after the owner's file."""
+    config = config or Config()
+    dlc_layers = config.dlc_dirs()
+    layers = dlc_layers + list(config.overlays) + list(extra_overlays or [])
+    game_dirs = {d.resolve() for d in dlc_layers}
+    sources: list[str] = ["synthetic:language"]
+    skipped: list[str] = []
+    tree = etree.Element("language")
+
+    def apply(root: etree._Element, where: str, source: str) -> str | None:
+        nonlocal tree
+        if root.tag == "diff":
+            apply_diff(tree, root, recorder=recorder, source=source)
+            return "diff"
+        if root.tag == "language":
+            _union_text(tree, root, recorder=recorder, source=source)
+            return "union"
+        # Never a silent skip: a root that is neither is not text the engine can merge.
+        skipped.append(f"{source}/{where}: root <{root.tag}> is neither <diff> nor <language>; "
+                       f"not applied")
+        return None
+
+    for v in vpaths:
+        p = config.reference / v
+        if p.is_file():
+            base_root = parse_file(p)
+            for name, value in base_root.attrib.items():
+                tree.set(name, value)
+            apply(base_root, v, "base")
+            sources.append(f"base:{v}")
+            break
+
+    owners: dict[str, list[str]] = {v: [] for v in vpaths}
+
+    def nested(odir: Path, owner: str, v: str) -> None:
+        where = f"extensions/{owner}/{v}"
+        nroot = overlay_root(odir, where, skipped)
+        if nroot is not None:
+            mode = apply(nroot, where, odir.name)
+            if mode:
+                sources.append(f"{odir.name}:{v}:{mode}(nested:{owner})")
+
+    for pos, odir in enumerate(layers):
+        is_mod = odir.resolve() not in game_dirs
+        for v in vpaths:
+            unread = len(skipped)
+            oroot = overlay_root(odir, v, skipped)
+            if oroot is None:
+                if len(skipped) > unread:
+                    # The layer ships this file and it cannot be read (reported in `skipped`). Whether the
+                    # engine then opens the other file is UNMEASURED; this does not invent that fallback.
+                    break
+                continue
+            mode = apply(oroot, v, odir.name)
+            if mode:
+                sources.append(f"{odir.name}:{v}:{mode}")
+            if mode == "union" and is_mod and odir.name not in owners[v]:
+                owners[v].append(odir.name)
+                for prior in layers[:pos]:
+                    if prior.name.lower() != odir.name.lower():
+                        nested(prior, odir.name, v)
+            break
+        for v in vpaths:
+            for owner in owners[v]:
+                if owner.lower() != odir.name.lower():
+                    nested(odir, owner, v)
+
+    return MergeResult(tree=tree, sources=sources, base_found=True, base_from_game=True,
+                       skipped=skipped)

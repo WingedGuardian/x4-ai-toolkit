@@ -10,14 +10,14 @@ from pathlib import Path
 
 import pytest
 
-from _layout import installed_layout, require_repo
+from _layout import has_source, installed_layout, require_repo
 from codex_testlib import REPO, assert_policy_refusal
 
 
 @pytest.fixture
 def candidate(tmp_path):
     root = tmp_path / "candidate"
-    if installed_layout() and not (REPO / "agent").is_dir():
+    if installed_layout() and not has_source("agent", REPO):
         # D-C2: an install has no `agent/` for the generator to read, but it ships the files the
         # generator renders from it (tools/agent-harness.py, tools/x4_harness/), and those are the
         # ones a user's agent runs. In a checkout they are generated afresh, as before.
