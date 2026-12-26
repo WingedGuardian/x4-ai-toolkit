@@ -112,6 +112,9 @@ def test_TWIN_the_same_line_one_folder_up_hides_nothing_in_the_folder_searched(t
     ("own", "?*"),
     ("above", "run/*"),           # written one folder up, anchored in the searched folder
     ("above", "run/**"),
+    ("above", "*/*"),             # the folder part of a line is a pattern too
+    ("above", "r*/*"),
+    ("above", "r?n/**"),
 ])
 def test_grep_below_other_spellings_of_hide_everything_is_denied(tmp_path, game, where, line):
     """MEASURED for each: rg --files in the searched folder lists 0 files."""
@@ -139,6 +142,10 @@ def test_grep_is_denied_when_git_names_a_harmless_line_and_a_line_further_up_hid
     ("own", "# *"),
     ("above", "other/*"),
     ("above", "run/notes/*"),     # hides one folder below the searched one, not all of it
+    ("above", "o*/*"),            # a folder pattern that does not match the searched folder
+    ("own", "x*"),                # matches some names; one probe name starting with x is not every name
+    ("own", "*-*"),
+    ("own", "[!k]*"),
 ])
 def test_TWIN_a_line_that_hides_only_some_names_is_allowed(tmp_path, game, where, line):
     """MEASURED for each: rg --files in the searched folder lists kept.txt."""

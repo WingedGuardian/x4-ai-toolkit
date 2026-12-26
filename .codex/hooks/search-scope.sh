@@ -101,17 +101,19 @@ R="${ROOT//"$BS"//}"
 #     one folder up matches the searched folder alone, whose files stay visible (MEASURED: 1 of 1).
 #   * `**/` in front reaches every depth from wherever the line is written (`**/*`, `/**/*`, `run/**`).
 hides_line() {
-  local p="$1" rel="$2" anchored=0
+  local p="$1" rel="$2" anchored=0 part
   while [ "${p% }" != "$p" ]; do p="${p% }"; done       # git drops trailing spaces
   case "$p" in ''|'#'*|'!'*|*/) return 1 ;; esac        # blank, comment, exception, folders only
   case "$p" in */*) anchored=1 ;; esac
   p="${p#/}"
   if [ "$anchored" = 1 ]; then
     while [ -n "$rel" ]; do                             # walk the line down towards the searched folder
-      case "$p" in
-        "${rel%%/*}"/*) p="${p#*/}"; case "$rel" in */*) rel="${rel#*/}" ;; *) rel="" ;; esac ;;
-        *) break ;;
-      esac
+      case "$p" in */*) part="${p%%/*}" ;; *) break ;; esac
+      if [ "$part" = '**' ]; then break; fi
+      # shellcheck disable=SC2254 -- a folder part is a glob too (`r*/*`), deliberately unquoted
+      case "${rel%%/*}" in $part) ;; *) break ;; esac
+      p="${p#*/}"
+      case "$rel" in */*) rel="${rel#*/}" ;; *) rel="" ;; esac
     done
     if [ -n "$rel" ]; then                              # it stops above the searched folder (`_reports/**`,
       case "$p" in '**'|'**'/*) ;; *) return 1 ;; esac  # `**/*`): only `**` reaches the rest of the way down
@@ -120,9 +122,13 @@ hides_line() {
   while :; do
     case "$p" in '**'/*) p="${p#'**'/}" ;; *) break ;; esac
   done
-  case "$p" in */*) return 1 ;; esac                    # a fixed folder below: only part is hidden
+  # A fixed folder below hides only part. So does a character class (`[!k]*`), which is not worked out here.
+  case "$p" in */*|*'['*) return 1 ;; esac
+  # Two unrelated probe names: a line such as `x*` or `*-*` matches one of them and is not every name.
   # shellcheck disable=SC2254 -- the line IS a glob, deliberately unquoted
-  case "x4-any-child-name" in $p) return 0 ;; esac
+  case "x4-any-child-name" in $p) ;; *) return 1 ;; esac
+  # shellcheck disable=SC2254
+  case "Q7" in $p) return 0 ;; esac
   return 1
 }
 # Answers 0 = every name is hidden, 2 = hidden but an exception (`!`) may bring files back, 1 = neither.
