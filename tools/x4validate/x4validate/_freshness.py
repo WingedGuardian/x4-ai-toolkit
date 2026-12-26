@@ -806,7 +806,7 @@ def compare(stored: dict | None, current: dict, engine_dependent: bool) -> Verdi
         split = ref_then is not None and ref_now is not None
         if split and ref_then != ref_now:
             reasons.append("reference changed: the unpacked base game (reference\\) moved "
-                           "-- a game update or a re-unpack "
+                           "-- a game update, a re-unpack or a toolkit update "
                            f"[{ref_then} -> {ref_now}]")
         # Mods are named unless the split PROVES the whole move was the reference: with
         # the reference unchanged, or with no reference digest to compare, the content

@@ -417,7 +417,7 @@ def cmd_changed(args) -> int:
             print(line)
         print("")
         print("no MOD changed -- but the REFERENCE (the unpacked base game) moved since the "
-              f"baseline [{ref_then} -> {ref_now}]: a game update or a re-unpack. That is "
+              f"baseline [{ref_then} -> {ref_now}]: a game update, a re-unpack or a toolkit update. That is "
               "what marked your artifacts stale; rebuild them.")
         return 1
     for line in render(changes, desc, getattr(args, "files", False)):
