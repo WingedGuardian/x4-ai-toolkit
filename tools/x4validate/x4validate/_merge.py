@@ -1014,6 +1014,9 @@ def _union_text(tree: etree._Element, overlay: etree._Element,
     # second copy of a base page in the document (39 base pages on one 236-mod list), and every reader of
     # the table takes the last copy of a (page, t). Merging into the first copy let that diff hide every
     # later complete file's entries.
+    # UNMEASURED: that the GAME shows the last copy of an entry two copies of a page both hold. The readers
+    # assume it; the evidence is indirect (a published mod consists of nothing but such adds, and the game
+    # opens its file without an error). If the game shows the first copy, the readers and this choice flip.
     pages: dict[str, etree._Element] = {}
     for p in tree:
         if isinstance(p.tag, str) and p.tag == "page" and p.get("id") is not None:
