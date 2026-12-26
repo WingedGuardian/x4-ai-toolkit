@@ -185,10 +185,12 @@ a real defect on a configured machine still fails loudly.
 
 ## Never port, package or copy source while a MUTATING gate is running
 
-`gates/mutation_probe.py` works by editing `x4validate/_merge.py` in place, running
-the targeted tests, and restoring it. That is the correct design — it is the only
+`gates/mutation_probe.py` works by editing one engine module at a time in place (the files in its
+`TARGETS` table, `x4validate/_merge.py` among them), running the targeted tests, and restoring it. That is the correct design — it is the only
 honest way to ask "would the suite notice if this line were wrong?" — but it means
-**the working tree is briefly, deliberately wrong**, with no marker saying so.
+**the working tree is briefly, deliberately wrong**. While it runs, a `.mutation-probe-active` file
+in `tools/x4validate/` says so; check for it before you copy anything. At the time of the near-miss below there
+was no such marker.
 
 **The near-miss (2026-08-23, v2.5.0).** `mutation_probe` was running in the
 background while the release was being copied from the development tree to the

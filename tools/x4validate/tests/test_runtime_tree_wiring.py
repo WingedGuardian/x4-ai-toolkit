@@ -101,3 +101,29 @@ def test_selectors_still_use_the_patch_time_tree(tmp_path):
     assert [f for f in report.findings if f.category == "sel" and f.severity == "error"], \
         ("the targeted ware is added by a LATER mod, so the engine skips this op — "
          "reporting it OK would be the FALSE OK the patch-time tree exists to prevent")
+
+
+def _makerrace_errors(tmp_path, race):
+    """The mod's makerrace is *race*; only an extension loading AFTER it defines late_race."""
+    ref = tmp_path / "reference"
+    _write(ref / "libraries" / "wares.xml", "<wares/>")
+    _write(ref / "libraries" / "races.xml", "<races><race id='argon'/></races>")
+    late = tmp_path / "late"
+    _write(late / "libraries" / "races.xml",
+           "<diff><add sel='/races'><race id='late_race'/></add></diff>")
+    mod = tmp_path / "mod"
+    _write(mod / "assets" / "m" / "macros" / "gun_macro.xml",
+           "<macros><macro name='gun_macro'><properties>"
+           f"<identification makerrace='{race}'/></properties></macro></macros>")
+    cfg = _merge.Config(reference=ref, overlays=(), final_overlays=(late,),
+                        include_packed_dlc=False)
+    return [f for f in _check.validate(mod, cfg).errors if f.category == "identity"]
+
+
+def test_a_makerrace_defined_only_by_a_later_mod_is_not_an_error(tmp_path):
+    assert _makerrace_errors(tmp_path, "late_race") == []
+
+
+def test_a_makerrace_nothing_defines_is_still_an_error(tmp_path):
+    errs = _makerrace_errors(tmp_path, "no_such_race")
+    assert len(errs) == 1 and "no_such_race" in errs[0].message

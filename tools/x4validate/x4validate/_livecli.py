@@ -21,8 +21,9 @@ TWO RULES THIS CLI EXISTS TO KEEP, both learned expensively elsewhere:
     is the same category error as reading `Collision.winner` as an owner (#18). The
     scope is therefore explicit and printed in the output.
 
-A dump that is missing, stale or malformed exits 2 or 3 and never 0: "I could not
-ask" must not look like "there is no disagreement".
+A dump that is missing or malformed exits 2 or 3 and never 0: "I could not ask" must not
+look like "there is no disagreement". An OLD dump is not detected: `dump`, `extensions` and
+`errors` print when the file was written, and judging that date is the reader's.
 
 THE LEGACY WRITE HALF. `pause` and `unpause` each have their own subcommand
 (`WRITE_VERBS`). Journaled actions use the separate experimental `automation`
@@ -62,6 +63,17 @@ def _load(path: str | None):
     return _livedump.load(Path(path) if path else None)
 
 
+def _say_source(path: str | None, out) -> None:
+    """Name the file a report was read from and when it was written: the dump itself holds no
+    date, and nothing here checks whether mods or the game changed since."""
+    src = Path(path) if path else _livedump.uidata_path()
+    try:
+        written = f"{datetime.datetime.fromtimestamp(src.stat().st_mtime):%Y-%m-%d %H:%M}"
+    except OSError as exc:
+        written = f"at an unknown time ({exc})"
+    print(f"dump from {src}, file written {written}", file=out)
+
+
 # --------------------------------------------------------------------------- dump
 
 def cmd_dump(path: str | None, out=None) -> int:
@@ -70,8 +82,7 @@ def cmd_dump(path: str | None, out=None) -> int:
     # reconfigure() -- and any caller redirecting output -- would be ignored.
     out = sys.stdout if out is None else out
     d = _load(path)
-    src = Path(path) if path else _livedump.uidata_path()
-    print(f"dump from {src}", file=out)
+    _say_source(path, out)
     print(f"  probe    {d.header.get('probe', '(unnamed)')} "
           f"schema={d.header.get('schema', '?')}", file=out)
     print(f"  captured {d.header.get('elapsed', '?')} s after the menus loaded", file=out)
@@ -124,7 +135,17 @@ def cmd_extensions(path: str | None, scope: str, out=None) -> int:
     enabled = [e for e in mods if e.get("enabled") == "true"]
     assert len(ego) + len(mods) == len(ext)
 
-    print(f"engine extension list ({len(ext)} entries)", file=out)
+    _say_source(path, out)
+    # The probe caps its own list and declares the cut: EXT_TRUNCATED <omitted> <total>.
+    # The names it left out are not in the dump, so nothing can be said about them.
+    cut = d.one("EXT_TRUNCATED")
+    if cut:
+        omitted, listed_by_engine = (cut[1:3] + ["?", "?"])[:2]
+        print(f"engine extension list ({len(ext)} of {listed_by_engine} entries)", file=out)
+        print(f"  !! CUT by the in-game probe: {omitted} more entries are not in this dump, "
+              "so this comparison is INCOMPLETE", file=out)
+    else:
+        print(f"engine extension list ({len(ext)} entries)", file=out)
     print(f"  Egosoft extensions   {len(ego):>4}", file=out)
     print(f"  mods                 {len(mods):>4}  "
           f"({len(enabled)} enabled, {len(mods) - len(enabled)} disabled)", file=out)
@@ -146,6 +167,9 @@ def cmd_extensions(path: str | None, scope: str, out=None) -> int:
         # "the engine listed, our registry did not" -- the engine's list is an
         # inventory with an enabled flag, not the load set. Say why (F139).
         left_out = _registry.dropped_note(active)
+        assumed = _registry.model_note(active)
+        if assumed:
+            print(f"  note: {assumed}", file=out)
     else:
         ours = {m["id"]: m for m in _registry.mods("installed")}
         theirs = {e["id"]: e for e in mods}
@@ -165,11 +189,13 @@ def cmd_extensions(path: str | None, scope: str, out=None) -> int:
     if left_out:
         print(f"\n    NOT LOADED by our model of the engine: {left_out}", file=out)
     if only_ours:
-        print(f"\n    our registry listed, the engine did not ({len(only_ours)}):",
+        print(f"\n    UNKNOWN - not in the part of the engine's list that was written; the cut "
+              f"may have removed them ({len(only_ours)}):" if cut else
+              f"\n    our registry listed, the engine did not ({len(only_ours)}):",
               file=out)
         for i in only_ours:
-            print(f"      - {i}", file=out)
-    if not only_engine and not only_ours:
+            print(f"      {'?' if cut else '-'} {i}", file=out)
+    if not only_engine and not only_ours and not cut:
         print("    membership agrees item by item, not merely in total.", file=out)
 
     print(f"\n  Egosoft extensions the engine listed ({len(ego)}):", file=out)
@@ -180,6 +206,8 @@ def cmd_extensions(path: str | None, scope: str, out=None) -> int:
     print("  is what the UI enumerates. Resolve one of its macros to settle that.",
           file=out)
 
+    if cut and not only_engine:
+        return 3
     return 1 if (only_engine or only_ours) else 0
 
 
@@ -199,6 +227,7 @@ def cmd_errors(path: str | None, limit: int, out=None) -> int:
         return _fmt_rc(f"the probe could not read the error log: {' '.join(st[1:])}", 3)
 
     total = st[2] if len(st) > 2 else "?"
+    _say_source(path, out)
     print(f"engine error log at capture time: {total} errors", file=out)
     print(f"  the probe emitted {len(rows)} of them "
           f"({' '.join(st[3:]) if len(st) > 3 else 'no cap declared'})", file=out)
@@ -755,6 +784,7 @@ def cmd_oracle(path: str | None, out=None, show_derived: bool = False,
         if st["unparseable"]:
             print(f"  {st['unparseable']} line(s) excluded, not repaired "
                   f"(written before the escaping fix)", file=out)
+        _note_failed_replies(st, out)
     else:
         d = _load(path)
         entries = d.library_entries()
@@ -901,8 +931,11 @@ def _oracle_over(con, entries, out, show_derived, store_freshness) -> int:
                     "declared unit transform is probably wrong" if suspect else "")
             print(f"      {macro}\n        engine {f} = {ev}\n"
                   f"        store  {prop} = {sv}{note}", file=out)
-    else:
+    elif match:
         print("\n  no disagreement on any directly-comparable field.", file=out)
+    else:
+        print("\n  NON-ANSWER: no field could be compared, so this says nothing about whether the "
+              "model agrees.", file=out)
     if absent_rows:
         print("\n  MAPPED BUT ABSENT FROM THE STORE - the engine has a value, we have "
               "none:", file=out)
@@ -936,6 +969,8 @@ def _oracle_over(con, entries, out, show_derived, store_freshness) -> int:
           "Weaker than it looks", file=out)
     print("  wherever a field is UI-facing. (Raised by a peer session, 2026-08-29.)",
           file=out)
+    if not match and not diffs:
+        return 3
     return 1 if diffs else 0
 
 
@@ -959,6 +994,16 @@ def _is_degenerate(value: str, props: dict[str, str]) -> bool:
     shared = sum(1 for v in props.values() if _agree(value, v))
     return shared >= _DEGENERATE_SHARE
 
+
+
+#: How `groundtruth` records a question the engine did not answer.
+_FAILED_REPLY = ("!DEGRADED", "!ERR")
+
+
+def _note_failed_replies(stats: dict[str, int], out) -> None:
+    if stats["failed_replies"]:
+        print(f"  {stats['failed_replies']} failed replies left out: the harvest recorded an "
+              f"error there, not an engine value", file=out)
 
 
 def _entries_from_groundtruth(path: Path) -> tuple[dict[tuple[str, str], dict[str, str]],
@@ -986,7 +1031,8 @@ def _entries_from_groundtruth(path: Path) -> tuple[dict[tuple[str, str], dict[st
     """
     TAB, NL = chr(9), chr(10)
     entries: dict[tuple[str, str], dict[str, str]] = {}
-    stats = {"lines": 0, "parsed": 0, "unparseable": 0, "star_rows": 0, "field_rows": 0}
+    stats = {"lines": 0, "parsed": 0, "unparseable": 0, "star_rows": 0, "field_rows": 0,
+             "failed_replies": 0}
 
     for line in path.read_text(encoding="utf-8").splitlines():
         if not line.strip() or line.startswith("#"):
@@ -1001,6 +1047,11 @@ def _entries_from_groundtruth(path: Path) -> tuple[dict[tuple[str, str], dict[st
             stats["lines"] -= 1
             continue
         stats["parsed"] += 1
+        if value.startswith(_FAILED_REPLY):
+            # The text is about the channel. Read as a value it would overwrite the good
+            # all-fields answer for this cell, or be split at its "=" into an invented field.
+            stats["failed_replies"] += 1
+            continue
         bucket = entries.setdefault((ltype, macro), {})
         if field == "*":
             stats["star_rows"] += 1
@@ -1090,6 +1141,7 @@ def cmd_mappings(path: str | None, out=None, groundtruth: str | None = None) -> 
             print(f"  ⚠ {st['unparseable']} line(s) could not be split into 4 columns -- "
                   f"written before the escaping fix. They are EXCLUDED, not repaired.",
                   file=out)
+        _note_failed_replies(st, out)
         if not entries:
             print("the groundtruth file carries no usable rows - NON-ANSWER, not "
                   "'no mappings exist'.", file=sys.stderr)
@@ -1494,6 +1546,13 @@ def cmd_query(verb: str, args: list[str], pipe: str | None, timeout: float,
         return _fmt_rc(_FFI_DISABLED_MSG, 2)
     from . import _livepipe
 
+    # The arguments are typed by a person, so one that cannot be sent is a bad argument and
+    # not the client bug LiveRequestTooLarge is loud about.
+    try:
+        _livepipe.encode_request(1, verb, tuple(args))
+    except ValueError as exc:
+        return _fmt_rc(f"query: {exc}", 2)
+
     with _live_open(pipe, timeout) as lp:
         path = lp.path
         r = lp.ask(verb, *args)
@@ -1605,6 +1664,7 @@ def _ramp_over(lp, out) -> int:
 
     last_ok = None
     first_bad = None
+    channel_failed = False
     reason = ""
     path = lp.path
     print("MESSAGE-SIZE RAMP", file=out)
@@ -1617,11 +1677,11 @@ def _ramp_over(lp, out) -> int:
         try:
             r = lp.ask("echo", str(n))
         except _livepipe.LiveQueryDegraded as exc:
-            first_bad, reason = n, str(exc)
+            first_bad, reason, channel_failed = n, str(exc), True
             print(f"{n:>13} | {'?':>11} | FAILED", file=out)
             break
         except _livepipe.LiveQueryUnavailable as exc:
-            first_bad, reason = n, str(exc)
+            first_bad, reason, channel_failed = n, str(exc), True
             print(f"{n:>13} | {'?':>11} | NO REPLY", file=out)
             break
         if r.status != "OK":
@@ -1656,6 +1716,23 @@ def _ramp_over(lp, out) -> int:
         return 0
     print(f"first size that did NOT: {first_bad} bytes", file=out)
     print(f"  {reason}", file=out)
+    if channel_failed:
+        # An over-long message ends the connection, and so does a game that quit, froze or
+        # reloaded its UI. It was the size only if one that passed still passes afterwards.
+        try:
+            lp.reconnect()
+            again = lp.ask("echo", str(last_ok))
+            still_dead = "" if again.status == "OK" else f"{again.status}: {again.payload}"
+        except (_livepipe.LiveQueryDegraded, _livepipe.LiveQueryUnavailable) as exc:
+            still_dead = str(exc)
+        if still_dead:
+            print(f"\nINTERRUPTED: {last_ok} bytes, which had passed, does not round-trip any "
+                  f"more either, so the channel itself was lost and no ceiling was measured.",
+                  file=out)
+            print(f"  {still_dead}", file=out)
+            return 2
+        print(f"  {last_ok} bytes still round-trips on a new connection, so it was the size.",
+              file=out)
     print(f"\nso the ceiling lies in ({last_ok}, {first_bad}]. Chunk any reply below "
           f"{last_ok} bytes.", file=out)
     return 0
@@ -1955,6 +2032,46 @@ def _missing_from_store(pairs: list[tuple[str, str]]) -> list[str] | None:
         con.close()
 
 
+def _harvest_rc(asked: int, errored: int, out) -> int:
+    """Exit code of a harvest that recorded at least one value: 3 if any question failed."""
+    if not errored:
+        return 0
+    print(f"\n  INCOMPLETE: {errored} of {asked} question(s) failed and are recorded as a "
+          f"NON-ANSWER, not as something the engine lacks.", file=out)
+    return 3
+
+
+class _KeepAnswersIfLost:
+    """Asks through *lp*. Once the channel is lost, every later question is a failed reply.
+
+    A harvest records a `LiveQueryDegraded` cell by cell and carries on, so reporting the loss
+    that way keeps the answers already collected, accounts for the rest, and sends nothing
+    more. A channel that never answered at all still raises `LiveQueryUnavailable`: there is
+    nothing to keep.
+    """
+
+    def __init__(self, lp, command: str) -> None:
+        self._lp, self._command = lp, command
+        self._answered = self._lost = False
+
+    def ask(self, verb: str, *args: str):
+        from . import _livepipe
+
+        if self._lost:
+            raise _livepipe.LiveQueryDegraded("not asked: the channel was already lost")
+        try:
+            reply = self._lp.ask(verb, *args)
+        except _livepipe.LiveQueryUnavailable as exc:
+            if not self._answered:
+                raise
+            self._lost = True
+            print(f"{self._command}: channel lost, keeping the answers so far: {exc}",
+                  file=sys.stderr)
+            raise _livepipe.LiveQueryDegraded(f"channel lost: {exc}") from exc
+        self._answered = True
+        return reply
+
+
 def cmd_groundtruth(pipe: str | None, timeout: float, out_file: str | None = None,
                     out=None, with_ramp: bool = False, macros_file: str | None = None,
                     contents: bool = False) -> int:
@@ -2052,6 +2169,7 @@ def cmd_groundtruth(pipe: str | None, timeout: float, out_file: str | None = Non
         if with_ramp:
             _ramp_over(lp, out)
             print("", file=out)
+        lp = _KeepAnswersIfLost(lp, "groundtruth")
         print(f"harvesting over {path}", file=out)
         print(f"{len(targets)} macros ({source}) x ({len(fields)} derived + 1 all-fields"
               f"{', with --contents' if contents else ''})\n", file=out)
@@ -2170,7 +2288,7 @@ def cmd_groundtruth(pipe: str | None, timeout: float, out_file: str | None = Non
         print("\nNOTHING was harvested. This does not say the engine reports no "
               "derived values - it says the harvest did not work.", file=out)
         return 2
-    return 0
+    return _harvest_rc(asked, errored, out)
 
 
 
@@ -2460,6 +2578,10 @@ def _harvest_ask(lp, rows, counts, section, key, verb, *args):
         return None
     if r.status == "OK":
         rows.append((section, key, r.payload))
+        # The helper reports a field whose read raised as this text in an OK reply.
+        if len(r.fields) == 1 and r.payload.endswith("=<read failed>"):
+            counts["errored"] += 1
+            return None
         # AN OK REPLY IS NOT AN ANSWER. MEASURED in game 2026-08-30: a field the
         # engine has never heard of returns status OK with the value `nil`
         # (`component <id> __no_such_field_zq` -> "__no_such_field_zq=nil"). Counting
@@ -2483,10 +2605,10 @@ def cmd_harvest(pipe: str | None, timeout: float, out_file: str | None = None,
                 out=None, faction: str = "argon") -> int:
     """Ask the running engine EVERYTHING we can think to ask, in ONE connection.
 
-    WHY ONE COMMAND RATHER THAN A SESSION OF THEM. X4 executes only while it is in the
-    FOREGROUND, so every separate query costs the user an alt-tab. One connection means
-    they click in once. That is not a micro-optimisation: incremental probing is what
-    turns a five-minute answer into an evening.
+    WHY ONE COMMAND RATHER THAN A SESSION OF THEM. X4 answers only while its window is not
+    MINIMIZED (merely unfocused is fine, MEASURED), so the user has to leave the window alone
+    for as long as the questions last. One connection asks for that once. Incremental probing
+    is what turns a five-minute answer into an evening.
 
     WHY ENUMERATIONS RATHER THAN A QUESTION LIST. A list of questions can only return
     what somebody already thought to ask, and this channel's whole history is capability
@@ -2516,6 +2638,7 @@ def cmd_harvest(pipe: str | None, timeout: float, out_file: str | None = None,
 
     with _live_open(pipe, timeout) as lp:
         print(f"harvesting over {lp.path}\n", file=out)
+        lp = _KeepAnswersIfLost(lp, "harvest")
 
         # 1. BUILD GATE. If the game is not running the file on disk, nothing after
         #    this describes the code we think we are measuring.
@@ -2578,6 +2701,8 @@ def cmd_harvest(pipe: str | None, timeout: float, out_file: str | None = None,
                 elif f.startswith("sectorid="):
                     sector = f.split("=", 1)[1]
         print(f"  player       ship={ship_id} sector={sector!r}", file=out)
+        if ship_id == "0ULL":
+            ship_id = None      # on foot: the helper answers the null id and never issues it
 
         # 5. A complete galaxy-wide station census. Doubles as the end-to-end proof
         #    that the channel still works at this build, and supplies a STATION id --
@@ -2598,6 +2723,7 @@ def cmd_harvest(pipe: str | None, timeout: float, out_file: str | None = None,
                 print(f"  fields.{label:<7} SKIPPED (no id)", file=out)
                 continue
             got = 0
+            errored_before = counts["errored"]
             for name in COMPONENT_FIELDS:
                 r = _harvest_ask(lp, rows, counts, f"fields.{label}", name,
                                  "component", oid, name)
@@ -2606,8 +2732,10 @@ def cmd_harvest(pipe: str | None, timeout: float, out_file: str | None = None,
                 # two channels, which is worse than either number alone.
                 if r is not None and not r.payload.endswith("=nil"):
                     got += 1
+            failed = counts["errored"] - errored_before
             print(f"  fields.{label:<7} {got}/{len(COMPONENT_FIELDS)} with a REAL "
-                  f"value ({len(COMPONENT_FIELDS) - got} nil)", file=out)
+                  f"value ({len(COMPONENT_FIELDS) - got - failed} nil, {failed} failed)",
+                  file=out)
 
         # 7. A per-object flag census in the player's own sector.
         if sector:
@@ -2660,7 +2788,7 @@ def cmd_harvest(pipe: str | None, timeout: float, out_file: str | None = None,
         print("\nNOTHING was harvested. That does not say the engine answers nothing "
               "- it says the harvest did not work.", file=out)
         return 2
-    return 0
+    return _harvest_rc(counts["asked"], counts["errored"], out)
 
 
 @_paths.refuses_unconfigured
@@ -2883,7 +3011,7 @@ def main(argv: list[str] | None = None) -> int:
                         help="MEASURE the message-size cap. An over-long message does "
                              "NOT truncate -- it TEARS THE PIPE DOWN, costing the whole "
                              "connection (F74, corrected 2026-08-29). Bounded below at "
-                             "64,000 bytes; the ceiling above that is unmeasured")
+                             "524,288 bytes; the ceiling above that is unmeasured")
     pm.add_argument("--pipe", help="pipe name (default: $X4_LIVE_PIPE or built-in)")
     pm.add_argument("--timeout", type=float, default=10.0, help=_TIMEOUT_HELP)
 

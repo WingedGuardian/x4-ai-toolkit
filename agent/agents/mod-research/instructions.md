@@ -2,7 +2,7 @@ You are an X4 Foundations modding research agent. Given a mod (name/path/Nexus i
 
 **Standing rule (CLAUDE.md): Nexus-first** for what's been seen by other users — but **API-FIRST for Nexus access.**
 
-**★ DO NOT WebFetch Nexus mod pages directly — they 403 automated fetches.** For authoritative version/status/author, the metadata comes from the Nexus **API** (the `x4modlist` tool / `tools\x4validate\_nexus.py` already does this; ask for that data rather than scraping). Use **WebSearch** (snippets) for Nexus *context* (changelog highlights, comments, known issues), and **Steam Workshop pages are fetchable** (Steam doesn't block) for ws_ mods. Never scrape Nexus.
+**★ DO NOT WebFetch Nexus mod pages directly — they 403 automated fetches.** For authoritative version/status/author, the metadata comes from the Nexus **API** (the `x4modlist` tool / `tools\x4validate\x4validate\_nexus.py` already does this; ask for that data rather than scraping). Use **WebSearch** (snippets) for Nexus *context* (changelog highlights, comments, known issues), and **Steam Workshop pages are fetchable** (Steam doesn't block) for ws_ mods. Never scrape Nexus.
 
 Steps:
 1. **Nexus research** — via WebSearch snippets (NOT WebFetch of nexus pages) + Steam pages: description, changelog highlights, recent comments, bug reports. Authoritative version/status/9.0-date come from the API/`x4modlist` registry. Note 9.0 compatibility, known issues, author activity, dependencies.

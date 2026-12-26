@@ -247,6 +247,43 @@ def test_TWIN_a_vpath_whose_NAME_mentions_a_catalog_is_not_one(tmp_path, monkeyp
     monkeypatch.setattr(coverage, "basex_query", lambda *a, **k: "1234")
     out = tmp_path / "coverage-x4eff.json"
     rc = coverage.coverage_effective("x4eff", _manifest_with(
-        tmp_path, ["md/catalog unreadable.xml: write failed (disk full)"]), out)
+        tmp_path, ["md/catalog unreadable.xml: no effective tree (base absent)"]), out)
     d = json.loads(out.read_text(encoding="utf-8"))
     assert rc == 0 and d["unreadable_catalogs"] == [], d
+
+
+@pytest.mark.parametrize("failure", [
+    "md/x.xml: build_effective raised ValueError: boom",
+    "md/x.xml: write failed (disk full)",
+    "md/x.xml: copy failed (access denied)",
+    "md/x.xml: no loose file and no packed member",
+    "md/no effective tree (x.xml: write failed (disk full)",
+])
+def test_a_document_the_builder_LOST_does_not_support_a_negative(tmp_path, monkeypatch, failure):
+    """The engine has this document and the index does not, and produced == indexed cannot
+    show it: a lost document is in neither count."""
+    monkeypatch.setattr(coverage, "basex_query", lambda *a, **k: "1234")
+    out = tmp_path / "coverage-x4eff.json"
+    rc = coverage.coverage_effective("x4eff", _manifest_with(tmp_path, [failure]), out)
+    d = json.loads(out.read_text(encoding="utf-8"))
+    assert rc == 4 and d["status"] == "unexplained" and d["supports_negative_claim"] is False, d
+    assert d["failed_documents"] == [failure]
+    assert d["negative_claim_excludes"]["vpaths_without_effective_tree"] == 0
+
+
+def test_every_malformed_overlay_is_counted_and_named(tmp_path, monkeypatch, capsys):
+    """ask.py sends the reader to `unparseable` for the names, and counts from the total."""
+    monkeypatch.setattr(coverage, "basex_query", lambda *a, **k: "1234")
+    out = tmp_path / "coverage-x4eff.json"
+    skips = [f"md/{i}.xml: bad" for i in range(120)]
+    coverage.coverage_effective("x4eff", _manifest_with(tmp_path, [], merge_skips=skips), out)
+    d = json.loads(out.read_text(encoding="utf-8"))
+    assert d["unparseable"] == skips and d["unparseable_not_named"] == 0
+    # A manifest from an older builder names fewer than it counted: the count wins, and says so.
+    coverage.coverage_effective("x4eff", _manifest_with(
+        tmp_path, [], merge_skips=skips,
+        counts={"documents_total": 1234, "merge_skips": 900}), out)
+    d = json.loads(out.read_text(encoding="utf-8"))
+    assert d["negative_claim_excludes"]["unparseable_overlays"] == 900
+    assert d["unparseable_not_named"] == 780
+    assert "names only 120 of them" in capsys.readouterr().out

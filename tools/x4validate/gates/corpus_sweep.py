@@ -7,7 +7,8 @@ the user's install. Looks for crashes and hangs, NOT for findings — a mod with
 errors is the tool working.
 
 Run:  uv run python gates/corpus_sweep.py [--tier=a|b|both] [--verbose]
-Exit: 0 no crashes, 1 any traceback, CONFIRMED hang, or undocumented exit code.
+Exit: 0 no crashes, 1 any traceback, CONFIRMED hang, or undocumented exit code,
+      2 no mod to run on.
 """
 from __future__ import annotations
 
@@ -121,13 +122,19 @@ def main() -> int:
                     encoding="utf-8", errors="replace", timeout=1200)
             except subprocess.TimeoutExpired:
                 # Confirm before reporting -- same rule as perf_guard (F50).
-                still, why = confirm_hang(mod, tier)
+                t0 = time.time()
+                reruns = []
+
+                def rerun(m, t):
+                    reruns.append(run_one(m, t))
+                    return reruns[-1]
+                still, why = confirm_hang(mod, tier, run=rerun)
                 if still:
                     crashes.append((mod.name, tier, f"HANG (>20min) - {why}", ""))
                     print(f"  HANG  {mod.name} (tier {tier}) - {why}")
-                else:
-                    print(f"  DISCARDED {mod.name} (tier {tier}) - {why}")
-                continue
+                    continue
+                print(f"  HANG DISCARDED {mod.name} (tier {tier}) - {why}")
+                p = reruns[0]     # judged below like any other run: it may have crashed
             dt = time.time() - t0
             out = (p.stdout or "") + (p.stderr or "")
             codes[(tier, p.returncode)] += 1
@@ -155,7 +162,11 @@ def main() -> int:
         print(f"\nslow (>120s): {len(slow)}")
         for name, tier, dt in sorted(slow, key=lambda r: -r[2])[:10]:
             print(f"   {name:<44} tier {tier}  {dt:.0f}s")
-    return 1 if crashes else 0
+    if crashes:
+        return 1
+    if not codes:
+        return _env.nothing_checked("corpus_sweep", f"no mod was found under {EXT}")
+    return 0
 
 
 if __name__ == "__main__":

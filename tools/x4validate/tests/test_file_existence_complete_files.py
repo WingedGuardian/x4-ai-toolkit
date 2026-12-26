@@ -11,6 +11,8 @@ from __future__ import annotations
 import hashlib
 from pathlib import Path
 
+import pytest
+
 from x4validate import _check, _merge
 
 
@@ -181,3 +183,158 @@ def test_a_non_macro_complete_file_is_not_walked(tmp_path):
                       '<components><component name="thing"><connections><connection name="c">'
                       '<macro ref="ghost_macro"/></connection></connections></component></components>'})
     assert _file_findings(mod, ref) == []
+
+
+# --- the same sub-macros, attached by a patch instead of a complete file ----------------------
+
+def _patch_mod(tmp_path: Path, op: str, *, register: dict[str, str] | None = None,
+               rel: str = "assets/v/vanilla_shield_macro.xml") -> Path:
+    mod = tmp_path / "patchmod"
+    _w(mod / "content.xml", '<content id="patchmod" version="1"/>')
+    if register:
+        _w(mod / "index/macros.xml", '<diff><add sel="/index">' + "".join(
+            f'<entry name="{n}" value="{v}"/>' for n, v in register.items()) + "</add></diff>")
+    _w(mod / rel, f"<diff>{op}</diff>")
+    return mod
+
+
+_CONN = '<connection ref="con_x"><macro ref="{0}" connection="c"/></connection>'
+_ADD_CONNECTION = '<add sel="//macro/connections">' + _CONN + "</add>"
+
+
+@pytest.mark.parametrize("op", [
+    _ADD_CONNECTION,
+    '<replace sel="//connection[1]">' + _CONN + "</replace>",
+    '<add sel="//connection[1]"><macro ref="{0}" connection="c"/></add>',
+], ids=["added connection", "replaced connection", "macro into a connection"])
+def test_an_unregistered_sub_macro_attached_by_a_patch_is_named(tmp_path, op):
+    ref = _ref(tmp_path)
+    mod = _patch_mod(tmp_path, op.format("nobody_registered_macro"))
+    alone = _file_findings(mod, ref)
+    assert [f.severity for f in alone] == ["info"] and "nobody_registered_macro" in alone[0].message
+    other = tmp_path / "other_mod"
+    _w(other / "content.xml", '<content id="other_mod" name="o" version="1"/>')
+    assert [f.severity for f in _file_findings(mod, ref, overlays=(other, mod))] == ["warn"]
+
+
+def test_a_sub_macro_attached_by_a_patch_whose_file_is_missing_is_an_error(tmp_path):
+    ref = _ref(tmp_path)
+    mod = _patch_mod(tmp_path, _ADD_CONNECTION.format("my_storage_macro"),
+                     register={"my_storage_macro": r"extensions\patchmod\assets\s\my_storage_macro"})
+    found = _file_findings(mod, ref)
+    assert [f.severity for f in found] == ["error"] and "file missing" in found[0].message
+
+
+def test_a_vanilla_sub_macro_attached_by_a_patch_is_clean(tmp_path):
+    ref = _ref(tmp_path)
+    assert _file_findings(_patch_mod(tmp_path, _ADD_CONNECTION.format("vanilla_shield_macro")), ref) == []
+
+
+def test_a_sub_macro_in_a_patch_of_a_mod_that_is_not_active_is_info(tmp_path, monkeypatch):
+    """The engine never loads the file, so it is no defect even when other mods are loaded."""
+    ref = _ref(tmp_path)
+    monkeypatch.setattr(_check, "_inactive_target_reason", lambda vpath, config: "target not installed")
+    other = tmp_path / "other_mod"
+    _w(other / "content.xml", '<content id="other_mod" name="o" version="1"/>')
+    mod = _patch_mod(tmp_path, _ADD_CONNECTION.format("nobody_registered_macro"),
+                     rel="extensions/absent_mod/assets/a_macro.xml")
+    found = _file_findings(mod, ref, overlays=(other, mod))
+    assert [f.severity for f in found] == ["info"] and "inactive patch" in found[0].message
+
+
+def test_a_sub_macro_in_an_op_whose_guard_is_false_is_not_followed(tmp_path):
+    ref = _ref(tmp_path)
+    mod = _patch_mod(tmp_path, _ADD_CONNECTION.format("nobody_registered_macro"))
+    rep = _check.Report()
+    rep.guarded_off.add(("assets/v/vanilla_shield_macro.xml", 0))
+    assert _file_findings(mod, ref, rep) == []
+
+
+# --- the engine ignores letter case in macro and component names -------------------------------
+
+def _case_world(tmp_path: Path, *, component_file: bool = True):
+    """Index, macro file and component ref each spell the storage's name their own way."""
+    ref = _ref(tmp_path)
+    mod = _mod(tmp_path, "MY_Storage_Macro",
+               register={"My_Storage_Macro": r"extensions\mod\assets\s\my_storage_macro"},
+               files={"assets/s/my_storage_macro.xml":
+                      '<macros><macro name="my_storage_MACRO"><component ref="MY_Storage"/></macro></macros>',
+                      "index/components.xml":
+                      '<diff><add sel="/index"><entry name="my_storage" '
+                      r'value="extensions\mod\assets\s\my_storage"/></add></diff>'})
+    if component_file:
+        _w(mod / "assets/s/my_storage.xml", '<components><component name="my_storage"/></components>')
+    return mod, ref
+
+
+def test_a_sub_macro_spelled_in_another_case_is_registered(tmp_path):
+    mod, ref = _case_world(tmp_path)
+    assert _file_findings(mod, ref) == []
+
+
+def test_a_missing_file_behind_a_name_in_another_case_is_still_an_error(tmp_path):
+    """The chain is followed through every spelling, so the break at its end is seen."""
+    mod, ref = _case_world(tmp_path, component_file=False)
+    found = _file_findings(mod, ref)
+    assert [f.severity for f in found] == ["error"], found
+    assert "component 'MY_Storage' registered but file missing" in found[0].message
+
+
+def test_a_library_loadout_for_a_macro_in_another_case_is_judged(tmp_path):
+    """check_connections finds the ship's component through the same index and file lookup."""
+    mod, ref = _case_world(tmp_path)
+    _w(mod / "libraries/loadouts.xml",
+       '<loadouts><loadout macro="MY_STORAGE_macro"><macros>'
+       '<engine macro="e" path="../con_nowhere"/></macros></loadout></loadouts>')
+    rep = _check.Report()
+    _check.check_connections(mod, _merge.Config(reference=ref), rep)
+    assert ["con_nowhere" in f.message for f in rep.errors] == [True], rep.findings
+
+
+def test_the_same_missing_file_in_an_inactive_patch_does_not_hide_the_error(tmp_path, monkeypatch):
+    """`extensions/<absent>/` is walked before `units/`, so its harmless note came first."""
+    ref = _ref(tmp_path)
+    monkeypatch.setattr(_check, "_inactive_target_reason",
+                        lambda vpath, config: "target not installed" if vpath.startswith("extensions/") else None)
+    other = tmp_path / "other_mod"
+    _w(other / "content.xml", '<content id="other_mod" name="o" version="1"/>')
+    mod = _patch_mod(tmp_path, _ADD_CONNECTION.format("my_storage_macro"),
+                     register={"my_storage_macro": r"extensions\patchmod\assets\s\my_storage_macro"})
+    _w(mod / "extensions/absent_mod/assets/a_macro.xml",
+       "<diff>" + _ADD_CONNECTION.format("my_storage_macro") + "</diff>")
+    found = _file_findings(mod, ref, overlays=(other, mod))
+    assert sorted(f.severity for f in found) == ["error", "info"], found
+
+
+@pytest.mark.parametrize("op", [
+    '<replace sel="//connection[1]/macro/@ref">nobody_registered_macro</replace>',
+    '<add sel="//connection[1]/macro[1]" type="@ref">nobody_registered_macro</add>',
+])
+def test_a_sub_macro_swapped_through_its_ref_attribute_is_followed(tmp_path, op):
+    found = _file_findings(_patch_mod(tmp_path, op), _ref(tmp_path))
+    assert len(found) == 1 and "nobody_registered_macro" in found[0].message, found
+
+
+# --- map objects: the game reads the map documents whole, so a zone needs no index entry -------
+
+_ZONES = '<diff><add sel="/macros"><macro name="{0}" class="zone"/></add></diff>'
+
+
+@pytest.mark.parametrize("zones", [_ZONES, '<macros><macro name="{0}" class="zone"/></macros>'],
+                         ids=["zones patch", "complete zones file"])
+def test_a_zone_the_mod_defines_in_its_own_map_file_needs_no_index_entry(tmp_path, zones):
+    ref = _ref(tmp_path)
+    mod = _patch_mod(tmp_path, _ADD_CONNECTION.format("My_Fortress_Zone_macro"), rel="maps/u/sectors.xml")
+    _w(mod / "maps/u/zones.xml", zones.format("my_fortress_zone_macro"))
+    assert _file_findings(mod, ref) == []
+
+
+@pytest.mark.parametrize("rel, defined", [
+    ("maps/u/zones.xml", "another_zone_macro"),
+    ("assets/s/zones.xml", "my_fortress_zone_macro"),
+], ids=["the map file defines another zone", "defined outside the map files"])
+def test_a_zone_that_no_map_file_defines_is_still_named(tmp_path, rel, defined):
+    ref = _ref(tmp_path)
+    mod = _patch_mod(tmp_path, _ADD_CONNECTION.format("my_fortress_zone_macro"), rel="maps/u/sectors.xml")
+    _w(mod / rel, _ZONES.format(defined))
+    assert [f.severity for f in _file_findings(mod, ref)] == ["info"]

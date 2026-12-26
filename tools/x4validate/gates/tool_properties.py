@@ -43,7 +43,8 @@ being tested (a fresh lxml parse of the same file, not the tool's own index):
 Targets are discovered from the local install; nothing is named.
 
 Run:  uv run python gates/tool_properties.py [--samples=N]
-Exit: 0 all properties hold, 1 any violation.
+Exit: 0 all properties hold, 1 any violation, 2 no violation but some check could
+      not run.
 """
 from __future__ import annotations
 
@@ -91,7 +92,7 @@ def note(ok: bool, label: str, detail: str = "") -> None:
 
 def skip(label: str, reason: str) -> None:
     """A check that COULD NOT RUN. Printed as SKIP, recorded, and it makes the gate
-    return 3 -- never 0.
+    return 2 -- never 0.
 
     Three sites called `note(True, ..., "SKIPPED: ...")`, which prints an `ok` line and
     never touches `failures`, so the gate printed "All properties hold." and returned 0
@@ -100,8 +101,8 @@ def skip(label: str, reason: str) -> None:
     applies to everything else it measures" -- and three places did not apply it.
     Prose was true; the code was not.
 
-    rc 3 rather than rc 1 because these are ENVIRONMENTAL (no store on a CI runner),
-    not defects. `scripts/run-gates.sh` already has the could-not-run bucket and will
+    rc 2 rather than rc 1 because these are ENVIRONMENTAL (no store on a CI runner),
+    not defects. `scripts/run-gates.sh` counts 2, and only 2, as could-not-run and will
     report NOT A CLEAN SWEEP, which is the honest answer."""
     print(f"  SKIP  {label}  {reason}")
     skips.append(f"{label}: {reason}")
@@ -160,25 +161,22 @@ def check_x4xref() -> None:
     random.seed(20260809)
     checked = bad = unresolved = 0
     for r in random.sample(defined, min(60, len(defined))):
-        base = REF if r.source == "base" else EXT / r.source
-        path = base / r.file
-        if not path.is_file():
-            unresolved += 1          # packed or DLC-owned; not a citation error
-            continue
-        try:
-            tree = etree.parse(str(path))
-        except (etree.XMLSyntaxError, OSError):
+        cues = _cues_in(r.source, r.file)
+        if cues is None:
             unresolved += 1
             continue
-        hit = any(el.get("name") == r.name and el.sourceline == r.line
-                  for el in tree.iter("cue"))
+        hit = (r.name, r.line) in cues
         checked += 1
         if not hit:
             bad += 1
             if bad <= 3:
                 print(f"          mis-cited: {r.name} claimed at {r.file}:{r.line}")
-    note(bad == 0, "citations resolve to the exact line",
-         f"{checked - bad}/{checked} exact ({unresolved} not loose-resolvable)")
+    if checked:
+        note(bad == 0, "citations resolve to the exact line",
+             f"{checked - bad}/{checked} exact ({unresolved} unreadable)")
+    else:
+        skip("citations resolve to the exact line",
+             f"none of the {unresolved} sampled file(s) could be read")
 
     # -- completeness, WITH a denominator ------------------------------------
     indexed = {(r.name, r.file) for r in defined}
@@ -210,8 +208,8 @@ def check_x4stats() -> None:
         note(False, "found macros to sample", "none under reference/")
         return
 
-    total = mismatched = 0
-    for path in macros[:SAMPLES]:
+    total = mismatched = uncompared = 0
+    for path in macros:          # already capped at SAMPLES per folder
         reported = _stats.macro_stats(path)
         if not reported:
             continue
@@ -228,7 +226,10 @@ def check_x4stats() -> None:
             for k, v in el.attrib.items():
                 truth.setdefault(f"{el.tag}.{k}", v)
         for prop, value in reported.items():
-            if prop == "class" or prop not in truth:
+            if prop == "class":
+                continue
+            if prop not in truth:
+                uncompared += 1
                 continue
             total += 1
             want = truth[prop]
@@ -241,7 +242,8 @@ def check_x4stats() -> None:
                 if mismatched <= 3:
                     print(f"          {path.name} {prop}: reported {value!r}, file says {want!r}")
     note(mismatched == 0, "reported numbers match a fresh parse of the file",
-         f"{total - mismatched}/{total} values agree")
+         f"{total - mismatched}/{total} values agree ({uncompared} reported value(s) not "
+         "compared: no plain attribute of that name in the file)")
 
 
 def _ships_vpath(mod: Path) -> set[str]:
@@ -524,6 +526,28 @@ def _xref_source_root(source: str) -> Path:
     return EXT / source
 
 
+def _cues_in(source: str, vfile: str) -> set[tuple[str | None, int]] | None:
+    """{(name, line)} of the cues in the file an index row cites, loose or packed.
+    None = the file could not be read or parsed."""
+    base = _xref_source_root(source)
+    data = None
+    pth = base / vfile
+    if pth.is_file():
+        try:
+            data = pth.read_bytes()
+        except OSError:
+            pass  # silent-ok: falls through to the packed read, then to None
+    if data is None and source != "base":
+        data = _cat.read_path(base, vfile)
+    if data is None:
+        return None
+    try:
+        root = etree.fromstring(data)
+    except etree.XMLSyntaxError:
+        return None  # silent-ok: both callers count None as unreadable and print it
+    return {(el.get("name"), el.sourceline) for el in root.iter("cue")}
+
+
 def check_x4xref_exhaustive() -> None:
     """EVERY cuedef row, packed and DLC included — not a sample."""
     print("\nx4xref (exhaustive)")
@@ -534,26 +558,10 @@ def check_x4xref_exhaustive() -> None:
         by_file[(r.source, r.file)].append(r)
     ok = bad = unreadable = 0
     for (source, vfile), items in sorted(by_file.items()):
-        base = _xref_source_root(source)
-        data = None
-        pth = base / vfile
-        if pth.is_file():
-            try:
-                data = pth.read_bytes()
-            except OSError:
-                pass  # silent-ok: falls through to the packed read; if that also
-                # fails the rows count as UNREADABLE, which FAILS the check
-        if data is None and source != "base":
-            data = _cat.read_path(base, vfile)
-        if data is None:
-            unreadable += len(items)
+        present = _cues_in(source, vfile)
+        if present is None:
+            unreadable += len(items)     # which FAILS the check
             continue
-        try:
-            root = etree.fromstring(data)
-        except etree.XMLSyntaxError:
-            unreadable += len(items)
-            continue
-        present = {(el.get("name"), el.sourceline) for el in root.iter("cue")}
         for r in items:
             if (r.name, r.line) in present:
                 ok += 1
@@ -773,8 +781,8 @@ def check_mod_scope_agreement() -> None:
     denominator guards.
 
     Agreeing today is not the property worth checking; agreeing BY CONSTRUCTION
-    is. So this compares the two sets element-wise, and a stale or absent artifact
-    SKIPS with a reason rather than passing.
+    is. So this compares the two sets element-wise. No store at all SKIPS with a reason;
+    freshness is not asked, so a STALE artifact shows up as a difference and FAILS.
     """
     import json
     import sqlite3
@@ -884,7 +892,7 @@ def main() -> int:
             print(f"  - {k}")
         print("Every property that RAN held. That is not the same as all of them "
               "holding.")
-        return 3
+        return 2
     print("All properties hold.")
     return 0
 

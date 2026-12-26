@@ -13,7 +13,8 @@ positional arguments:
     who-calls           list every place an action element appears, cue-edge actions (signal_cue,
                         cancel_cue, ...) included
     who-listens         list every cue reacting to an event_* condition
-    cue                 where a cue is defined, signalled, cancelled
+    cue                 where a cue is defined, signalled, cancelled, or an MD library is defined
+                        and referred to
 
 options:
   -h, --help            show this help message and exit
@@ -67,7 +68,7 @@ options:
 usage: x4xref cue [-h] [--tsv TSV] name
 
 positional arguments:
-  name        cue name (short or md.Script.Cue)
+  name        cue or library name (short or md.Script.Name; only the last part is matched)
 
 options:
   -h, --help  show this help message and exit

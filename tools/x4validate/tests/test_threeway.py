@@ -24,6 +24,8 @@ which is the entire point -- but only where a baseline exists for that document.
 Where it does not, the answer is UNKNOWN and must say so, never "removed".
 """
 
+import subprocess
+import sys
 from pathlib import Path
 
 from x4validate import _diffcli, _threeway
@@ -556,3 +558,107 @@ def test_REINDENTING_a_document_is_not_an_edit(tmp_path):
     r = _threeway.three_way(base, arch, cur)
     assert r.documents_compared == 1
     assert r.verbatim == 1 and r.attributes_classified == 0, (r.author_edits, r.upstream_drift)
+
+
+# --- one side edits what the other side deletes ---------------------------------------
+
+def _add_doc(mod: Path, vpath: str, body: str) -> Path:
+    p = mod / vpath
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(body, encoding="utf-8")
+    return mod
+
+
+def _three_way_cli(capsys, base, arch, cur, *extra) -> tuple[int, str]:
+    rc = _diffcli.main([str(arch), str(cur), "--base", str(base), *extra])
+    return rc, capsys.readouterr().out
+
+
+def test_a_FILE_the_author_edited_and_upstream_deleted_is_a_decision(tmp_path, capsys):
+    same = {"ore": {"price": "1"}}
+    base = _add_doc(_mod(tmp_path, "base", same), "aiscripts/x.xml", "<aiscript name='x' v='1'/>")
+    arch = _add_doc(_mod(tmp_path, "arch", same), "aiscripts/x.xml", "<aiscript name='x' v='2'/>")
+    cur = _mod(tmp_path, "cur", same)
+    rc, out = _three_way_cli(capsys, base, arch, cur)
+    assert rc == 1, out
+    assert "aiscripts/x.xml: the author made 1 change(s), upstream deleted the file" in out
+
+
+def test_a_file_upstream_deleted_that_the_author_never_touched_is_named_but_no_decision(tmp_path, capsys):
+    same = {"ore": {"price": "1"}}
+    doc = ("aiscripts/x.xml", "<aiscript name='x' v='1'/>")
+    base = _add_doc(_mod(tmp_path, "base", same), *doc)
+    arch = _add_doc(_mod(tmp_path, "arch", same), *doc)
+    cur = _mod(tmp_path, "cur", same)
+    rc, out = _three_way_cli(capsys, base, arch, cur)
+    assert rc == 0, out
+    assert "DELETED UPSTREAM (1)" in out and "aiscripts/x.xml" in out
+
+
+def test_a_NODE_the_author_edited_and_upstream_deleted_is_a_decision(tmp_path, capsys):
+    base = _mod(tmp_path, "base", {"ore": {"price": "1"}, "ice": {"price": "1"}})
+    arch = _mod(tmp_path, "arch", {"ore": {"price": "2"}, "ice": {"price": "1"}})
+    cur = _mod(tmp_path, "cur", {"ice": {"price": "1"}})
+    rc, out = _three_way_cli(capsys, base, arch, cur)
+    assert rc == 1, out
+    assert "ware[@id=ore]: the author changed @price, upstream deleted it" in out
+    assert "(upstream side" in out, "upstream's own node changes must be reported too"
+
+
+def test_a_NODE_upstream_edited_and_the_author_deleted_is_a_decision(tmp_path, capsys):
+    base = _mod(tmp_path, "base", {"ore": {"price": "1"}, "ice": {"price": "1"}})
+    arch = _mod(tmp_path, "arch", {"ice": {"price": "1"}})
+    cur = _mod(tmp_path, "cur", {"ore": {"price": "2"}, "ice": {"price": "1"}})
+    rc, out = _three_way_cli(capsys, base, arch, cur)
+    assert rc == 1, out
+    assert "ware[@id=ore]: upstream changed @price, the author deleted it" in out
+
+
+def test_a_node_the_author_ADDED_inside_one_upstream_deleted_is_a_decision(tmp_path, capsys):
+    def mod(name, body):
+        return _add_doc(tmp_path / name, "libraries/wares.xml", f"<wares>{body}</wares>")
+    base = mod("base", "<ware id='ore'/><ware id='ice'/>")
+    arch = mod("arch", "<ware id='ore'><price max='5'/></ware><ware id='ice'/>")
+    cur = mod("cur", "<ware id='ice'/>")
+    rc, out = _three_way_cli(capsys, base, arch, cur)
+    assert rc == 1, out
+    assert "the author added this node, upstream deleted what it sits in" in out
+
+
+def test_both_sides_deleting_the_same_node_is_not_a_decision(tmp_path, capsys):
+    base = _mod(tmp_path, "base", {"ore": {"price": "1"}, "ice": {"price": "1"}})
+    arch = _mod(tmp_path, "arch", {"ice": {"price": "1"}})
+    cur = _mod(tmp_path, "cur", {"ice": {"price": "1"}})
+    rc, out = _three_way_cli(capsys, base, arch, cur)
+    assert rc == 0, out
+
+
+def test_the_module_form_runs_a_three_way_diff(tmp_path):
+    mod = str(_mod(tmp_path, "m", {"ore": {"price": "1"}}))
+    r = subprocess.run([sys.executable, "-m", "x4validate._diffcli", mod, mod, "--base", mod],
+                       capture_output=True, text=True, encoding="utf-8", timeout=60)
+    assert r.returncode == 0, r.stderr
+    assert "# three-way" in r.stdout
+
+
+def _script(root: Path, body: str) -> Path:
+    return _add_doc(root, "md/x.xml", f"<mdscript name='x'><actions>{body}</actions></mdscript>")
+
+
+_IF = "<do_if value='1'><set_value name='a' exact='{}'/></do_if>"
+
+
+def test_a_sibling_added_upstream_does_not_read_as_a_deletion(tmp_path, capsys):
+    """The first <do_if> is keyed `do_if` alone and `do_if#0` beside another one."""
+    base, arch = _script(tmp_path / "base", _IF.format(5)), _script(tmp_path / "arch", _IF.format(9))
+    cur = _script(tmp_path / "cur", _IF.format(5) + "<do_if value='2'/>")
+    rc, out = _three_way_cli(capsys, base, arch, cur)
+    assert rc == 0 and "upstream deleted" not in out, out
+
+
+def test_a_deleted_sibling_known_only_by_position_is_a_decision_that_says_so(tmp_path, capsys):
+    base = _script(tmp_path / "base", "<p v='1'/><p v='2'/>")
+    arch = _script(tmp_path / "arch", "<p v='9'/><p v='2'/>")
+    cur = _script(tmp_path / "cur", "<p v='1'/>")
+    rc, out = _three_way_cli(capsys, base, arch, cur)
+    assert rc == 1 and "which one is not known" in out, out

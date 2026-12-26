@@ -39,7 +39,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import _env  # noqa: E402
-from x4validate import _check, _merge  # noqa: E402
+from x4validate import _check, _merge, _paths  # noqa: E402
 
 KEEP = "--keep" in sys.argv
 
@@ -186,6 +186,10 @@ def check(label: str, mod: Path, failures: list[str]) -> None:
 
 
 def main() -> int:
+    try:
+        _merge.Config()
+    except _paths.Unconfigured as exc:
+        _env.skip("the planted mods have no base game to be checked against", str(exc))
     tmp = Path(tempfile.mkdtemp(prefix="x4gate_update_"))
     failures: list[str] = []
     try:

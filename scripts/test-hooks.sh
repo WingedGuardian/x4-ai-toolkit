@@ -83,11 +83,14 @@ decide(){
         parser-contract guard rather than its own rule"
     return
   fi
-  # rc and stderr are DIAGNOSTIC ONLY (lane J, Plan 3 flake hunt): they go on a FAIL line and
-  # change no verdict, count or dump record. An empty stdout still reads as allow, so a hook
-  # that CRASHED looks like one that allowed -- the bracket on the FAIL line tells them apart.
+  # Every hook here answers in JSON and exits 0. Any other exit is not an answer: 2 is Claude
+  # Code's block-by-exit-code (and bash's syntax error), the rest a crash. Neither word is ever
+  # an expected verdict, so such a hook fails its probe instead of reading as "allow" for its
+  # empty stdout. stderr goes on the FAIL line.
   out=$(printf '%s' "$json" | bash "$HOOKS/$hook" 2>"$errf"); rc=$?
-  if [ -z "$out" ]; then got="allow"
+  if [ "$rc" -eq 2 ]; then got="blocked"
+  elif [ "$rc" -ne 0 ]; then got="error"
+  elif [ -z "$out" ]; then got="allow"
   else
     got=$(printf '%s' "$out" | jq -r '.hookSpecificOutput.permissionDecision // "allow"' 2>/dev/null)
     # An advisory is an allow that CARRIES A REASON FOR CLAUDE. Distinguishing the two
@@ -98,8 +101,8 @@ decide(){
     fi
   fi
   [ -n "${X4_DECIDE_DUMP:-}" ] && jq -cn --arg e "$exp" --arg g "$got" --arg h "$hook" --argjson j "$json" \
-      --arg l "$label" --arg cwd "$(pwd)" --arg out "$out" \
-      '{exp:$e,got:$g,hook:$h,payload:$j,label:$l,cwd:$cwd,out:$out,
+      --arg l "$label" --arg cwd "$(pwd)" --arg out "$out" --argjson rc "$rc" \
+      '{exp:$e,got:$g,rc:$rc,hook:$h,payload:$j,label:$l,cwd:$cwd,out:$out,
         env:(env|with_entries(select((.key|test("^(X4_|CLAUDE_PROJECT_DIR$|GIT_CEILING_DIRECTORIES$|HOME$)"))
                                      and (.key|test("KEY|TOKEN|SECRET|PASS")|not))))}' \
       >> "$X4_DECIDE_DUMP" 2>/dev/null

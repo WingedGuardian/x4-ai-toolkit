@@ -130,17 +130,19 @@ def main():
     manifest_path=PACKAGE/"scripts"/"pytest-batches.json"
     manifest=json.loads(manifest_path.read_text(encoding="utf-8")) if manifest_path.exists() else {}
     helpers=manifest.get("__helpers__",{})
-    helpers_match=bool(helpers) and all((PACKAGE/"tests"/name).is_file() and
-        hashlib.sha256((PACKAGE/"tests"/name).read_bytes()).hexdigest()==digest
-        for name,digest in helpers.items())
+    stale_helpers=[name for name,digest in helpers.items() if not (PACKAGE/"tests"/name).is_file() or
+        hashlib.sha256((PACKAGE/"tests"/name).read_bytes()).hexdigest()!=digest]
+    helpers_match=bool(helpers) and not stale_helpers
     selected=args.modules or ["tests/"+f.name for f in files]
-    parallel=[]; exclusive=[]; inventory={}
+    parallel=[]; exclusive=[]; inventory={}; reviews=0; stale=[]
     for name in selected:
         file=PACKAGE/name
         row=classify(file)
         reviewed=manifest.get(file.name,{})
-        if helpers_match and reviewed.get("reviewed") and reviewed.get("sha256")==row["sha256"]:
-            row=reviewed
+        if reviewed.get("reviewed"):
+            reviews+=1
+            if reviewed.get("sha256")!=row["sha256"]:stale.append(file.name)
+            elif helpers_match:row=reviewed
         inventory[name]=row
         if row["mode"]=="functions":
             import ast
@@ -153,6 +155,13 @@ def main():
             parallel += [[name+"::"+fn for fn in functions[i::chunks]] for i in range(chunks)]
         elif row["mode"]=="parallel":parallel.append([name])
         else:exclusive.append(name)
+    # The fallback is right (changed inputs void a review), but silent it reads as a slow machine.
+    if reviews and not helpers_match:
+        print(f"{manifest_path.name}: changed since the review: {', '.join(stale_helpers) or 'no helper recorded'}; "
+              f"all {reviews} reviewed module(s) run one at a time until they are reviewed again",flush=True)
+    elif stale:
+        print(f"{manifest_path.name}: {len(stale)} of {reviews} reviewed module(s) changed since the review, "
+              f"so they run one at a time: {', '.join(stale)}",flush=True)
     save(out/"inventory.json",inventory)
     fingerprint=source_fingerprint(REPO)
     if args.serial:
@@ -178,7 +187,8 @@ def main():
     rc=max([int(bool(errors)),*[r["exit"] for r in results]])
     save(out/"results.json",{"fingerprint":fingerprint,"tests":tests,"collected":sorted(collected),
          "collection_skips":collection_skips,"session_errors":errors,
-         "exit":rc,"workers":1 if args.serial else args.workers})
+         "exit":rc,"workers":1 if args.serial else max(1,min(args.workers,len(parallel))),
+         "workers_requested":args.workers})
     return rc
 
 

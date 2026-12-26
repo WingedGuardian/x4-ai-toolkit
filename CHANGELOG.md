@@ -41,6 +41,157 @@
   in the background apply budget. Archive review distinguishes recorded retirements from paths on unavailable shares.
 - Housekeep can set an interrupted retirement marker aside through the existing prune plan after verifying that
   its archive is intact and the obsolete declaration was withdrawn.
+- **Defects found by a full audit of the toolkit are fixed.** Most had one shape: a tool, installer or gate reported a clean or complete
+  answer for something it had not read or checked. ([#83](https://github.com/WingedGuardian/x4-ai-toolkit/issues/83),
+  [#84](https://github.com/WingedGuardian/x4-ai-toolkit/issues/84))
+  - Upgrade: rebuild the derived stores once (`x4fresh rebuild`); the code and the freshness record behind them changed.
+  - Upgrade: some commands now exit non-zero where they used to exit 0 or crash. Exit 3 means only part of the input was examined:
+    `x4compat`, `x4similar --geometry`, `x4live oracle`, `groundtruth` and `harvest`, `x4validate --entity` without a usable type, and
+    `x4modlist changed` with a locked or damaged snapshot. Exit 2 means the question could not be answered: `x4xref` for a tag its index
+    leaves out, `x4modlist` for a missing, damaged or empty registry, `x4save` out of memory, and `agent-harness.py save-restore` when
+    nothing was restored. Exit 1: `x4diff --base` when one side deleted what the other edited, `x4run run` when test files could not be
+    restored, and an install that put no agent or guard in place.
+  - **Guards and session checks**
+    - Grep is no longer refused in folders below an ignore line such as `_reports/*`.
+    - A search with no path is warned about packed mods only when the working folder can reach the game's extensions folder.
+    - File edits through a junction or symlink are judged by the file they reach, including session transcripts, other X4 profiles and locked reference folders.
+    - A shell command that names the path config is refused when the guard could not finish checking it.
+    - agent-harness.py check now judges the files changed by a patch run through the shell.
+    - agent-harness.py save-restore exits 2 and gives the reason when nothing was restored.
+    - Taking away a folder's .protect-saves marker no longer reports its saves as removed.
+    - The data-loss banner's recovery command now also restores a file whose loss was already staged.
+    - The session-start check for X4_GUARD in settings files no longer stops at a file that is not UTF-8, and names any file it could not read.
+    - The session start says so when reference/ records no build id, instead of staying silent.
+    - When a guard runs out of time, the message says nothing was judged and that the same command can be retried.
+  - **x4live and x4run**
+    - x4live extensions: when the in-game list was cut at its limit, unmatched mods are reported as unknown instead of as not loaded.
+    - x4live oracle: failed replies in a groundtruth file are no longer compared as engine values, and a run that compared nothing exits 3.
+    - x4live groundtruth and harvest: a dropped connection no longer loses the answers already collected; any failed question makes the run exit 3.
+    - x4live harvest: ship fields are skipped while you are on foot, and failed field reads are counted as failures.
+    - x4live query: an argument that is too long or contains a tab or newline is refused with a message instead of a traceback.
+    - x4live ramp: a game that quit or went silent is reported as an interruption, not as a measured size limit.
+    - x4live dump, extensions and errors: print when the file they read was written.
+    - x4live: no longer crashes on localised Windows when checking whether X4 is running, and explains an empty uidata.xml correctly while the game is closed.
+    - x4live: a program that connects and hangs up at once no longer blocks the game from connecting.
+    - x4live automation: repeating an execute whose reply was lost now says the action may already have happened.
+    - x4run status, stop and forget: say when temporary test files are still live and how to restore them.
+    - x4run run: if the test files cannot be restored, the run's report is still printed and the exit code is 1.
+    - x4run: closes the game even if Ctrl+C arrives while SETA is being stopped.
+    - x4run: keeps waiting when game time runs backwards or a second reading fails, instead of treating the world as ready.
+    - x4run --seta: says the start is uncertain when a reading fails after SETA was requested.
+    - x4run: a start-menu timeout now names why the menu could not be read.
+    - x4run: prints non-Latin names correctly when its output is redirected on Windows.
+    - Live audio recording: the start is reported as soon as the recorder announces it.
+    - Dialogue choice helper: an unsent key press is no longer reported as observed, and one unbound choice no longer blocks the others.
+  - **x4validate, x4save check and the stores**
+    - x4validate: loadout swaps made by editing @macro, @path or @group are now listed as not judged instead of being passed over silently.
+    - x4validate: the notes on script files now say which ones --update checks; <diff> scripts are no longer reported as checked for required attributes.
+    - x4validate --debug: engine errors that name a ware, job or other entity are counted, and no longer hidden behind 'clean load'.
+    - x4validate: loadout connections are checked against the ship component with patches applied, which removes false errors and false passes.
+    - x4validate: a sub-macro attached by a patch is now followed, and a missing one is named.
+    - x4validate: references inside an op whose if= guard is false are no longer errors.
+    - x4validate --tier b: a makerrace defined by a later-loading mod is accepted.
+    - x4validate --tier b: an installed but inactive mod is described as that, with the reason, not as 'NOT installed'.
+    - x4validate: --entity/--like with a missing or unsupported type exits 3 instead of 0.
+    - x4validate: macro and component names are matched ignoring case when they are followed to their files.
+    - x4validate --update: dead Lua_Loader events are found in the quoted form scripts use.
+    - x4validate --update: a nested script patch is no longer said to target a missing file when the target mod ships that file as a patch.
+    - x4validate: a mod's Lua files are listed under NOT CHECKED with their count.
+    - x4save check: memory use drops from several GB to about 0.5 GB on a large mod list.
+    - x4effective: history chains name the mod or DLC that added a node, not base, when a later mod replaces part of it (rebuild the store).
+    - BaseX x4eff: copied ship files now hold the document the engine loads, matching x4effective (rebuild x4eff).
+    - BaseX x4eff: the build refuses to run while a mutating gate is active.
+    - BaseX: a document the x4eff builder failed to write no longer allows a certified 'no results' answer.
+    - BaseX x4raw: reads as stale when the code that builds it changes (one rebuild needed after updating).
+  - **x4xref, x4compat, x4effective, x4similar, x4save, x4stats and x4debug**
+    - x4xref cue now finds Mission Director libraries and every script that refers to them; rebuild the index with x4xref build.
+    - x4xref refuses (exit 2) a tag its index leaves out, such as set_value, instead of calling it unused.
+    - x4xref cue says when the script part of a qualified name such as md.Script.Cue was not used.
+    - x4compat reports two mods setting the same attribute with <add type="@x"> as a HARD collision.
+    - x4compat no longer fails an insert beside a node that another mod replaces or removes.
+    - x4compat no longer treats the same name under two different entries as one registry entry, and claims no winner for duplicates made by <add>.
+    - x4compat no longer reports a wipe for changes that never applied.
+    - x4compat exits 3 when a mod file or selector could not be read, and says that only XML files are compared.
+    - x4effective dump applies mods when the path is written with backslashes or a leading slash.
+    - x4effective diff-mod accepts every active mod and lists the nodes it removes.
+    - x4effective attr says how many entities hold the property under a repeated element and are not in the count.
+    - x4effective ls and attr refuse a --class that nothing has and list the stored classes.
+    - x4effective gives better hints for unknown mods, wrong-case properties and empty sql results.
+    - x4similar --geometry no longer refuses a pair because a mesh holds triangles without area.
+    - x4similar --geometry-audit reports looping and invalid part references with their own codes instead of budget_reached.
+    - x4similar --geometry exits 3 when some macro files could not be read.
+    - x4save census accepts @module in --class, names a class the save does not hold, and says which elements a zero does not cover.
+    - x4save exits 2 instead of 1 when memory runs out.
+    - x4stats wares gives no price verdict for a ware without a price.
+    - x4stats macro prints every macro in a file, each under its name.
+    - x4debug triage names the jobs, wares and macros behind subsystem and index errors.
+    - x4debug reads UTF-16 copies of the log and refuses an empty, binary or locked one; x4validate --debug refuses an empty or binary log too.
+    - x4debug crosscheck accepts . as the mod path and lists silent operations apart from stale predictions.
+  - **x4modlist, x4diff and x4fresh**
+    - x4diff --base: something you edited that the other version deleted (or the reverse) is now listed as a decision and exits 1 instead of 0.
+    - x4diff: the summary says how many files are not XML and were therefore not compared, by type.
+    - python -m x4validate._diffcli with --base no longer crashes.
+    - x4modlist: a Nexus API key copied with a stray line ending works, and a damaged key is refused without being printed or saved to modlist.yaml.
+    - x4modlist verify, needs-review, dashboard and tracked refuse a --registry path that does not exist (exit 2) instead of reporting a clean result.
+    - x4modlist verify and needs-review exit 2 when the registry has no active mods, because nothing was checked.
+    - x4modlist: a damaged modlist.yaml is refused by name with exit 2 instead of a traceback.
+    - x4modlist refresh: a failed name search keeps the mod's stored identity and is counted as an error; --ids with an unknown id exits 2 and names it.
+    - x4modlist refresh: a mod you resolved today is judged again, and rows skipped because they were already checked today are counted.
+    - x4modlist: marking a mod as not on Nexus removes its old 'update available' verdict.
+    - x4modlist: WORKLIST.md, verify and search show when the installed mods were last scanned.
+    - x4modlist: WORKLIST.md lists mods whose classification it does not know in a section of their own.
+    - x4modlist tracked: every mod that shares a Nexus page is counted and named, and unconfirmed ids are labelled.
+    - x4modlist tracked and search: installed mods marked ignored are named as installed.
+    - x4modlist downloads: manifest dates are compared as dates, so '25 December 2024' no longer counts as newer than 2026-08-01.
+    - x4modlist downloads: .7z archives with non-Latin mod folder names are read correctly.
+    - x4modlist changed: says which file types it compared, how many files it did not, and the date of the baseline.
+    - x4modlist changed: a locked store or a damaged snapshot exits 3 (no answer) instead of 1.
+    - Tools that model the running game now say so when the profile content.xml cannot be read and every mod is treated as switched on.
+    - One mod manifest that cannot be opened no longer crashes x4compat, x4stats, x4similar, x4effective, x4save or x4modlist; that mod is left out and named.
+    - x4fresh: no longer crashes on a non-Latin file name in piped output, or on an unusual process name.
+    - x4modlist ingest: no longer crashes when the Steam folder path has letters outside the Windows code page.
+    - Freshness: switching off a mod without a manifest id now marks stores stale, and the reference build is read from the reference folder's own lock file. Existing stores may need one rebuild.
+    - x4modlist ingest: a mod whose manifest another program holds open stays recorded as installed.
+  - **Installers, scripts and docs**
+    - Installers: a relative path such as `--game .` is made absolute, so the write guards protect the game and reference folders.
+    - install.ps1: accented letters in skills, settings.json and x4-paths.env survive an install under Windows PowerShell 5.1.
+    - Installers: an install that put no agent and no guard in place now ends INCOMPLETE with exit 1 and names the missing folders.
+    - Installers: an upgrade that needs Python says so before it moves your CLAUDE.md and AGENTS.md.
+    - Installers, global method: a read-only, empty or invalid ~/.claude/settings.json is refused before anything is written.
+    - restore-from-backup: reads the folder the backup hook writes to (X4_BACKUPS included), says how many backups the list leaves out, finds a backup by its path, and fails when there is no backup folder.
+    - x4refguard on Linux and macOS: apply and remove check every object, report a partial run as failed, and finish it on the next run.
+    - generate-baseline: a mod file that cannot be read stops the snapshot and is named, instead of recording a wrong hash.
+    - deploy-mod: renaming a file by letter case only no longer removes the deployed file on Windows.
+    - Guard deploy: also refuses while deploy_parity.py or _paths.py has uncommitted changes.
+    - CLI reference skill: also loads for x4fresh and x4run, and covers the nested `x4live automation` and `x4run context` commands.
+    - Skills: corrected the first patch example, the SUBTREE winner text, the required-attribute check, the who-sets reading and two dead references.
+    - README and TRUST.md: the corpus search example runs as printed, and the Linux section matches the current state.
+    - CI: a committed Nexus API key is found in env, JSON, YAML and setx form and is never printed to the log.
+    - Maintainer checks: the push gate, hook tests, mutation probes, batch runner, hash generator and review-coverage check no longer report success for work that did not run.
+  - **Maintainer gates**
+    - oracle_index refuses an engine log that does not describe the current modlist.
+    - oracle.py counts a missing base file, or a rejection for a different reason, as a failure instead of agreement with the engine.
+    - fuzz_diff fails when the merge engine drops an operation without a record.
+    - cross_tool reports a failed x4xref build or a broken sql command as not run (exit 2) instead of passing.
+    - update_corpus, claims_audit, obtainability_audit and cross_tool exit 2 and name the missing setting when nothing is configured.
+    - routing_coverage refuses when the shipped CLAUDE.md is missing.
+    - The gates README no longer copies schema_sweep and mutation_probe figures that go out of date.
+    - lockstep also checks that the live channel's Lua writes the variable its ui.xml declares, and reads the file list from the last commit.
+    - edge_sweep fails a cell whose program or subcommand does not exist.
+    - noop_audit prints how many operations applied and did not apply, and refuses when none applied.
+    - corpus_sweep reports a mod whose second run crashes after a timeout, and refuses an empty mod folder.
+    - oracle_reverse refuses a log path that does not exist instead of using the configured log.
+    - claude_md_budget's clean line counts only the files it compared.
+    - xsd_fast_parity prints how many findings it compared, names unreadable scripts, and refuses an empty comparison.
+    - determinism_audit's rebuild check compares every store table and ties each value to its entity.
+    - tool_properties samples engine macros, checks DLC and packed citations, and exits 2 when a check could not run.
+    - mutation_probe --recover no longer reports a still-mutated file as clean.
+    - toolkit_usage also scans subagent transcripts and uses far less memory.
+    - diff_truth requires each planted change under its own file.
+    - regress refuses an unknown mod name and skips folders such as .git.
+    - consistency_audit compares component values as well as macro values.
+    - reader_edges fails when the catalog reader rejects a valid archive.
+    - load_order_oracle prints no inversion count from a stale log.
 
 ## v4.3.2
 

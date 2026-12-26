@@ -108,3 +108,16 @@ def test_installed_build_reports_why_on_a_manifest_without_a_build(monkeypatch, 
     build, how = _modlist.installed_build()
     assert build is None
     assert "no installed buildid could be read" in how
+
+
+def test_a_manifest_path_outside_the_locale_codec_is_still_read(monkeypatch):
+    """The shell prints UTF-8, and the second byte of A-acute is no character in Windows-1252."""
+    import subprocess
+    import sys
+    printed = "C:/\u00c1/steamapps/appmanifest_392160.acf\n27093066\n".encode("utf-8")
+    real = subprocess.run
+    monkeypatch.setattr(_freshcli, "find_bash", lambda: "bash")
+    monkeypatch.setattr(subprocess, "run", lambda cmd, **kw: real(
+        [sys.executable, "-c", f"import sys; sys.stdout.buffer.write({printed!r})"], **kw))
+    build, how = _modlist.installed_build()
+    assert build == "27093066" and "C:/\u00c1/steamapps" in how

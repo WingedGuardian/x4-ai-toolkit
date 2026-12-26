@@ -148,8 +148,12 @@ def _mapped(what: str, fn, *args):
         # URLError nor an OSError, and escaped as a traceback (review of RG-1).
         raise NexusUnreachable(
             f"{what}: network failure ({type(exc).__name__}: {exc})") from exc
-    except (ValueError, UnicodeDecodeError) as exc:
+    except (json.JSONDecodeError, UnicodeDecodeError) as exc:
         raise NexusError(f"{what}: the response is not JSON ({exc})") from exc
+    except ValueError as exc:
+        # Raised while BUILDING the request, where the text can quote a header, and one of
+        # the headers is the API key. This message reaches stderr and modlist.yaml.
+        raise NexusError(f"{what}: the request could not be sent ({type(exc).__name__})") from exc
     _ok_this_run[0] += 1
     return out
 
@@ -160,12 +164,18 @@ def nexus_key() -> str:
     Resolved through `_paths`, not `os.environ`: `setup.sh` tells users they may
     put `X4_NEXUS_KEY` in the config file, and reading only the environment made
     that documented placement silently ineffective. `value()` (not `path_value()`)
-    because a key is not a path and must come back byte-for-byte.
+    because a key is not a path and must not be translated like one.
+
+    Surrounding whitespace is dropped (a key read from a file often keeps its line
+    ending). Anything else that cannot be sent as a header is refused WITHOUT showing it.
     """
-    k = _paths.value("X4_NEXUS_KEY")
+    k = (_paths.value("X4_NEXUS_KEY") or "").strip()
     if not k:
         raise NexusAuthError("X4_NEXUS_KEY not set (Nexus personal API key). Export it, "
                          "or add it to x4-paths.env.")
+    if not (k.isascii() and k.isprintable()):
+        raise NexusAuthError("X4_NEXUS_KEY holds a line break or another character a key "
+                             "cannot have (value not shown). Copy the key again.")
     return k
 
 

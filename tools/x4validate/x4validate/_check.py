@@ -167,6 +167,15 @@ def collect_macro_defs(config: _merge.Config, extra_overlays=None,
 LIBRARY_DEFS = ("libraries/character_macros.xml", "libraries/character_components.xml")
 
 
+def _definition_names(root: etree._Element) -> set[str]:
+    """Every macro and component name *root* defines, as plain strings.
+
+    lxml's own XPath string results keep a reference to their element, so caching one keeps
+    its whole parsed document in memory. Over an install's ~10,000 definition documents that
+    is gigabytes; the names alone are a few megabytes."""
+    return {str(n) for n in root.xpath("//macro/@name | //component/@name")}
+
+
 class EntityDefs:
     """Effective macro/component definitions, unioning both namespaces.
 
@@ -244,8 +253,7 @@ class EntityDefs:
             merged = _merge.build_effective(rel, config, extra_overlays=self._extra)
             note_dropped_overlays(merged, f"entity definitions ({rel})", self._report)
             if merged.tree is not None:
-                self._index |= set(merged.tree.xpath("//macro/@name"))
-                self._index |= set(merged.tree.xpath("//component/@name"))
+                self._index |= _definition_names(merged.tree)
 
     def __len__(self) -> int:
         return len(set(self._index).union(*self._document_names.values()))
@@ -391,8 +399,7 @@ class EntityDefs:
         key = vpath.lower()
         if key not in self._document_names:
             root = self._effective_definition_tree(vpath)
-            self._document_names[key] = (set(root.xpath("//macro/@name | //component/@name"))
-                                         if root is not None else set())
+            self._document_names[key] = _definition_names(root) if root is not None else set()
         return self._document_names[key]
 
     def _document_config(self, vpath):
@@ -430,8 +437,7 @@ class EntityDefs:
                 root = self._direct_root(data)
                 if root is not None:
                     self.direct_documents += 1
-                    self._document_names[key] = set(root.xpath(
-                        "//macro/@name | //component/@name"))
+                    self._document_names[key] = _definition_names(root)
             if key not in self._document_names:
                 self.merged_documents += 1
             names |= self._names_for_document(vpath)
@@ -535,6 +541,17 @@ class TierB:
     patch_time: tuple[Path, ...] = ()
     final: tuple[Path, ...] = ()
     notes: list[str] = field(default_factory=list)
+
+
+def _inactive_installed_copy(mod_dir: Path, mod_id: str) -> tuple[str, str] | None:
+    """(folder, why the game does not load it) of an INSTALLED copy of this mod that is not
+    in the active set, or None when no copy is on disk. Matched as `place_candidate`
+    matches the active set: by folder or manifest id."""
+    copies = _loadorder.place_candidate(_registry.mods("installed"), mod_dir, cand_id=mod_id).excluded
+    if not copies:
+        return None
+    folder = copies[0]["folder"]
+    return folder, (_inactive_folders() or {}).get(folder.lower(), DISABLED)
 
 
 def tier_b_overlays(mod_dir: Path,
@@ -692,7 +709,10 @@ def tier_b_trees(mod_dir: Path, report: Report | None = None) -> TierB:
         notes.append(f"Tier B: excluded the mod under test's installed copy '{skipped}' "
                      "and everything loading after it")
     else:
-        notes.append("Tier B: this mod is NOT installed; it was placed where the engine "
+        inactive = _inactive_installed_copy(mod_dir, mod_id)
+        state = (f"installed as '{inactive[0]}' but not active ({inactive[1]}), so the game "
+                 "does not load it" if inactive else "NOT installed")
+        notes.append(f"Tier B: this mod is {state}; it was placed where the engine "
                      "would load it (folder order + its manifest's dependencies) and "
                      "everything loading after that position was excluded")
     if len(final_dirs) > len(dirs):
@@ -743,6 +763,11 @@ class Report:
     #: Work that was NOT done. See the Skipped docstring — this is the channel
     #: whose absence caused every "nothing examined rendered as OK" defect.
     skipped: list[Skipped] = field(default_factory=list)
+    #: (lower-cased vpath, position among the diff's ops) of every op whose `if=` guard is
+    #: false: the engine does not apply it, so what it would add is not in the game.
+    #: Written by the selector check, which evaluates each guard against the patch-time
+    #: tree; read by the checks that judge added content.
+    guarded_off: set[tuple[str, int]] = field(default_factory=set)
 
     @property
     def errors(self) -> list[Finding]:
@@ -959,13 +984,14 @@ def _check_ops(diff_root, tree, vpath: str, report: Report) -> None:
                     degraded=True)
         return
 
-    for op, a in zip(ops, applied):
+    for i, (op, a) in enumerate(zip(ops, applied)):
         if a.ok and not a.skipped_if:
             continue
         cond = op.get("if")
         if a.skipped_if:
             # A guarded op whose guard is false is a DESIGNED no-op — the idiom for
             # targeting content from a mod that may not be installed. Never an error.
+            report.guarded_off.add((vpath.lower(), i))
             report.add("info", "sel",
                        f"<{op.tag}> skipped: if= is false ({cond}) — "
                        "guarded no-op, sel= not evaluated", vpath, a.line)
@@ -1536,6 +1562,37 @@ class EngineDocs:
                 self.report.notes.append(note)
         return hits[0]
 
+    def patched_component(self, name: str):
+        """The `<component>` *name* with every active `<diff>` on its file applied; None when
+        that document cannot be built or does not hold it (the caller then reads the stored
+        file and reports what is wrong with it); `UNKNOWN` when a patch of it is unreadable.
+
+        `node()` covers complete copies only. The commoner case is an ordinary patch that
+        adds or removes a connection, which the stored file does not show."""
+        entry = self.indexes.get("component", {}).get(name)
+        if entry is None:
+            return None
+        root, value = entry
+        rel = _merge.index_value_rel(value)
+        # The path at which patches of this file are written: plain for the base game's,
+        # `extensions/<owner>/` for a DLC's or a mod's own file.
+        vpath = rel if root == self.config.reference else f"extensions/{root.name}/{rel}"
+        try:
+            built = _merge.build_effective(
+                vpath, _merge.replace(self.config, overlays=tuple(self.runtime), final_overlays=()))
+        except (etree.XMLSyntaxError, OSError, ValueError):
+            return None   # silent-ok: the caller reads the same file next and reports it
+        if built.skipped:
+            self._skip(f"engine document ({vpath})",
+                       f"component '{name}': a patch of its file could not be read "
+                       f"({built.skipped[0]}), so its connections are unknown and the loadouts "
+                       "that use it were not judged")
+            return self.UNKNOWN
+        if built.tree is None:
+            return None
+        return next((n for n in built.tree.iter("component")
+                     if (n.get("name") or "").lower() == name.lower()), None)
+
     def _copied(self, kind: str, name: str) -> bool:
         """Is *name* one a copier could have redirected: build_index resolves it to a file in
         the `plain_copy_index` class whose document the game supplies?"""
@@ -1931,14 +1988,17 @@ def check_sel_resolution_one(file_path: Path, mod_dir: Path,
 
 
 def _added_subtrees(diff_root: etree._Element):
-    """Wrap each <add>'s children in a throwaway root so refs can be scanned."""
-    for op in diff_root:
-        if isinstance(op.tag, str) and op.tag == "add":
+    """Wrap each <add>'s children in a throwaway root so refs can be scanned.
+
+    Yields (position among the diff's ops, wrapper); the position is the key of
+    `Report.guarded_off`."""
+    for i, op in enumerate(o for o in diff_root if isinstance(o.tag, str)):
+        if op.tag == "add":
             holder = etree.Element("_added")
             for child in op:
                 if isinstance(child.tag, str):
                     holder.append(child)  # move into holder; fine, diff_root is discarded
-            yield holder
+            yield i, holder
 
 
 def _ref_severity(vpath: str, config: _merge.Config) -> tuple[str, str]:
@@ -2072,7 +2132,8 @@ def check_references(mod_dir: Path, config: _merge.Config, report: Report) -> No
                        f"bought or equipped in game", vpath, u.line)
         if root.tag == "diff":
             diff_files += 1
-            for holder in _added_subtrees(root):
+            for i, holder in _added_subtrees(root):
+                guarded = (vpath.lower(), i) in report.guarded_off
                 # entity_defs, NOT macro_def_set: `<component ref>` is namespace-dependent
                 # (gotcha #11) and checking it against the macro index alone cost 23 FALSE
                 # gating errors on the live modlist — `standardzone` and `standardregion`
@@ -2081,6 +2142,9 @@ def check_references(mod_dir: Path, config: _merge.Config, report: Report) -> No
                 for d in _refs.find_dangling(holder, ware_def_set, text_def_set, entity_defs,
                                              where=vpath, expressions=expressions):
                     sev, why = _sev_for(vpath)
+                    if guarded:
+                        sev, why = "info", (" [the op's if= is false, so the engine does not "
+                                            "apply it -- not a defect in this game]")
                     report.add(sev, "ref",
                                f"introduced {d.kind} reference does not resolve: {d.ref}{why}",
                                vpath, d.line)
@@ -2105,23 +2169,46 @@ def check_references(mod_dir: Path, config: _merge.Config, report: Report) -> No
         + f", {unobtainable} reference(s) to them here")
 
 
+#: A diff target that is the @ref of a `<connection>`'s `<macro>`: the one place a macro has one.
+_DIFF_MACRO_REF = re.compile(r"(?:^|/)macro(?:\[[^\]]*\])*/@ref\s*$")
+
+
+def _attribute_target(op: etree._Element) -> str:
+    """The op's `sel`, with the attribute an `<add type="@x">` writes put at its end."""
+    kind = op.get("type") or ""
+    return f"{op.get('sel') or ''}/{kind}" if kind.startswith("@") else op.get("sel") or ""
+
+
+def _in_guarded_off_op(el: etree._Element, vpath: str, report: Report) -> bool:
+    """Does *el* sit in a diff op whose `if=` guard is false, so the engine never applies it?"""
+    top = next((a for a in (el, *el.iterancestors())
+                if a.getparent() is not None and a.getparent().tag == "diff"), None)
+    if top is None:
+        return False
+    ops = [o for o in top.getparent() if isinstance(o.tag, str)]
+    return (vpath.lower(), ops.index(top)) in report.guarded_off
+
+
 def check_file_existence(mod_dir: Path, config: _merge.Config, report: Report) -> None:
-    """For each <component ref="X_macro"> the mod introduces, verify the whole
-    chain resolves to real files: macro registered -> macro file -> its component
-    -> component file."""
+    """For each <component ref="X_macro"> the mod introduces, and each sub-macro its macro
+    files or patches attach with <connection><macro ref>, verify the whole chain resolves
+    to real files: macro registered -> macro file -> its component -> component file."""
     mod_overlay = [mod_dir]
     macro_index = _resolve.build_index(config, mod_overlay, _resolve.MACRO_INDEX, report)
     component_index = _resolve.build_index(config, mod_overlay, _resolve.COMPONENT_INDEX, report)
-    seen: set[str] = set()
+    seen: set[str] = set()   # lower-cased: the engine reads two spellings as one name
+    seen_inactive: set[str] = set()   # apart, or an unloaded patch would hide a loaded file's error
     docs = EngineDocs(config, mod_dir, report,
                       {"macro": macro_index, "component": component_index})
     for vpath, diff_root in iter_diff_files(mod_dir):
-        for holder in _added_subtrees(diff_root):
+        for i, holder in _added_subtrees(diff_root):
+            if (vpath.lower(), i) in report.guarded_off:
+                continue   # never applied; the selector check has already said so for this op
             for comp in holder.xpath("//component[@ref]"):
                 macro = comp.get("ref")
-                if macro in seen:
+                if macro.lower() in seen:
                     continue
-                seen.add(macro)
+                seen.add(macro.lower())
                 # The effective index (build_index) already names the engine's FILE, and a
                 # merged document's first node is the game's -- the same file. Only an
                 # unbuildable merged document changes the answer: then nothing is judged.
@@ -2146,38 +2233,64 @@ def check_file_existence(mod_dir: Path, config: _merge.Config, report: Report) -
         " by base, DLC or this mod (a dependency may register it: check with --tier b)")
     wild = [w.lower() for w in _resolve.wildcard_names(config, mod_overlay, _resolve.MACRO_INDEX)]
     wildcard_only: list[str] = []
+    # The game reads the map documents whole, so a zone or sector defined in one needs no index entry of its
+    # own. MEASURED 2026-12-25: three zones an overlay adds in maps/**/zones.xml, none of them indexed, are all
+    # in a save made with that overlay.
+    in_map_files = {name.lower() for vpath, root in iter_mod_xml_roots(mod_dir)
+                    if "maps" in vpath.lower().split("/")[:-1] for name in root.xpath("//macro/@name")}
 
-    def _link(msg: str, vpath: str, line: int) -> None:
+    def _link(msg: str, vpath: str, line: int, inactive: str = "") -> None:
         unreg = "not registered in index/" in msg
-        report.add(unregistered_sev if unreg else "error", "file",
-                   msg + (unregistered_hint if unreg else ""), vpath, line)
+        sev = "info" if inactive else unregistered_sev if unreg else "error"
+        report.add(sev, "file",
+                   msg + (inactive or (unregistered_hint if unreg else "")), vpath, line)
+
+    def _follow_sub_macro(macro: str, line: int, vpath: str, inactive: str = "") -> None:
+        """Judge one `<connection><macro ref=...>`: registered, and every file behind it there."""
+        judged = seen_inactive if inactive else seen
+        if macro.lower() in judged:
+            return
+        judged.add(macro.lower())
+        if macro not in macro_index:
+            if any(fnmatch.fnmatchcase(macro.lower(), w) for w in wild):
+                wildcard_only.append(macro)
+                return
+            if macro.lower() in in_map_files:
+                return
+            _link(f"macro '{macro}' (referenced from a connection) is not registered in "
+                  "index/macros.xml", vpath, line, inactive)
+            return
+        if docs.node("macro", macro) is EngineDocs.UNKNOWN:
+            return   # the skip is recorded; no link verdict from a guess
+        for msg in _resolve.macro_component_links(macro, macro_index, component_index):
+            _link(msg, vpath, line, inactive)
 
     for vpath, root in iter_mod_xml_roots(mod_dir):
+        if root.tag == "diff":
+            # The same references brought in by a patch: a whole <connection>, a <macro ref> put
+            # straight into an existing one, or a new value for the @ref of one that is there.
+            ops = [op for i, op in enumerate(o for o in root if isinstance(o.tag, str))
+                   if op.tag in ("add", "replace") and (vpath.lower(), i) not in report.guarded_off]
+            subs = [(sub.get("ref"), sub.sourceline or 0) for op in ops
+                    for sub in op.xpath(".//connection/macro[@ref] | ./macro[@ref]")]
+            subs += [((op.text or "").strip(), op.sourceline or 0) for op in ops
+                     if _DIFF_MACRO_REF.search(_attribute_target(op)) and (op.text or "").strip()]
+            # A patch of a mod that is not active is never loaded, so nothing in it is a defect.
+            sev, why = _ref_severity(vpath, config) if subs and config.overlays else ("error", "")
+            for macro, line in subs:
+                _follow_sub_macro(macro, line, vpath, why if sev == "info" else "")
+            continue
         if root.tag != "macros":
             continue
         for mac in root.xpath("/macros/macro[@name]"):
             name = mac.get("name")
-            if name in macro_index and name not in seen:
-                seen.add(name)
+            if name in macro_index and name.lower() not in seen:
+                seen.add(name.lower())
                 for comp in mac.xpath("component[@ref]")[:1]:
                     for msg in _resolve._component_link(name, comp.get("ref"), component_index):
                         _link(msg, vpath, comp.sourceline or 0)
         for sub in root.xpath("//connection/macro[@ref]"):
-            macro = sub.get("ref")
-            if macro in seen:
-                continue
-            seen.add(macro)
-            if macro not in macro_index:
-                if any(fnmatch.fnmatchcase(macro.lower(), w) for w in wild):
-                    wildcard_only.append(macro)
-                    continue
-                _link(f"macro '{macro}' (referenced from a connection) is not registered in "
-                      "index/macros.xml", vpath, sub.sourceline or 0)
-                continue
-            if docs.node("macro", macro) is EngineDocs.UNKNOWN:
-                continue   # the skip is recorded; no link verdict from a guess
-            for msg in _resolve.macro_component_links(macro, macro_index, component_index):
-                _link(msg, vpath, sub.sourceline or 0)
+            _follow_sub_macro(sub.get("ref"), sub.sourceline or 0, vpath)
     if wildcard_only:
         report.skip("sub-macro file links",
                     f"{len(wildcard_only)} sub-macro(s) are registered only by a wildcard index entry "
@@ -2366,8 +2479,9 @@ def check_connections(mod_dir: Path, config: _merge.Config, report: Report) -> N
     """Verify every <loadout> `path` resolves to a <connection> on the ship's component.
 
     Catches the engine/weapon/shield re-attach failure mode (loadout points at a
-    connection the mesh doesn't have). Skips silently when the component can't be
-    resolved (avoids false positives)."""
+    connection the mesh doesn't have). The component is read with every active patch
+    applied, because a patch may add the connection or remove it. Skips silently when
+    the component can't be resolved (avoids false positives)."""
     mod_overlay = [mod_dir]
     macro_index = _resolve.build_index(config, mod_overlay, _resolve.MACRO_INDEX, report)
     component_index = _resolve.build_index(config, mod_overlay, _resolve.COMPONENT_INDEX, report)
@@ -2378,9 +2492,13 @@ def check_connections(mod_dir: Path, config: _merge.Config, report: Report) -> N
     def conns_for_component(comp_ref: str | None) -> set[str] | None:
         if not comp_ref:
             return None
-        if comp_ref not in conn_cache and (cnode := docs.node("component", comp_ref)) is not None:
-            conn_cache[comp_ref] = (None if cnode is EngineDocs.UNKNOWN
-                                    else set(cnode.xpath(".//connection/@name")))
+        if comp_ref not in conn_cache:
+            cnode = docs.node("component", comp_ref)
+            if cnode is None:
+                cnode = docs.patched_component(comp_ref)
+            if cnode is not None:
+                conn_cache[comp_ref] = (None if cnode is EngineDocs.UNKNOWN
+                                        else set(cnode.xpath(".//connection/@name")))
         if comp_ref not in conn_cache:
             cf = _resolve.read_indexed(component_index, comp_ref)
             conns = _resolve.connections_of(cf.data) if cf else None
@@ -2407,7 +2525,8 @@ def check_connections(mod_dir: Path, config: _merge.Config, report: Report) -> N
                         f"macro '{macro_name}' ({mf.display.name}): will not parse ({exc}), "
                         "its loadout targets were not verified")
             return None
-        refs = mr.xpath(f"//macro[@name={_resolve._xq(macro_name)}]/component/@ref")
+        node = _resolve.named_macro(mr, macro_name)
+        refs = node.xpath("./component/@ref") if node is not None else []
         return refs[0] if refs else None
 
     def check_loadout(lo, comp_ref, vpath, label):
@@ -2426,10 +2545,12 @@ def check_connections(mod_dir: Path, config: _merge.Config, report: Report) -> N
             crefs = macro.xpath("./component/@ref")
             comp_ref = crefs[0] if crefs else None
             for lo in macro.xpath(".//loadout"):
-                check_loadout(lo, comp_ref, vpath, f"in {macro.get('name')}")
+                if not _in_guarded_off_op(lo, vpath, report):   # the selector check has said so
+                    check_loadout(lo, comp_ref, vpath, f"in {macro.get('name')}")
         # Centralized loadouts.xml: <loadout macro="M">
         for lo in root.xpath("//loadout[@macro]"):
-            check_loadout(lo, component_of_macro(lo.get("macro")), vpath, f"for {lo.get('macro')}")
+            if not _in_guarded_off_op(lo, vpath, report):
+                check_loadout(lo, component_of_macro(lo.get("macro")), vpath, f"for {lo.get('macro')}")
 
 
 #: Loadout leaves whose `macro=` is equipment with an attachment connection (BLIND-SPOTS F363).
@@ -2437,6 +2558,20 @@ _FIT_LEAF_KINDS = ("engine", "shield", "turret", "weapon")
 _FIT_GROUP_KINDS = {"engines": "engine", "shields": "shield", "turrets": "turret"}
 #: A diff `sel` that targets a connection's `ref` attribute (`.../connection[@ref='x']/@ref`).
 _DIFF_REF_ATTR = re.compile(r"connection(\[[^\]]*\])*/@ref\s*$")
+#: A diff target that is a fitting attribute of a loadout leaf or group entry
+#: (`.../macros/engine[...]/@macro`). The step name is captured: `*` counts only inside a loadout.
+_DIFF_LOADOUT_ATTR = re.compile(
+    r"(?:^|/)(" + "|".join((*_FIT_LEAF_KINDS, *_FIT_GROUP_KINDS))
+    + r"|\*)(?:\[[^\]]*\])*/@(?:macro|path|group)\s*$")
+
+
+def _edits_loadout_attribute(op: etree._Element) -> bool:
+    """Does this `<add>`/`<replace>` change which equipment goes where in an existing loadout?
+
+    It writes an attribute and inserts no element, so a search for inserted leaves cannot see it."""
+    target = _attribute_target(op)
+    hit = _DIFF_LOADOUT_ATTR.search(target)
+    return hit is not None and (hit.group(1) != "*" or "loadout" in target)
 
 
 def check_fitting_compatibility(mod_dir: Path, config: _merge.Config, report: Report) -> None:
@@ -2470,7 +2605,8 @@ def check_fitting_compatibility(mod_dir: Path, config: _merge.Config, report: Re
     attachment (unregistered, missing, or ambiguous), and a hull whose component cannot be resolved
     (unregistered, file missing, or no `<component ref>`) are each recorded once with `report.skip`, and
     what hangs off them is not judged. Leaves, group entries and macro `<connection ref>`s (elements, or
-    a `ref` attribute added/replaced by `sel=.../connection.../@ref` or `type="@ref"`) inside diff ops
+    a `ref` attribute added/replaced by `sel=.../connection.../@ref` or `type="@ref"`), and edits of a
+    leaf's or group entry's own `@macro`, `@path` or `@group`, inside diff ops
     that patch an EXISTING macro or loadout are recorded as "diff fragment not judged", once per file. `report.notes` carries
     the denominator: macros judged (or "0 examined"), macros skipped, group entries not tag-judged, diff
     files with unjudged fragments.
@@ -2521,11 +2657,11 @@ def check_fitting_compatibility(mod_dir: Path, config: _merge.Config, report: Re
             mr = _merge.parse_bytes(mf.data)
         except etree.XMLSyntaxError:
             return None, "", f"file ({mf.display.name}) will not parse"
-        node = mr.xpath(f"//macro[@name={_resolve._xq(macro_name)}]")
-        if not node:
+        node = _resolve.named_macro(mr, macro_name)
+        if node is None:
             return None, "", f"file ({mf.display.name}) does not define it"
-        refs = node[0].xpath("./component/@ref")
-        return (refs[0] if refs else None), node[0].get("class") or "", "" if refs else "has no <component ref>"
+        refs = node.xpath("./component/@ref")
+        return (refs[0] if refs else None), node.get("class") or "", "" if refs else "has no <component ref>"
 
     # Hull-level coverage (v4.1.1 review): a hull whose component cannot be resolved used to drop out with
     # no record, so its leaves, groups and refs were never judged and a clean run said nothing about it.
@@ -2671,11 +2807,14 @@ def check_fitting_compatibility(mod_dir: Path, config: _merge.Config, report: Re
             refs += [op for op in root.xpath("./add | ./replace")
                      if _DIFF_REF_ATTR.search(op.get("sel") or "")
                      or (op.get("type") == "@ref" and "connection" in (op.get("sel") or ""))]
-            if frag or refs:
+            swaps = [op for op in root.xpath("./add | ./replace") if _edits_loadout_attribute(op)]
+            if frag or swaps or refs:
                 fragment_files += 1
                 what = []
                 if frag:
                     what.append(f"{len(frag)} loadout leaf/group element(s)")
+                if swaps:
+                    what.append(f"{len(swaps)} loadout attribute edit(s) (@macro/@path/@group)")
                 if refs:
                     what.append(f"{len(refs)} macro connection ref(s)")
                 report.skip("fitting checks", f"{vpath}: {' and '.join(what)} inside diff ops that patch an "
@@ -2892,8 +3031,11 @@ def check_completeness(
     # ware / ship / module are all <ware> entries; the analogue defines the footprint.
     entity_types = {"ware", "ship", "module"}
     if etype not in entity_types or ltype not in entity_types:
-        report.add("info", "completeness",
-                   f"completeness supports {sorted(entity_types)}; got '{etype}'/'{ltype}'")
+        # A check the caller asked for and did not get: degraded, like half a request.
+        report.skip("completeness",
+                    f"--entity '{entity}' and --like '{like}' were not compared: each must be "
+                    f"<type>:<id>, for example ware:<id>, with type one of {sorted(entity_types)}",
+                    degraded=True)
         return
     mod_overlay = [mod_dir]
     wares = _merge.build_effective(WARES_FILE, config, extra_overlays=mod_overlay)
@@ -3094,6 +3236,17 @@ def check_debug_correlation(mod_dir: Path, config: _merge.Config, report: Report
             f"'{lookups[0].lookup}' in '{lookups[0].lookup_index}') name an entity, "
             "not a file -- NOT attributed to this or any mod here. Check whether this "
             "mod references them with `x4debug triage`")
+    # Subsystem errors name a game entity too (a ware, a job, a macro), and which mod
+    # defines it is the same search over the effective store.
+    subsystem = [e for e in parsed.entries if e.ident_kind == "subsystem"]
+    if subsystem:
+        named = next((e for e in subsystem if e.entity), None)
+        report.notes.append(
+            f"debug: {len(subsystem)} engine subsystem error(s)"
+            + (f" (e.g. {named.subsystem} '{named.entity}')" if named else "")
+            + " name a game entity, not a file -- NOT attributed to this or any mod "
+              "here. Check whether this mod defines them with `x4debug triage`")
+    unattributed = len(lookups) + len(subsystem) + len(parsed.unclassified)
     for e in entries:
         if e.ident_kind == "path":
             if e.folder.lower() not in ids:
@@ -3118,7 +3271,10 @@ def check_debug_correlation(mod_dir: Path, config: _merge.Config, report: Report
         f"(of {len(entries)} file/script-identifying, {parsed.total} total in the log)"
         + (f"; {diffops} are diff-op cardinality failures — the engine SKIPPED those "
            "ops, so those patches silently did nothing" if diffops else "")
-        + ("" if matched else " — clean load for this mod, or a stale/other-mod log"))
+        + ("" if matched
+           else f" — not proof of a clean load: {unattributed} other error(s) in this log "
+                "name no file or script and were not attributed" if unattributed
+           else " — clean load for this mod, or a stale/other-mod log"))
 
 
 
@@ -3145,22 +3301,27 @@ def check_script_validation_scope(mod_dir: Path, config: _merge.Config,
     permanently, clearable only by paying the ~102s compile every run, converts it
     from "investigate" into "ignore" -- a check that floods is worse than no check.
 
-    TWO populations, reported separately, because the ADVICE differs. Direct
-    children of `md/` and `aiscripts/` are fixable by `--update`. A nested
-    cross-mod patch is not: both halves of `_xsd.validate_mod` filter
-    `count("/") != 1`, so nothing validates those at all. Counting them into a
-    "run --update" message would have made the number complete and the advice
-    FALSE -- worse than the under-count it replaced.
+    THREE populations, reported separately, because the ADVICE differs:
+
+    * a complete script directly under `md/` or `aiscripts/`: the required-attribute
+      class ran, and `--update` runs the rest;
+    * a `<diff>` directly there: neither the required-attribute pass nor `--update`
+      rules on what a patch adds, so naming `--update` would be false advice;
+    * a nested cross-mod patch: nothing ran, and `--update` validates it through its
+      merged result (`_xsd.validate_nested_scripts`).
     """
     prefixes = tuple(f"{s}/" for s in _xsd.SCRIPT_DIRS)
     unreadable: list[_scan.Unreadable] = []
-    top = nested = other = 0
-    for vpath, _root in _scan.iter_mod_xml(mod_dir, lambda v: True, unreadable):
+    top = patches = nested = other = 0
+    for vpath, root in _scan.iter_mod_xml(mod_dir, lambda v: True, unreadable):
         low = vpath.lower()
         if not low.endswith(".xml") or low == "content.xml":
             continue
         if low.startswith(prefixes):
-            top += 1
+            if root.tag == "diff":
+                patches += 1
+            else:
+                top += 1
         elif _xsd.strip_nesting(vpath).startswith(prefixes):
             nested += 1          # a cross-mod script patch (CLAUDE.md #6)
         else:
@@ -3175,25 +3336,23 @@ def check_script_validation_scope(mod_dir: Path, config: _merge.Config,
             f"and is COMPLETE, but the 'element not expected' class - where element "
             f"ORDERING errors live - and the schema-strict advisories were not. "
             f"Those need the ~102s schema compile: {remedy}")
+    if patches:
+        report.skip(
+            "script-schema-patch",
+            f"{patches} md/aiscripts <diff> patch file(s): what they add was NOT "
+            f"checked against the script schema, required attributes included, and "
+            f"`--update` does not check it either")
     if nested:
-        # A SEPARATE statement, because the advice differs. Both halves of
-        # `_xsd.validate_mod` filter `count("/") != 1` -- direct children only, and
-        # deliberately, so the loose and packed halves cover the same population.
-        # A nested cross-mod script patch is therefore validated by NOTHING, and
-        # telling the caller to run `--update` would be false advice. MEASURED
-        # 2026-08-27: 15 such files across 7 mods, every one a `<diff>`.
         # "only payload" belongs on THIS branch too. A mod whose sole payload is a
         # nested patch never reaches the branch above, so without this it is never
-        # told that nothing was examined -- and it is the stronger case, since not
-        # even `--update` would examine it. Caught by a prediction that disagreed:
-        # 17 reported where 18 were expected.
+        # told that nothing was examined.
         n_only = ("; they are this mod's only payload, so nothing that can fail "
-                  "was examined" if not (top or other) else "")
+                  "was examined" if not (top or patches or other) else "")
         report.skip(
             "script-schema-nested",
             f"{nested} nested cross-mod script patch(es) at `extensions/<target>/"
-            f"md|aiscripts/` are NOT VALIDATED BY ANYTHING - not by this run, and "
-            f"not by `--update` either, which checks direct children only{n_only}")
+            f"md|aiscripts/` were NOT validated by this run; {remedy} validates them "
+            f"through the merged script{n_only}")
 
     # The same gap one surface along, found by sweeping for the SHAPE rather than
     # by tripping over it: `check_effective_schema` validates merged data files
@@ -3224,6 +3383,22 @@ def check_script_validation_scope(mod_dir: Path, config: _merge.Config,
             f"(e.g. {with_schema[0]})")
 
 
+def check_lua_scope(mod_dir: Path, report: Report) -> None:
+    """Disclose the mod's Lua files, loose and packed: no check here reads Lua, so a run
+    over a mod with broken Lua finds nothing and must not read as if it had looked."""
+    lua = (".lua", ".xpl")
+    files = {p.relative_to(mod_dir).as_posix().lower() for p in mod_dir.rglob("*")
+             if p.is_file() and p.name.lower().endswith(lua)}
+    # packed-ok: the loose half is the rglob directly above.
+    files |= {v.lower() for v in _cat.mod_vfs(mod_dir, xml_only=False, packed_only=True)
+              if v.lower().endswith(lua)}
+    if files:
+        report.skip("Lua files",
+                    f"{len(files)} .lua/.xpl file(s), e.g. {min(files)}: no check here reads Lua, "
+                    "so a syntax error, or a file that ui.xml names and the mod does not ship, "
+                    "is not reported (--update only searches .lua text for calls that 9.0 removed)")
+
+
 def check_required_attrs(mod_dir: Path, config: _merge.Config,
                          report: Report) -> set[tuple[str, int, str]]:
     """Gating pass for `attribute X is required but missing` — no schema compile.
@@ -3243,11 +3418,14 @@ def check_required_attrs(mod_dir: Path, config: _merge.Config,
     prefixes = tuple(f"{s}/" for s in _xsd.SCRIPT_DIRS)
     unreadable: list[_scan.Unreadable] = []
     reported: set[tuple[str, int, str]] = set()
-    files = 0
+    files = patches = 0
     for vpath, root in _scan.iter_mod_xml(
             mod_dir,
             lambda v: v.lower().startswith(prefixes) and v.lower().count("/") == 1,
             unreadable):
+        if root.tag == "diff":
+            patches += 1   # required_attr_findings does not rule on a patch: never "checked"
+            continue
         files += 1
         for f in _xsd.required_attr_findings(root, vpath, lib):
             key = (vpath, f.line, f.message)
@@ -3262,10 +3440,14 @@ def check_required_attrs(mod_dir: Path, config: _merge.Config,
     # that ship no scripts is noise -- and noise is what trains people to stop
     # reading the notes. A mod with no script files gets no script commentary,
     # here or from check_script_validation_scope.
+    patch_note = f"{patches} <diff> patch file(s) NOT checked, a patch is not a script"
     if not files:
+        if patches:
+            report.notes.append(f"required-attrs: 0 script file(s) checked; {patch_note}")
         return reported
     report.notes.append(
         f"required-attrs: {files} script file(s) checked without compiling a schema "
+        + (f"({patch_note}) " if patches else "") +
         f"({len(reported)} gating breakage(s)); "
         f"{_xsd.ambiguous_element_names(str(lib / 'md.xsd'))} element name(s) are declared with "
         f"conflicting requirements and use the INTERSECTION, so they can only "
@@ -3645,7 +3827,7 @@ def validate(
     check_module_groups(mod_dir, runtime, report)  # runtime: a later mod's group is still real
     check_page_collisions(mod_dir, config, report)
     check_text_sanity(mod_dir, config, report)
-    check_identity_values(mod_dir, config, report)
+    check_identity_values(mod_dir, runtime, report)  # runtime: a later mod's race is still real
     check_engine_connection_tags(mod_dir, config, report)
     check_variant_consistency(mod_dir, config, report)
     check_exprlint(mod_dir, config, report)  # cheap, always-on: expression-grammar heuristic
@@ -3700,6 +3882,7 @@ def validate(
     # reported a confident 0 -- the silent-default shape (CLAUDE.md's
     # `el.get("id")` row). Use `Report.errors`, which cannot miss this way.
     already = check_required_attrs(mod_dir, config, report)
+    check_lua_scope(mod_dir, report)
     if not update:
         # Discloses what is STILL not checked now that the cheap half has run.
         check_script_validation_scope(mod_dir, config, report)
@@ -3725,7 +3908,8 @@ def validate(
             report.notes.append(
                 "--xsd-fast: skipped the compiled-schema pass (~100-122s). The "
                 "required-attribute class is COMPLETE FOR DIRECT CHILDREN of md/ "
-                "and aiscripts/; what is skipped is the advisory set, the "
+                "and aiscripts/ that are whole scripts, not <diff> patches; what is "
+                "skipped is the advisory set, the "
                 "'element not expected' class, the merged data-file schema pass "
                 "(check_effective_schema), and nested cross-mod script patches, "
                 "which only the compiled pass reaches. See NOT CHECKED above.")

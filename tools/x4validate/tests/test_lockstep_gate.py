@@ -394,3 +394,72 @@ def test_a_tree_absent_SHIPPED_mod_is_judged_not_passed_over_for_X4_MODS(
         "the gate passed a repo whose SHIPPED mod half disagrees, because the "
         "working tree was consulted to decide which repository to judge (rc=%s)" % rc)
     assert "__OLD_STALE_NAME" in err or "MISMATCH" in err, err
+
+
+# --- the Lua that WRITES the global is the third spelling of the name -------------
+
+def _commit_lua(tmp_path, var):
+    ui = tmp_path / "dev" / "someprobe" / "ui"
+    ui.mkdir()
+    (ui / "probe.lua").write_text(
+        f"-- __x4live_dump = documented here\nlocal function emit(p)\n    {var} = p\nend\n",
+        encoding="utf-8")
+    _commit(tmp_path / "dev", "writer")
+
+
+def test_a_committed_Lua_writer_of_another_global_is_a_MISMATCH(world, tmp_path, capsys):
+    world(mod_committed="__x4live_dump", cli_committed="__x4live_dump")
+    _commit_lua(tmp_path, "__renamed_dump")
+    assert ls.main() == 1
+    assert "no committed Lua" in capsys.readouterr().err
+
+
+def test_a_committed_Lua_writer_of_the_same_global_agrees(world, tmp_path):
+    world(mod_committed="__x4live_dump", cli_committed="__x4live_dump")
+    _commit_lua(tmp_path, "__x4live_dump")
+    assert ls.main() == 0
+
+
+def test_a_STAGED_deletion_does_not_hide_the_committed_declaration(tmp_path):
+    """HEAD is what ships; the index is not."""
+    repo = _mkrepo(tmp_path / "r", {"mods/probeA/ui.xml": UI % "__x4live_dump",
+                                    "mods/probeB/ui.xml": UI % "__OLD_STALE_NAME"})
+    subprocess.run(["git", "-C", str(repo), "rm", "-q", "mods/probeB/ui.xml"], check=True)
+    rels, listed = ls.candidate_ui_rels(repo, repo / "mods")
+    assert listed and "mods/probeB/ui.xml" in rels, rels
+
+
+def test_a_declaration_is_found_whatever_its_attribute_order(world, tmp_path):
+    world(mod_committed="__x4live_dump", cli_committed="__x4live_dump")
+    d = tmp_path / "dev" / "someprobe"
+    (d / "ui.xml").write_text(
+        '<addon><savedvariable name="__x4live_dump" storage="userdata"/>'
+        '<savedvariable storage="userdata" name="__OLD_STALE_NAME"/></addon>', encoding="utf-8")
+    _commit(tmp_path / "dev", "second declaration")
+    assert ls.main() == 1
+
+
+def test_one_renamed_assignment_beside_a_right_one_is_a_MISMATCH(world, tmp_path, capsys):
+    """The shipped probe writes its variable in two branches; each is a dump on its own."""
+    world(mod_committed="__x4live_dump", cli_committed="__x4live_dump")
+    _commit_lua(tmp_path, "__x4live_dump = nil\n    __renamed_dump")
+    assert ls.main() == 1
+    assert "__renamed_dump" in capsys.readouterr().err
+
+
+def test_a_metatable_field_in_another_file_is_not_a_saved_variable(world, tmp_path):
+    world(mod_committed="__x4live_dump", cli_committed="__x4live_dump")
+    _commit_lua(tmp_path, "__x4live_dump")
+    (tmp_path / "dev" / "someprobe" / "ui" / "other.lua").write_text("local t = {\n  __index = true,\n}\n", encoding="utf-8")
+    _commit(tmp_path / "dev", "helper")
+    assert ls.main() == 0
+
+
+def test_Lua_files_that_cannot_be_listed_are_a_refusal_not_a_mod_without_Lua(world, tmp_path, monkeypatch):
+    world(mod_committed="__x4live_dump", cli_committed="__x4live_dump")
+    _commit_lua(tmp_path, "__renamed_dump")
+    monkeypatch.setattr(ls, "lua_writers", lambda *a, _real=ls.lua_writers: (
+        monkeypatch.setattr(ls, "committed_files", lambda repo: None), _real(*a))[1])
+    with pytest.raises(SystemExit) as stop:
+        ls.main()
+    assert stop.value.code == 2

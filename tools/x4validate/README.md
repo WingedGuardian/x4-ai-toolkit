@@ -92,7 +92,7 @@ uv run x4validate <mod> --debug path\to\debug.txt                    # correlate
 ### `x4debug` — the engine's verdict, bucketed and compared to ours
 
 ```sh
-uv run x4debug triage                      # bucket + attribute EVERY [=ERROR=] line
+uv run x4debug triage                      # bucket every [=ERROR=] line, name the entities
 uv run x4debug crosscheck <deployed-mod>   # per-item diff: engine-skipped ops vs our predictions
 uv run x4debug baseline                    # archive the log with a content fingerprint
 ```
@@ -200,7 +200,7 @@ closes the pipe.
 `--owner` and `--macro` globs (case-insensitive, comma-separated) and grouped by `--by` keys: `macro`,
 `owner`, `class`, `parent-class`, `parent-macro`, `station-macro`. A component without `owner=` takes
 its nearest ancestor component's. The parent is the nearest ancestor of `--parent-class` (default
-`station,ship_*`; `@module` = the station-module classes), searched up to the component's own station
+`station,ship_*`; `@module` = the station-module classes, for `--class` too), searched up to the component's own station
 or ship, so a docked ship's turret belongs to the ship (`--parent-anywhere` lifts that). Every run
 prints components seen and matched, those with no `class=` or `macro=`, and the decompressed bytes
 read; no match exits 1 with that count. `--json` gives schema `x4save.census/1`. `x4save census
@@ -453,7 +453,7 @@ counts are not comparable across that boundary — and its rows must sum to the 
 with the unclassified row printed **even when zero**. A row that appears only when non-zero
 teaches you to read its absence as "nothing there" rather than "not measured".
 
-`crosscheck` reports three buckets, never two totals. `observed-not-predicted` is a
+`crosscheck` reports three buckets, never two totals, and lists `silent="true"` ops apart (the engine never logs them). `observed-not-predicted` is a
 **validator blind spot**, and is the reason the command exists: it is what found that a
 diff's ops apply in order to a mutating tree (see `docs/BLIND-SPOTS.md`).
 

@@ -355,3 +355,43 @@ def test_the_canary_names_a_settings_file_that_sets_it(sandbox):
     out = run()
     assert "X4_GUARD is set in a Claude Code settings env block" in out
     assert "settings.json" in out and "off" not in out.split("File(s):", 1)[1]   # paths, no value
+
+
+CP1252 = b'{"note": "caf\xe9"}'
+
+
+@needs_bash
+@pytest.mark.parametrize("unread", [CP1252, '{"note": 1}'.encode("utf-16")])
+def test_a_settings_file_that_is_not_utf8_does_not_hide_a_later_one(sandbox, unread):
+    tmp, tk, env, s = sandbox
+    later = s.with_name("settings.local.json")
+    s.write_bytes(unread)
+    later.write_text(json.dumps(ON), encoding="utf-8")
+    out = _scan_report(tmp, tk, env)
+    named = out.split("X4_GUARD is set in a Claude Code settings env block", 1)
+    assert len(named) == 2 and str(later.name) in named[1], out
+    assert "could not be read as UTF-8" in out and "settings.json" in out, out
+
+
+@needs_bash
+def test_a_settings_file_that_is_not_utf8_but_sets_the_key_is_named(sandbox):
+    """The host reads such a file with the bad bytes replaced, so the key in it still works."""
+    tmp, tk, env, s = sandbox
+    s.write_bytes(b'{"note": "caf\xe9", "env": {"X4_GUARD": "off"}}')
+    assert "X4_GUARD is set in a Claude Code settings env block" in _scan_report(tmp, tk, env)
+
+
+@needs_bash
+def test_a_settings_scan_that_fails_is_disclosed(sandbox):
+    tmp, tk, env, s = sandbox
+    hooks = tmp / "hooks"
+    shutil.copytree(HOOKS, hooks, ignore=shutil.ignore_patterns("__pycache__"))
+    assert "NOT checked for X4_GUARD" not in _scan_report(tmp, tk, env, hooks)
+    (hooks / "settings_guard.py").write_text("raise SystemExit(9)\n", encoding="utf-8")
+    assert "NOT checked for X4_GUARD" in _scan_report(tmp, tk, env, hooks)
+
+
+def _scan_report(tmp, tk, env, hooks=HOOKS):
+    env = dict(env, CLAUDE_PROJECT_DIR=str(tk), HOME=str(tmp / "home"))
+    return subprocess.run([BASH, str(hooks / "session-canary.sh")], capture_output=True, env=env,
+                          timeout=120).stdout.decode("utf-8", "replace")

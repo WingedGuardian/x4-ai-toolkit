@@ -17,7 +17,9 @@ from . import _scan
 PATTERNS = [
     (re.compile(r"Lua_Loader\.Load"),
      "SirNukes Lua_Loader is DEAD on 9.0 — load UI Lua natively via ui.xml + call ModLua.init() yourself"),
-    (re.compile(r"raise_lua_event\s+name=\s*['\"]?Lua_Loader"),
+    # Two quotes: an MD event name is a string expression, name="'Lua_Loader...'". The Load
+    # call has its own rule above.
+    (re.compile(r"raise_lua_event\s+name=\s*['\"]{0,2}Lua_Loader(?!\.Load)"),
      "Lua_Loader event no longer fires on 9.0 — use the native ui.xml load path"),
     (re.compile(r"\.keys\.list\.clone"),
      "deprecated on 9.0 — use .keys.list (the .clone is gone)"),

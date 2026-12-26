@@ -203,6 +203,21 @@ def test_claims_audit_REFUSES_a_missing_claims_file_rather_than_passing(tmp_path
     assert "REFUSING" in r.stderr, r.stderr[-400:]
 
 
+@pytest.mark.parametrize("gate, setting", [
+    ("update_corpus.py", "X4_REFERENCE"), ("obtainability_audit.py", "X4_REFERENCE"),
+    ("cross_tool.py", "X4_REFERENCE"), ("claims_audit.py", "X4_REGISTRY")])
+def test_an_UNCONFIGURED_gate_exits_2_and_names_the_setting(tmp_path, gate, setting):
+    """rc 1 is what run-gates.sh counts as a failed gate; a missing setting is not one."""
+    cfg = tmp_path / "empty.env"
+    cfg.write_text("", encoding="utf-8")
+    blank = dict.fromkeys(("X4_TOOLKIT", "X4_GAME", "X4_REFERENCE", "X4_MODS", "X4_EXTENSIONS",
+                           "X4_PROFILE", "X4_REGISTRY", "X4_EFFECTIVE_DB"), "")
+    r = _run_gate(gate, env_extra={**blank, "X4_CONFIG": str(cfg)})
+    assert "Traceback" not in r.stderr, r.stderr[-400:]
+    assert r.returncode == 2, (r.returncode, r.stdout[-300:], r.stderr[-300:])
+    assert setting in r.stderr, r.stderr[-400:]
+
+
 def test_consistency_audit_REFUSES_when_it_cross_checked_NOTHING():
     """`--samples=0` is the cheapest reachable form; the same state arises whenever
     every sampled value has no merged counterpart (`if merged is None: continue`,
@@ -298,8 +313,8 @@ REFUSAL_ONLY = {
                "of the gates that import it",
     "regress.py": "DELIBERATELY advisory, and says so in its own words: 'there is no "
                   "baseline here to regress against, so per-mod error counts are a "
-                  "report rather than a verdict'. Its one real failure mode is "
-                  "examining zero mods, which is rc 2. Giving it an rc 1 would mean "
+                  "report rather than a verdict'. It refuses (rc 2) when it "
+                  "examined zero mods or a named mod is not installed. Giving it an rc 1 would mean "
                   "inventing the baseline it says it does not have.",
 }
 

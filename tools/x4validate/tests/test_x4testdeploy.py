@@ -7,7 +7,7 @@ from contextlib import contextmanager
 import pytest
 
 from x4validate import _paths, _x4runcli, _x4runqueue, _x4testdeploy, _x4testplan
-from x4validate._x4run import CycleReport, StateStore
+from x4validate._x4run import CloseReport, CycleReport, StateStore
 
 
 def write(path, data):
@@ -101,6 +101,45 @@ def test_cli_refusal_restores_planned_paths_and_preserves_peer(demo, monkeypatch
     assert (journal / "deployment-finished.json").is_file()
     assert not (store.folder / "test-context.json").exists()
     assert calls
+
+
+@pytest.mark.parametrize("failure", ["conflict", "lost turn"])
+def test_a_failed_restore_after_a_finished_run_keeps_the_report_and_exits_1(
+        demo, monkeypatch, capsys, failure):
+    """Exit 2 means nothing was started. Here the game ran and the test files are still live."""
+    game, store, args, _, _, current, _, _ = demo
+
+    def cycle(*args, test_context, **kwargs):
+        if failure == "conflict":
+            current.write_bytes(b"another session's edit")
+        else:
+            def lost():
+                raise ValueError("verified queue turn changed")
+            test_context.assert_turn = lost
+        return CycleReport(True, True, 0, CloseReport(True, "window-close", (), ()),
+                           ("synthetic finished run",), True)
+
+    monkeypatch.setattr(_x4runcli, "run_cycle", cycle)
+    assert _x4runcli.main(args, store=store, game_root=game) == 1
+    captured = capsys.readouterr()
+    assert "synthetic finished run" in captured.out and "command exit code: 0" in captured.out
+    assert "refused" not in captured.err, captured.err
+    assert "NOT restored" in captured.err and "x4run context recover" in captured.err
+    assert (store.folder / "test-context.json").exists()
+
+
+def test_a_failed_restore_after_a_failed_run_reports_both(demo, monkeypatch, capsys):
+    game, store, args, _, _, current, _, _ = demo
+
+    def cycle(*args, **kwargs):
+        current.write_bytes(b"another session's edit")
+        raise ValueError("synthetic preflight refusal")
+
+    monkeypatch.setattr(_x4runcli, "run_cycle", cycle)
+    assert _x4runcli.main(args, store=store, game_root=game) == 1
+    err = capsys.readouterr().err
+    assert "synthetic preflight refusal" in err
+    assert "NOT restored" in err and "x4run context recover" in err
 
 
 def test_recovery_finishes_an_interrupted_cleanable_deployment(demo, monkeypatch):

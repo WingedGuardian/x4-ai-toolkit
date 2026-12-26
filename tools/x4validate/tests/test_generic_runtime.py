@@ -215,12 +215,12 @@ def test_H1_bulk_in_place_restore_refuses_a_caller_named_transcript(tmp_path):
         env.pop(name, None)
     transcript = root / "human.jsonl"
     args = ["save-restore", transaction, "--in-place", "--host", "claude", "--session-id", "s"]
-    def run(arguments):
+    def run(arguments, status=0):
         completed = subprocess.run([sys.executable, "-B", str(root / "tools/agent-harness.py"), *arguments],
                                    capture_output=True, env=env, timeout=45)
-        assert completed.returncode == 0, completed.stderr
+        assert completed.returncode == status, completed.stderr
         return json.loads(completed.stdout)
-    refused = run(args)
+    refused = run(args, status=2)               # nothing was restored, so the command did not succeed
     assert refused["decision"] == "deny", refused
     grant = next(line for line in refused["reason"].splitlines() if line.startswith(approval.KEY + " "))
     scope = json.loads(grant[len(approval.KEY) + 1:])
@@ -231,7 +231,7 @@ def test_H1_bulk_in_place_restore_refuses_a_caller_named_transcript(tmp_path):
         json.dumps(forged_args).encode("utf-8")).hexdigest()
     transcript.write_text(json.dumps({"type": "user", "origin": {"kind": "human"}, "sessionId": "s",
                                       "message": {"role": "user", "content": approval.KEY + " " + json.dumps(scope)}}))
-    forged = run(forged_args)
+    forged = run(forged_args, status=2)
     assert forged["decision"] == "deny" and "--transcript is refused" in forged["reason"], forged
     assert all(member.read_bytes() == b"current" for member in members)
     checked = run(["check", "--transcript", str(transcript)])
@@ -279,3 +279,95 @@ def test_K6_a_shell_action_without_cwd_never_borrows_the_entry_process_directory
     assert reply["result"]["preservation"] == "verified" and reply["transactions"], reply
     reply = check(dict(shell, command="echo hello"))
     assert reply["result"]["decision"] == "allow", reply
+
+
+@pytest.fixture
+def entry(tmp_path):
+    """The installed entry with fixture roots: (run(argv, action) -> (exit status, JSON), the fixture folder)."""
+    root = tmp_path / "toolkit"
+    for rel in ("tools/x4_harness", "tools/modding_harness"):
+        shutil.copytree(REPO / rel, root / rel, ignore=shutil.ignore_patterns("__pycache__"))
+    shutil.copy2(REPO / "tools/agent-harness.py", root / "tools/agent-harness.py")
+    config = root / ".modding-agent-harness/config.json"
+    config.parent.mkdir()
+    config.write_text(json.dumps({"save_reserve_bytes": 0}))
+    for folder in ("reference/libraries", "work", "profile/save", "game"):
+        (tmp_path / folder).mkdir(parents=True)
+    (tmp_path / "reference/libraries/wares.xml").write_text("<a/>\n", encoding="utf-8")
+    env = dict(os.environ, X4_TOOLKIT=str(root), X4_PROFILE=str(tmp_path / "profile"),
+               X4_SAVES=str(tmp_path / "profile/save"), X4_CONFIG="/nonexistent", X4_GAME=str(tmp_path / "game"),
+               X4_REFERENCE=str(tmp_path / "reference"), X4_MODS=str(tmp_path / "work"))
+    for name in ("X4_GUARD", "X4_GUARD_CHECK", "X4_BASH"):
+        env.pop(name, None)
+
+    def run(argv, action=None):
+        done = subprocess.run([sys.executable, "-B", str(root / "tools/agent-harness.py"), *argv],
+                              input=json.dumps(action).encode() if action else None, env=env,
+                              capture_output=True, timeout=60)
+        return done.returncode, json.loads(done.stdout)
+    return run, tmp_path
+
+
+def _shell_action(cwd, command, shell="bash"):
+    return {"api_version": 1, "host": "future-coder", "tool": "shell", "surface": "shell", "cwd": str(cwd),
+            "shell": shell, "session_id": "s", "command": command}
+
+
+def _patch(header, body=""):
+    return "*** Begin Patch\n" + header + "\n" + body + "*** End Patch"
+
+
+@pytest.mark.parametrize("operation,body", [("Delete", ""), ("Add", "+x\n")])
+@pytest.mark.parametrize("form", ["heredoc", "codex argument", "after cd"])
+def test_a_patch_run_through_the_shell_is_judged_by_the_files_it_changes(entry, operation, body, form):
+    run, base = entry
+
+    def command(folder):
+        name = "wares.xml" if operation == "Delete" else "new.xml"
+        if form == "after cd":
+            return "cd '%s' && apply_patch <<'EOF'\n%s\nEOF" % (folder.as_posix(), _patch(f"*** {operation} File: {name}", body))
+        text = _patch(f"*** {operation} File: {(folder / name).as_posix()}", body)
+        return ("apply_patch <<'EOF'\n%s\nEOF" if form == "heredoc" else "codex --codex-run-as-apply-patch '%s'") % text
+
+    _, reply = run(["check"], _shell_action(base / "work", command(base / "reference/libraries")))
+    assert reply["result"]["decision"] == "deny" and reply["result"]["evaluation"] == "evaluated", reply
+    _, reply = run(["check"], _shell_action(base / "work", command(base / "work")))
+    assert reply["result"]["decision"] == "allow", reply
+
+
+def test_a_shell_patch_that_cannot_be_read_is_refused_with_its_reason(entry):
+    run, base = entry
+    _, reply = run(["check"], _shell_action(base / "work", "apply_patch"))
+    assert reply["result"]["decision"] == "deny" and "patch could not be read" in reply["result"]["reason"], reply
+    _, reply = run(["check"], _shell_action(base / "work", "echo apply_patch"))
+    assert reply["result"]["decision"] == "allow", reply
+
+
+@pytest.mark.parametrize("backup_id", ["0" * 64, "not-an-id"])
+@pytest.mark.parametrize("in_place", [False, True])
+def test_a_save_restore_that_failed_exits_nonzero_and_says_why(entry, backup_id, in_place):
+    run, base = entry
+    target = ["--in-place"] if in_place else ["--to", str(base / "recovered")]
+    status, reply = run(["save-restore", backup_id, *target])
+    assert status == 2 and reply["result"]["decision"] == "deny", reply
+    name, _, detail = reply["result"]["reason"].removeprefix("generic X4 entry failed: ").partition(": ")
+    assert name.endswith("Error") and detail, reply
+    assert not (base / "recovered").exists()
+
+
+def test_a_refused_in_place_restore_exits_nonzero_and_a_successful_one_zero(entry):
+    run, base = entry
+    saves = [base / "profile/save" / f"save_00{i}.xml.gz" for i in range(3)]
+    for save in saves:
+        save.write_bytes(b"original")
+    action = dict(_shell_action(base / "work", ""), tool="edit", surface="files", operations=["write"])
+    del action["shell"], action["command"]
+    backups = []
+    for save in saves:
+        status, reply = run(["check"], dict(action, paths=[str(save)]))
+        assert status == 0
+        backups += reply["transactions"]
+    status, _ = run(["save-restore", backups[0], "--in-place"])
+    assert status == 0
+    status, reply = run(["save-restore", backups[0], "--in-place", "--transcript", str(base / "typed.jsonl")])
+    assert status == 2 and "--transcript is refused" in reply["reason"], reply

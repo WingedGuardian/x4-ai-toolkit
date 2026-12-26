@@ -82,9 +82,26 @@ R="${ROOT//"$BS"//}"
 # a hook (Claude Code ships it as a shell function). So the PATTERN that ignores the root
 # decides (`-v`): a directory-only pattern (`build/`) leaves the children visible; one whose
 # last component matches ANY name (`*`) hides them. Anything else -- a pattern naming the root
-# itself (`ext*`) -- cannot hide children, so it does not fire. COST: the plain `-q` test runs
-# first, in no subshell, so a root that is NOT ignored -- nearly every search -- still pays one
-# process; only an ignored root pays the second (`-v`, captured).
+# itself (`ext*`) -- cannot hide children, so it does not fire. Neither can a pattern with a slash
+# before its last component (`/*`, `_reports/*`): git anchors it to its .gitignore's folder, and `*`
+# never crosses a slash, so it matches at ONE depth, the root's own or above it. Only `**` reaches
+# further down. MEASURED: rg --files below a `_reports/*`-ignored folder -> 58 of 58 files.
+# COST: the plain `-q` test runs first, in no subshell, so a root that is NOT ignored -- nearly
+# every search -- still pays one process; only an ignored root pays the second (`-v`, captured).
+# git names only the OUTERMOST ignored folder's pattern. A .gitignore at the root or in a folder between
+# may still hide everything (a virtual environment or a test cache holds one with `*`).
+hides_all_names() {
+  local d="$R" line
+  while :; do
+    if [ -f "$d/.gitignore" ]; then
+      while IFS= read -r line || [ -n "$line" ]; do
+        case "${line%$'\r'}" in '*'|'**'|'/**'|'**/*') return 0 ;; esac
+      done < "$d/.gitignore"
+    fi
+    [ -e "$d/.git" ] || [ "$d" = "${d%/*}" ] && return 1
+    d="${d%/*}"
+  done
+}
 _ign=""
 if [ -n "$R" ] && [ -d "$R" ] && git -C "$R" check-ignore -q -- "$R" 2>/dev/null; then
   _ign="$(git -C "$R" check-ignore -v -- "$R" 2>/dev/null)" || _ign=""
@@ -93,12 +110,13 @@ if [ -n "$_ign" ]; then
   _pat="${_ign%%$'\t'*}"
   [[ "$_pat" =~ :[0-9]+:(.*)$ ]] && _pat="${BASH_REMATCH[1]}" || _pat=""
   case "$_pat" in
-    ''|*/) _ign="" ;;                              # unreadable, or directory-only: children visible
-    *)
-      _pat="${_pat##*/}"                           # its last component, the part a CHILD is matched by
-      # shellcheck disable=SC2254 -- the pattern IS a glob, deliberately unquoted
-      case "x4-any-child-name" in $_pat) ;; *) _ign="" ;; esac ;;
+    *'**'*) ;;                                     # may reach any depth: its last component decides
+    ''|*/*) _ign="" ;;                             # unreadable, directory-only, or one depth: children visible
   esac
+  _pat="${_pat##*/}"                               # its last component, the part a CHILD is matched by
+  # shellcheck disable=SC2254 -- the pattern IS a glob, deliberately unquoted
+  case "x4-any-child-name" in $_pat) ;; *) _ign="" ;; esac
+  [ -z "$_ign" ] && hides_all_names && _ign="own .gitignore"
 fi
 if [ -n "$_ign" ]; then
   if [ "$TOOL" = "Grep" ]; then
@@ -131,24 +149,25 @@ ign_note() {
 }
 
 # NO PATH AT ALL is the BROADEST search, not the narrowest. Grep/Glob without `path`
-# search the cwd -- and the cwd for this project IS the game root, a strict superset
-# of extensions/. This exited silently while a narrower search rooted INSIDE
-# extensions/ advised, so coverage was inverted with respect to breadth. MEASURED over
-# 26 transcripts / 397 Grep+Glob calls: 6 no-path and 4 above-extensions, all
-# unguarded, against 15 that fired.
-if [ -z "$FP" ]; then
-  advise "$(ign_note)PARTIAL ANSWER: this search names no path, so it runs from the working directory -- which here contains the whole extensions/ folder. A text search reads LOOSE files only, so mods shipping .cat archives are invisible and a 'no matches' means 'not found in the loose subset', NOT 'absent'. Use _scan.iter_corpus_xml (packed-inclusive) for a corpus sweep, or confirm you want the loose-only view."
-fi
+# search the cwd, which in a game-root session is a strict superset of extensions/.
+# The payload's cwd is judged below as a named path is; only a payload without one keeps
+# the warning, since nothing then says the mods are out of reach. This exited silently
+# while a narrower search rooted INSIDE extensions/ advised, so coverage was inverted with
+# respect to breadth. MEASURED over 26 transcripts / 397 Grep+Glob calls: 6 no-path and
+# 4 above-extensions, all unguarded, against 15 that fired.
+NO_PATH="PARTIAL ANSWER: this search names no path, so it runs from the working directory -- which here contains the whole extensions/ folder. A text search reads LOOSE files only, so mods shipping .cat archives are invisible and a 'no matches' means 'not found in the loose subset', NOT 'absent'. Use _scan.iter_corpus_xml (packed-inclusive) for a corpus sweep, or confirm you want the loose-only view."
+[ -z "$ROOT" ] && advise "$(ign_note)$NO_PATH"
 
 # Pure-string prefilter first: the overwhelming majority of searches are nowhere near the
 # game folder, and they must not pay for a filesystem probe.
-nFP="$(x4_norm "$FP")"; nFP="${nFP%/}"
+nFP="$(x4_norm "$ROOT")"; nFP="${nFP%/}"
 nEXT="$(x4_norm "$X4_EXTENSIONS")"; nEXT="${nEXT%/}"
 # A search root that CONTAINS extensions/ (the game root, or any ancestor) covers a
 # strict superset of it -- including every packed mod -- and was exiting silently
 # while the subset advised.
 case "$nEXT" in
   "$nFP"/*)
+    [ -z "$FP" ] && advise "$(ign_note)$NO_PATH"
     advise "$(ign_note)PARTIAL ANSWER: this search is rooted ABOVE the extensions/ folder, so it covers every installed mod -- and a text search reads LOOSE files only. Mods shipping .cat archives are invisible to it, so a 'no matches' here means 'not found in the loose subset', NOT 'absent'. Use _scan.iter_corpus_xml (packed-inclusive) for a corpus sweep, or confirm you want the loose-only view."
     ;;
 esac
@@ -157,8 +176,7 @@ case "$nFP" in
   *) exit 0 ;;
 esac
 
-F="${FP//"$BS"//}"
-[ -d "$F" ] || exit 0            # a single file is not a survey
+[ -d "$R" ] || exit 0            # a single file is not a survey
 
 if [ "$nFP" = "$nEXT" ]; then
   advise "PARTIAL ANSWER: a search rooted at the whole extensions/ folder reads LOOSE files only. Mods that ship .cat archives are invisible to it, so a 'no matches' here means 'not found in the loose subset', NOT 'absent'. Use _scan.iter_corpus_xml (packed-inclusive) for a corpus sweep, or confirm you want the loose-only view."

@@ -843,7 +843,10 @@ jobs:
           # Ubuntu +18: 11 Codex adapter mutations, 4 launcher, 2 installer junctions, 1 driver.
           # Windows +1: POSIX launcher. Preserve three slots of slack on Ubuntu.
           # Reconcile per-test skips on the exact 4.3.1 qualification run.
-          X4_MAX_SKIPS: ${{ matrix.os == 'ubuntu-latest' && '521' || '100' }}
+          # 2026-12-25 (toolkit audit fixes): DERIVED from the new tests' parametrisation. Ubuntu +17, all `ps51` cases
+          # (Windows PowerShell 5.1): test_installer_refuses_before_writing 9, relative_paths 4, non_ascii_text 2,
+          # source_without_agents 2. Windows unchanged. 521 + 17 = 538. Reconcile on the first run.
+          X4_MAX_SKIPS: ${{ matrix.os == 'ubuntu-latest' && '538' || '100' }}
           # No .pyc from CI: a stale cache cannot then masquerade as the source.
           PYTHONDONTWRITEBYTECODE: '1'
         # --extra geometry (4.0.1): without it test_geometry*.py skip whole, and the x4similar
@@ -1013,6 +1016,9 @@ jobs:
     # guarded update 6, update 14, Codex mutations 11, launcher 4, installer junctions 2, driver 1.
     # Maintenance sources, Git metadata, or Windows are absent from this installed Ubuntu lane.
     # Expected 1218, upper bound 1221. Reconcile per-test skips on the exact qualification run.
+    # 2026-12-25 (toolkit audit fixes): +50. READ per test in a reduced copy on Windows, 40 = REPO-ONLY 31 (installer
+    # tests 21, test_mutate_mod_lua 7, test_no_detached_launch_mutants 2, workflow scan 1) and test_livedialogport 9
+    # (no capture extra); DERIVED 10 more `ps51` cases that only skip off Windows. 1221 + 50 = 1271.
     runs-on: ubuntu-latest
     timeout-minutes: 120
     steps:
@@ -1097,7 +1103,7 @@ jobs:
           python3 .github/scripts/installed_suite_verdict.py \
             --junit "$RUNNER_TEMP/installed-suite.xml" \
             --root "$RUNNER_TEMP/installed-toolkit" \
-            --min-tests 6000 --min-passed 5300 --max-skips 1221
+            --min-tests 6000 --min-passed 5300 --max-skips 1271
 
   hook-mutation:
     name: hook mutation (${{ matrix.os }}, shard ${{ matrix.shard }}/8)

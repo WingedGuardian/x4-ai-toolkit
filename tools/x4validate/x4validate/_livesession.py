@@ -1,4 +1,4 @@
-"""Host load identity; unwired foundation, not native persistence attestation.
+"""Host load identity for live automation and the x4run save load; not native persistence attestation.
 
 The public MD provider must invalidate its nonce on EVERY load before accepting
 requests. UI reload alone resumes it. A private fixture provider cannot substitute

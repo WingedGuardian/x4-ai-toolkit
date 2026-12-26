@@ -942,6 +942,13 @@ def main(argv=None) -> int:
             print("  were never enumerated, so they are absent from both counts above:")
             for c in catalogs[:15]:
                 print(f"    - {c}")
+        failed = cov.get("failed_documents") or []
+        if failed:
+            print(f"  {len(failed)} document(s) the builder could not produce are in neither count:")
+            for c in failed[:15]:
+                print(f"    - {c}")
+            if len(failed) > 15:
+                print(f"    ... and {len(failed) - 15} more")
         return 4
 
     # Coverage is satisfied — the build indexed what it claimed. Currency is a

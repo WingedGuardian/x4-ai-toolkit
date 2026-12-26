@@ -511,9 +511,24 @@ def recover() -> int:
     state = json.loads(MARKER.read_text(encoding="utf-8"))
     print(f"recovering from a probe that did not finish (pid {state.get('pid')}):")
     changed = restore_all()
-    for name in targets_in_play():
-        mark = "RESTORED (was mutated)" if name in changed else "already clean"
+    recorded = state.get("targets", {})
+    # restore_all skips a target whose saved copy is gone, so the hash taken before the
+    # first mutation decides whether a file is clean, not the absence of a restore.
+    wrong = sorted(n for n, sha in recorded.items()
+                   if not (PKG / n).is_file() or _sha(PKG / n) != sha)
+    for name in sorted({*targets_in_play(), *recorded}):
+        mark = ("NOT RECOVERED" if name in wrong
+                else "RESTORED (was mutated)" if name in changed
+                else "already clean" if name in recorded else "not touched by that run")
         print(f"  {name:<16} {mark}")
+    if wrong:
+        print(f"NOT RECOVERED: {', '.join(wrong)} differ(s) from the bytes recorded before the "
+              f"probe started, and no good saved copy is left in {PRISTINE.name}. Restore "
+              "from version control, then run --recover again. A file that had uncommitted "
+              "edits before the probe will never match its committed version: check it by "
+              f"hand, then delete {MARKER}. The marker is kept.",
+              file=sys.stderr)
+        return 1
     clear_marker()
     print("tree is clean. Re-run the probe when ready.")
     return 0

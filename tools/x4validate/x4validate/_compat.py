@@ -7,7 +7,8 @@ actual merge semantics:
 
 - ``libraries/`` ``index/`` ``t/`` are additively UNIONED by ``@id``/``@name`` — two
   mods co-existing there is normal; only two mods defining the SAME key collide
-  (UNION-KEY: later load-order wins).
+  (UNION-KEY: the later complete file wins; an ``<add>`` leaves two copies, and
+  which one survives is not measured).
 - Everywhere else, a mod's ``<diff>`` ops resolve to concrete nodes; two mods
   resolving to the same node where at least one replaces/removes it is a HARD
   collision (later wins, the earlier effect is lost or compounded). Two mods only
@@ -103,7 +104,8 @@ class Collision:
                     node, a later writer if another mod re-adds it first.
                     Covers the SAME node only; an edit INSIDE a node removed
                     earlier is `CompatReport.removed_first`, not a row
-        UNION-KEY       the mod that defines the surviving registry entry
+        UNION-KEY       the mod that defines the surviving registry entry;
+                        ``None`` when an ``<add>`` put a second copy beside it
         SUBTREE         ``None`` — `winner` was the WIPER, and a later mod may
                         have restored the values (MEASURED: 3 of 148, 2.0%)
         NAME-CLASH      ``None`` — ``index/macros.xml`` decides, not load order
@@ -381,6 +383,11 @@ class CompatReport:
         """Skips that cost a whole file — the clean parts prove nothing about them."""
         return [s for s in self.skipped if s.degraded]
 
+    @property
+    def incomplete(self) -> bool:
+        """True when a file or an op took no part, so a clean result proves nothing."""
+        return bool(self.degraded or self.unresolvable)
+
     def skip(self, what: str, why: str, degraded: bool = False) -> None:
         self.skipped.append(Skipped(what, why, degraded))
 
@@ -608,7 +615,7 @@ def _analyze_vpath(
     add_child_keys: dict[str, dict[str, list[str]]] = {}  # folder -> {parent_id: [childkeys]}
     union_keys: dict[str, set[str]] = {}
     union_roots: dict[str, etree._Element] = {}   # folder -> its full union file (F276)
-    diff_add_doc_keys: dict[str, set[str]] = {}  # folder -> doc-wide added keys (F12)
+    diff_add_doc_keys: dict[str, set[tuple[str, str]]] = {}  # folder -> {(parent id, key)} (F12)
     overriders: list[str] = []
     # Issue #17: nested full copies of a mod-owned macro file, which MERGE.
     merge_copy = (_merge._nested_on_mod(vpath)
@@ -629,6 +636,8 @@ def _analyze_vpath(
     unmatched: dict[str, list[etree._Element]] = defaultdict(list)  # AN-10 candidates
     ops_at: dict[str, dict[str, list[etree._Element]]] = defaultdict(
         lambda: defaultdict(list))                    # folder -> {cid: [ops]} (AN-5)
+    #: Ops kept at their old base target for disclosure only: they changed nothing.
+    no_effect: set[tuple[str, int]] = set()
     ordered = sorted(mod_folders, key=lambda f: rank[f])
 
     read: list[tuple[str, etree._Element]] = []
@@ -647,7 +656,7 @@ def _analyze_vpath(
             if report is not None:
                 report.skip(f"{folder} at {mod_vpath}",
                             f"malformed XML, so this mod took no part in the "
-                            f"comparison: {exc}")
+                            f"comparison: {exc}", degraded=True)
             continue
         except (OSError, ValueError) as exc:
             # M-b (v4.0.0 delta review): the same channel for overlay_root's other refusals
@@ -657,14 +666,14 @@ def _analyze_vpath(
             if report is not None:
                 report.skip(f"{folder} at {mod_vpath}",
                             f"could not be read, so this mod took no part in the "
-                            f"comparison: {exc}")
+                            f"comparison: {exc}", degraded=True)
             continue
         if root is None:
             if report is not None:
                 report.skip(
                     f"{folder} at {mod_vpath}",
                     "the mod lists this file but it could not be read or parsed, so "
-                    "this mod took no part in the comparison")
+                    "this mod took no part in the comparison", degraded=True)
             continue
         read.append((folder, root))
 
@@ -738,7 +747,7 @@ def _analyze_vpath(
                 continue
             node_map: dict[str, list[str]] = defaultdict(list)
             child_map: dict[str, list[str]] = defaultdict(list)
-            doc_keys: set[str] = set()
+            doc_keys: set[tuple[str, str]] = set()
             for idx, op in enumerate(_op_list(root)):
                 if op.tag not in _OPS:
                     continue
@@ -763,15 +772,18 @@ def _analyze_vpath(
                                 _guard_skip_why(op, why))
                 # Document-wide registry keys (F12): the engine's uniqueness is
                 # per-DOCUMENT (WareDB/GroupDB import), but the same-anchor check
-                # below only compares adds under one parent cid — two mods adding
-                # the same ware anchored at DIFFERENT siblings never met. A guarded
+                # below only compares adds at one anchor — two mods adding the same
+                # ware anchored at DIFFERENT siblings never met. The key is held with
+                # its PARENT: one param name in two different jobs is no clash. A guarded
                 # add takes part exactly when its guard does not switch it off
                 # (issue #8: it used to be excluded outright, so a TRUE guard was a
                 # false negative).
                 tracked = traced[(folder, idx)]
                 if op.tag == "add" and (tracked.applied or state == _G_UNEVAL):
+                    parents = [t.rpartition("/")[0] if op.get("pos") in ("before", "after") else t
+                               for t in (tracked.targets or tracked.potential or ())]
                     for k in _added_child_keys(op):
-                        doc_keys.add(k)
+                        doc_keys.update((parent, k) for parent in parents)
                         if note:
                             notes[(folder, k)].append(note)
                 actual_ops[(folder, id(op))] = tracked.applied
@@ -792,6 +804,7 @@ def _analyze_vpath(
                     else:
                         # Keep the old base target solely to disclose an attempted edit
                         # after removal. It never becomes an applied op or a live winner.
+                        no_effect.add((folder, id(op)))
                         old = _resolve_op_targets(base_tree, sel) or []
                         cids = [cid for cid in old if any(
                             (r, i) < (rank[folder], idx) and (cid == removed or cid.startswith(removed + "/"))
@@ -831,7 +844,7 @@ def _analyze_vpath(
                 # display text; keying on it matched production stages of
                 # UNRELATED wares in the measurement).
                 diff_add_doc_keys[folder] = {
-                    k for k in doc_keys
+                    (parent, k) for parent, k in doc_keys
                     if "*" not in k and not _TEXTREF_KEY.search(k)}
         elif is_union and base_tree is not None and root.tag == base_tree.tag:
             union_keys[folder] = _child_keys(root)
@@ -1040,16 +1053,48 @@ def _analyze_vpath(
             + (f"; NOT CHECKED: wildcard expansion of {'; '.join(unchecked_wild)}"
                if unchecked_wild else "") + extra + gnote((f, cid) for f in fs)))
 
+    def attribute_writes(cid: str, per_mod: dict[str, list[str]]) -> dict[str, list[str]] | None:
+        """*per_mod* with each `<add type="@x">` that overwrites a value tagged "set", or
+        None when the mods only supplied this node without overwriting each other.
+
+        Such an add records its attribute as supplied, like an inserted child, but an
+        attribute holds one value: a second one replaces it (as `_merge._do_add` models it)."""
+        element, sep, _attr = cid.rpartition("/@")
+        if not sep or any(t in ("replace", "remove") for nmap in diff_targets.values()
+                          for t in nmap.get(element, ())):
+            return None  # not an attribute, or its element has a row of its own already
+        fs = sorted(per_mod, key=lambda f: rank[f])
+        # The first value is an addition only where the game's file has no such attribute.
+        first_adds = not _resolve_op_targets(base_tree, cid)
+        setters = [f for f in (fs[1:] if first_adds else fs)
+                   if any((op.get("type") or "").startswith("@") for op in ops_at[f][cid])]
+        return {f: ["set"] if f in setters else per_mod[f] for f in fs} if setters else None
+
+    def only_inserts_beside(f: str, cid: str) -> bool:
+        """True when all *f* did at this node is insert siblings next to it, and that
+        applied: a later replace or removal of the node leaves those siblings alone."""
+        return all(op.tag == "add" and op.get("pos") in ("before", "after")
+                   and not (op.get("type") or "").startswith("@")
+                   and actual_ops.get((f, id(op)), False) for op in ops_at[f][cid])
+
     # 1. diff-target node collisions
     node_to_mods: dict[str, dict[str, list[str]]] = defaultdict(dict)
     for folder, nmap in diff_targets.items():
         for cid, tags in nmap.items():
             node_to_mods[cid][folder] = tags
     for cid, per_mod in node_to_mods.items():
+        if any(t in ("replace", "remove") for tags in per_mod.values() for t in tags):
+            beside = [f for f in sorted(per_mod, key=lambda f: rank[f])
+                      if "supply" not in per_mod[f] and only_inserts_beside(f, cid)]
+            per_mod = {f: tags for f, tags in per_mod.items() if f not in beside}
+            if len(beside) >= 2:   # no contest over this node, but the siblings can be duplicates
+                same_parent_adds(cid, beside, "")
         if len(per_mod) < 2:
             continue
         if all(tags == ["supply"] for tags in per_mod.values()):
-            continue  # descendant bookkeeping of an already contested replacement
+            per_mod = attribute_writes(cid, per_mod)
+            if per_mod is None:
+                continue  # descendant bookkeeping of an already contested replacement
         fs = sorted(per_mod, key=lambda f: rank[f])
         # "supply" = this mod ADDED the node (an add, or a replace's new content); it
         # is not an op ON the node. The ops that land on it are the others.
@@ -1110,18 +1155,23 @@ def _analyze_vpath(
     # anchored at different siblings — invisible to both the same-anchor HARD
     # check and the full-file-only comparison here. Keys pass 1 already
     # reported as HARD duplicates are skipped (one finding per fact).
-    key_to_mods: dict[str, list[str]] = defaultdict(list)
-    for source in (union_keys, diff_add_doc_keys):
+    entry_to_mods: dict[tuple[str, str], list[str]] = defaultdict(list)
+    key_to_mods: dict[str, list[str]] = defaultdict(list)   # any parent (guarded-off notes)
+    top = f"/{base_tree.tag}" if base_tree is not None else ""
+    for source in ({f: {(top, k) for k in keys} for f, keys in union_keys.items()},
+                   diff_add_doc_keys):
         for folder, keys in source.items():
             # `keys` is a set, and set iteration order varies between processes
             # (hash randomization). Unsorted, that leaked into key_to_mods'
             # insertion order and out into the report, so two identical runs
             # emitted the same 419 collisions in different orders — enough to
             # make a baseline diff look like a change.
-            for k in sorted(keys):
-                if folder not in key_to_mods[k]:
-                    key_to_mods[k].append(folder)
-    for k, fs_ in sorted(key_to_mods.items()):
+            for entry in sorted(keys):
+                if folder not in entry_to_mods[entry]:
+                    entry_to_mods[entry].append(folder)
+                if folder not in key_to_mods[entry[1]]:
+                    key_to_mods[entry[1]].append(folder)
+    for (parent, k), fs_ in sorted(entry_to_mods.items(), key=lambda kv: (kv[0][1], kv[0][0])):
         if (len(fs_) < 2 or set(fs_) <= hard_dup_keys.get(k, set())
                 or set(fs_) <= one_slot_keys.get(k, set())):
             continue
@@ -1147,10 +1197,16 @@ def _analyze_vpath(
                         f"its texture set could not be enumerated ({why}), so whether its "
                         f"expansion duplicates another mod's {k} expansion is NOT CHECKED")
             continue
+        # A complete file REPLACES an entry it shares; an <add> puts a second copy beside it.
+        two_copies = any((parent, k) in diff_add_doc_keys.get(f, ()) for f in fs[1:])
         collisions.append(Collision(
             vpath, "UNION-KEY", k, fs, winner(fs),
-            f"same registry entry {k} defined by {len(fs)} mods — '{winner(fs)}' wins"
-            + gnote((f, k) for f in fs)))
+            f"same registry entry {k} defined by {len(fs)} mods"
+            + (f" under {_shown_path(final_paths.get(parent, ''), '', parent)}"
+               if parent != top else "")
+            + (f" — an <add> never replaces an existing entry; '{winner(fs)}' loads last -- "
+               "survivor not engine-measured" if two_copies else f" — '{winner(fs)}' wins")
+            + gnote((f, k) for f in fs), winner_qualified=not two_copies))
 
     # 3a. nested full copies that MERGE (issue #17): every child key a copy shares with
     # the owner's document (or an earlier copy) now exists twice, so an un-indexed
@@ -1202,6 +1258,11 @@ def _analyze_vpath(
             vpath, "FULL-OVERRIDE", vpath, fs, winner(fs),
             f"{len(fs)} mods ship a full non-diff file here — '{winner(fs)}' clobbers the rest"))
 
+    def changed_something(f: str, cid: str, *kinds: str) -> bool:
+        """False when every op of *f* on this node (of these *kinds*) matched nothing."""
+        return any((f, id(op)) not in no_effect and (not kinds or op.tag in kinds)
+                   for op in ops_at[f][cid])
+
     # 4. subtree clobbers (F18): _canonical gives an element and its own
     # attribute unrelated ids, so a mod replacing an ELEMENT and a mod patching
     # INSIDE that element never registered as colliding — though the later
@@ -1214,14 +1275,16 @@ def _analyze_vpath(
     # resolves, so it loads after the wipe it would otherwise be a victim of).
     for a, amap in diff_targets.items():
         wipes = [cid for cid, tags in amap.items()
-                 if ("replace" in tags or "remove" in tags) and "/@" not in cid]
+                 if ("replace" in tags or "remove" in tags) and "/@" not in cid
+                 and changed_something(a, cid, "replace", "remove")]
         if not wipes:
             continue
         for b, bmap in diff_targets.items():
             if b == a or rank[a] < rank[b]:
                 continue
             hits = [(w, cb) for w in wipes for cb in bmap if cb.startswith(w + "/")
-                    and not (bmap[cb] == ["supply"] and w in bmap)]
+                    and not (bmap[cb] == ["supply"] and w in bmap)
+                    and changed_something(b, cb)]
             if hits:
                 w0, cb0 = hits[0]
                 # winner is deliberately EMPTY, exactly as NAME-CLASH is: for a
@@ -2622,6 +2685,8 @@ def render(report: CompatReport, show_soft: bool = False) -> str:
         f"x4compat: {report.mods_scanned} mods, {report.files_examined} shared files examined.",
         "Load order (winner = last): the engine's measured order (case-insensitive folders, "
         "dependencies in passes).",
+        "XML files only: Lua, sound, mesh and texture files that several mods ship are never "
+        "compared.",
     ]
     if report.scope_note:
         lines.append(f"Scope: {report.scope_note}")
@@ -2763,7 +2828,8 @@ def render(report: CompatReport, show_soft: bool = False) -> str:
         lines.append("")
     hard = report.hard
     if not hard and not shown_any:
-        lines.append("No HARD / FULL-OVERRIDE / SUBTREE / UNION-KEY collisions found."
+        lines.append("No HARD / FULL-OVERRIDE / SUBTREE / UNION-KEY collisions found in the "
+                     "XML files."
                      + (" (but see NOT CHECKED below — that clean result is partial)"
                         if report.unresolvable or report.skipped else ""))
     if report.skipped:
@@ -2803,9 +2869,10 @@ def render(report: CompatReport, show_soft: bool = False) -> str:
                     if (k := sum(g.also_order_miss for g in report.guarded_off)) else "")
                  + "), "
                  f"{len(report.degraded)} file(s) not analysed.")
-    if report.degraded:
-        lines.append("DEGRADED: some files yielded no comparison — see NOT ANALYSED "
-                     "above. Exit 3.")
+    if report.incomplete:
+        lines.append("DEGRADED: some files or ops took no part in the comparison — see NOT "
+                     "ANALYSED / NOT CHECKED above. "
+                     + ("Exit 1 (collisions were found)." if report.hard else "Exit 3."))
     return "\n".join(lines)
 
 
@@ -3067,7 +3134,7 @@ def main(argv: list[str] | None = None) -> int:
             "candidate_path": report.candidate_path,
             "excluded_copies": report.excluded_copies,
             "scope_note": report.scope_note,
-            "degraded": bool(report.degraded),
+            "degraded": report.incomplete,
         }
         print(json.dumps(payload, indent=2))
     else:
@@ -3078,4 +3145,4 @@ def main(argv: list[str] | None = None) -> int:
     # Findings outrank degradation — you fix what is known broken first.
     if report.hard:
         return 1
-    return 3 if report.degraded else 0
+    return 3 if report.incomplete else 0

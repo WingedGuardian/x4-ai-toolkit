@@ -158,7 +158,8 @@ means re-applying someone else's changes as if they were yours, and reverting th
 across most of the tree.
 
 With a common ancestor each attribute lands in exactly one bucket — author edit, upstream drift,
-converged, or **BOTH-MOVED**, the only rows that are actually a decision. Documents the baseline
+converged, or **BOTH-MOVED**, which is a decision. A file or node that one side edited and the other
+deleted has no second value to compare; those are listed separately and are decisions too. Documents the baseline
 does not contain are *named and excluded*, never guessed at: an attribute present today and absent
 in an old file is upstream **addition** far more often than author deletion, and a two-way diff
 cannot tell those apart. Exit 1 when there is a decision to make, 0 when the port is mechanical.
@@ -192,8 +193,9 @@ mod — in about a second.
 cd tools/basex
 bash build-corpus.sh        # one-off index of every file AS WRITTEN
 bash build-effective.sh     # one-off index of the merged, live tree
-uv run python ask.py attr drag          # every value this attribute takes
-uv run python ask.py refs turret_x --db x4eff   # who references it, in the LIVE tree
+cd ../x4validate            # ask from here: ask.py needs this folder's Python environment
+uv run python ../basex/ask.py attr roomtype              # every value this attribute takes
+uv run python ../basex/ask.py refs turret_x --db x4eff   # who references it, in the LIVE tree
 ```
 
 Use it for the questions a grep cannot answer honestly: *what values does this attribute take across

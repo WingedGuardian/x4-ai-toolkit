@@ -1,8 +1,9 @@
 r"""`x4run` -- start X4 through Steam, run a command, close X4 again (the command line).
 
-THE DRIVER HAS BEEN RUN AGAINST THE REAL GAME ONCE (2026-11-25, menu only, no save loaded):
-treat every result as unverified. Every test drives `main()` with a scripted fake in place of
-the process runner. A loaded world and the terminate step have never run against the game.
+ONLY `--mode load-save` HAS RUN AGAINST THE REAL GAME END TO END (since 2026-12-05; before that,
+one menu-only run on 2026-11-25). `new-game` and the terminate step never have: treat their
+results as unverified. Every test drives `main()` with a scripted fake in place of the process
+runner.
 
 This module is the command line ONLY: argument handling, the approval record's assembly, the
 mapping of outcomes to exit codes and the wording. The logic (preflight, start, the close
@@ -16,7 +17,8 @@ readiness probe; nothing was started, so it is safe to retry once the cause is f
 the output), the game is NOT confirmed closed, an X4.exe is still running (or could not be
 checked) after a `run` whose game closed, or any other failure (including a run whose game
 never became ready, or whose command timed out or could not be started: the game is still
-closed first). A nonzero exit code of the CALLER'S command is reported, never an error of the
+closed first), or temporary test files that could not be restored. A nonzero
+exit code of the CALLER'S command is reported, never an error of the
 driver. `stop` exits 0 once the recorded game closed even if other X4.exe run; `stop` and
 `forget` with no record exit 1 if an X4.exe is running and 2 if that could not be read.
 `status` exits 0, or 2 if the process read failed or the record could not be read.
@@ -94,6 +96,10 @@ NOT_WIRED = "not wired yet: step 3"
 
 class NotWired(RuntimeError):
     """The real readiness probe does not exist yet (build step 3)."""
+
+
+class _RestoreFailed(Exception):
+    """The temporary test files could not be put back; `__cause__` says why."""
 
 
 def stub_ready_probe() -> bool:
@@ -336,6 +342,21 @@ def _failure(exc: BaseException, io: _Io) -> int:
     return 2
 
 
+def _note_active_deployment(store: StateStore, io: _Io) -> None:
+    """Name a test deployment that is still live. A driver that died cannot restore it, and the
+    run record says nothing about it."""
+    from . import _x4testcontext
+
+    marker = store.folder / _x4testcontext.MARKER
+    if not _x4testcontext._exists(marker):
+        return
+    io.say(f"test deployment: STILL ACTIVE (marker {marker}): temporary test files may be live in "
+           "the game or profile folder")
+    first = "close the recorded game with `x4run stop`, then " if store.path.exists() else ""
+    io.say(f"  a run in progress restores it itself. If its driver is gone, {first}run "
+           "`x4run context recover`")
+
+
 def _cmd_status(store: StateStore, run, sleep, io: _Io) -> int:
     rc = 0
     try:
@@ -449,6 +470,7 @@ def _cmd_run(args, command, *, run, sleep, clock, game_root, store, ready_probe,
                                command_timeout_s=args.command_timeout, hold_s=args.hold,
                                protect_saves=True, world_loader=loader, test_context=context)
 
+    report = run_error = None
     try:
         if test_context is not None and plan is None:
             with _x4runqueue.shared_turn(approval, store.path, say=io.say, sleep=sleep):
@@ -482,9 +504,27 @@ def _cmd_run(args, command, *, run, sleep, clock, game_root, store, ready_probe,
                 try:
                     deployment.stage()
                     report = cycle(deployment, world_loader)
+                except BaseException as exc:
+                    run_error = exc
+                    raise
                 finally:
                     if deployment.active and not store.path.exists():
-                        deployment.restore()
+                        try:
+                            deployment.restore()
+                        except (Exception, KeyboardInterrupt) as exc:
+                            raise _RestoreFailed from exc
+    except _RestoreFailed as exc:
+        # Never the "nothing was started, safe to retry" refusal: a run may have finished, and
+        # the temporary files are live either way. What the run did is reported first.
+        if report is not None:
+            io.say(_format_cycle(report, ready_checked=not args.no_ready_check))
+        elif run_error is not None:
+            _failure(run_error, io)
+        cause = exc.__cause__
+        io.err(f"x4run: the temporary test files were NOT restored: {type(cause).__name__}: {cause}")
+        io.err("x4run: they may still be live in the game or profile folder; once the cause is "
+               "fixed, run `x4run context recover`")
+        return 1
     except (Exception, KeyboardInterrupt) as exc:  # every outcome becomes a message and a code
         return _failure(exc, io)
     text = _format_cycle(report, ready_checked=not args.no_ready_check)
@@ -663,6 +703,10 @@ def main(argv: list[str] | None = None, *, run=subprocess.run, sleep=time.sleep,
          clock=time.monotonic, game_root=None, store=None, ready_probe=None, out=None, capture=None,
          test_context=None) -> int:
     """The CLI entry point. Queue-owning Python runners can pass their prepared test context."""
+    try:
+        sys.stdout.reconfigure(encoding="utf-8")
+    except (AttributeError, ValueError):
+        pass  # silent-ok: console encoding shim. It changes how output LOOKS, never what was examined.
     raw = list(sys.argv[1:] if argv is None else argv)
     # The command is everything after the first `--`, split off BEFORE argparse sees it: an
     # `nargs="*"` positional would be matched empty ahead of the options that follow it.
@@ -677,8 +721,15 @@ def main(argv: list[str] | None = None, *, run=subprocess.run, sleep=time.sleep,
             store = StateStore(state_folder())
         except StateFolderError as exc:
             return _failure(exc, io)
-    if args.cmd == "status":
-        return _cmd_status(store, run, sleep, io)
+    if args.cmd in ("status", "stop", "forget"):
+        if args.cmd == "status":
+            rc = _cmd_status(store, run, sleep, io)
+        elif args.cmd == "stop":
+            rc = _cmd_stop(args, run=run, sleep=sleep, clock=clock, store=store, io=io)
+        else:
+            rc = _cmd_forget(run=run, sleep=sleep, store=store, io=io)
+        _note_active_deployment(store, io)
+        return rc
     if args.cmd == "context":
         return _cmd_context(args, game_root, store, sleep, io)
     if args.cmd == "run":
@@ -686,11 +737,7 @@ def main(argv: list[str] | None = None, *, run=subprocess.run, sleep=time.sleep,
                         store=store, ready_probe=ready_probe, test_context=test_context, io=io)
     if args.cmd == "play":
         return _cmd_play(args, run=run, sleep=sleep, clock=clock, game_root=game_root, store=store, io=io)
-    if args.cmd == "stop":
-        return _cmd_stop(args, run=run, sleep=sleep, clock=clock, store=store, io=io)
-    if args.cmd == "screenshot":
-        return _cmd_screenshot(store, io, capture or _x4runshot.capture)
-    return _cmd_forget(run=run, sleep=sleep, store=store, io=io)
+    return _cmd_screenshot(store, io, capture or _x4runshot.capture)
 
 
 if __name__ == "__main__":  # pragma: no cover

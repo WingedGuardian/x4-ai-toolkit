@@ -127,24 +127,47 @@ sys.exit(0 if d.get("tool_name") == "DeleteFile" or (isinstance(t, dict) and t.g
   fi
 }
 
+# x4_locked_above PATH: true when a folder above PATH holds `.unpacked-and-locked`; _x4_lk names it.
+# Only an ABSOLUTE path is walked, one file test per level, no subprocess.
+x4_locked_above() {
+  _x4_lk="${1//\\//}"
+  case "$_x4_lk" in /*|[A-Za-z]:/*) ;; *) return 1 ;; esac
+  while [ "$_x4_lk" != "${_x4_lk%/*}" ]; do
+    _x4_lk="${_x4_lk%/*}"
+    [ -n "$_x4_lk" ] || return 1
+    [ -f "$_x4_lk/.unpacked-and-locked" ] && return 0
+  done
+  return 1
+}
+
 x4_file_policy() {
+# Two forms of the path, used by the NAME tests below. _NP: normalised as WRITTEN (lowercase, forward
+# slashes, `..` resolved). _CP: the same with every link RESOLVED (memoised, so it costs nothing here):
+# a junction or symlink changes the name a file is written under, never the file that is written.
+# They differ only for a path that goes through a link.
+_NP="${_X4_BATCH_NP:-$(x4_norm "$FILE_PATH")}"
+x4_canon_memo "$FILE_PATH"; _CP="$_X4_CANON_RESULT"
 # === HARD BLOCK — read-only reference data (unpacked base game, never edit) ===
 # X4_REFERENCE defaults to $X4_TOOLKIT/reference, so this covers the default layout too.
 x4_under "$FILE_PATH" "$X4_REFERENCE" && { deny "BLOCKED: reference/ is read-only unpacked base game data — never edit. Make a diff patch in your mod instead."; return 0; }
 # Every LOCKED reference, not only the configured one (2026-12-07, MEASURED: a config moved to a hotfix
 # `reference-<build>` left the old locked reference editable). A folder above the file that holds
-# `.unpacked-and-locked` is a reference: walk up the ABSOLUTE path, one file test per level, no subprocess.
-_x4_lk="${FILE_PATH//\\//}"
-case "$_x4_lk" in /*|[A-Za-z]:/*)
-  while [ "$_x4_lk" != "${_x4_lk%/*}" ]; do
-    _x4_lk="${_x4_lk%/*}"
-    [ -n "$_x4_lk" ] || break
-    if [ -f "$_x4_lk/.unpacked-and-locked" ]; then
-      deny "BLOCKED: $_x4_lk is a locked copy of the read-only unpacked base game data (it holds .unpacked-and-locked), even if the toolkit config names another reference folder — never edit. Make a diff patch in your mod instead."
-      return 0
-    fi
-  done ;;
-esac
+# `.unpacked-and-locked` is a reference. The path as written is walked first, then the RESOLVED one: a
+# junction to a SUBFOLDER of a locked reference has no marker above it. The memoised form is lowercase,
+# so a case-sensitive filesystem needs realpath's own spelling.
+if ! x4_locked_above "$FILE_PATH"; then
+  _x4_real="$_CP"
+  if [ "$_CP" = "$_NP" ]; then
+    _x4_real=""
+  else
+    case "${OSTYPE:-}" in msys*|cygwin*) ;; *) _x4_real="$(realpath -m -- "$FILE_PATH" 2>/dev/null)" ;; esac
+  fi
+  x4_locked_above "$_x4_real" || _x4_lk=""
+fi
+if [ -n "$_x4_lk" ]; then
+  deny "BLOCKED: $_x4_lk is a locked copy of the read-only unpacked base game data (it holds .unpacked-and-locked), even if the toolkit config names another reference folder — never edit. Make a diff patch in your mod instead."
+  return 0
+fi
 
 # === HARD BLOCK — the toolkit's PATH CONFIG (v4.0 release review R1-F1 / R1-P1, ruling 3) ===
 # Every guard reads its roots from x4-paths.env. An agent that could write it could point
@@ -274,26 +297,25 @@ fi
 # -- a base-game file -- matched the whitelist and exited 0 before the game-install HARD
 # BLOCK was reached. A whitelist decided on text the filesystem does not resolve that
 # way is a whitelist for a different file.
-_NP="${_X4_BATCH_NP:-$(x4_norm "$FILE_PATH")}"
 # H1 (v4.0 release review): a HOST SESSION TRANSCRIPT is written by the host alone. The save
 # guard reads the user's typed save approvals from it, so an agent write there could forge
 # one -- and `*.claude/projects/*` is whitelisted below for the memory notes beside it.
-case "$_NP" in
-  */.claude/projects/*.jsonl|*/.codex/sessions/*.jsonl)
-    deny "BLOCKED: $FILE_PATH is a host session transcript. The host alone writes it, and the save guard reads the user's typed save approvals from it -- an agent edit could forge one. Leave it to the host."; return 0 ;;
-esac
 # M1: the same trees RELOCATED by the host's own variables ($CLAUDE_CONFIG_DIR/projects,
 # $CODEX_HOME/sessions). Only paid when a variable is set and the path ends in .jsonl.
-case "$_NP" in
-  *.jsonl)
-    for _tv in "${CLAUDE_CONFIG_DIR:+$CLAUDE_CONFIG_DIR/projects}" "${CODEX_HOME:+$CODEX_HOME/sessions}"; do
-      [ -n "$_tv" ] || continue
-      _tn="$(x4_norm "$_tv")" || _X4_CANON_ERROR=1
-      case "$_NP" in
-        "${_tn%/}"/*) deny "BLOCKED: $FILE_PATH is a host session transcript (relocated tree). The host alone writes it, and the save guard reads the user's typed save approvals from it -- an agent edit could forge one. Leave it to the host."; return 0 ;;
-      esac
-    done ;;
-esac
+for _tp in "$_NP" "$_CP"; do
+  case "$_tp" in
+    */.claude/projects/*.jsonl|*/.codex/sessions/*.jsonl)
+      deny "BLOCKED: $FILE_PATH is a host session transcript. The host alone writes it, and the save guard reads the user's typed save approvals from it -- an agent edit could forge one. Leave it to the host."; return 0 ;;
+    *.jsonl)
+      for _tv in "${CLAUDE_CONFIG_DIR:+$CLAUDE_CONFIG_DIR/projects}" "${CODEX_HOME:+$CODEX_HOME/sessions}"; do
+        [ -n "$_tv" ] || continue
+        _tn="$(x4_norm "$_tv")" || _X4_CANON_ERROR=1
+        _tin=0; case "$_tp" in "${_tn%/}"/*) _tin=1 ;; esac
+        x4_under "$FILE_PATH" "$_tv" && _tin=1
+        [ "$_tin" = 1 ] && { deny "BLOCKED: $FILE_PATH is a host session transcript (relocated tree). The host alone writes it, and the save guard reads the user's typed save approvals from it -- an agent edit could forge one. Leave it to the host."; return 0; }
+      done ;;
+  esac
+done
 # 4.2.0 review 4 (MEASURED): the DEPLOYED guard scripts and their support files, in ANY tree. The
 # `*.claude/hooks/*` write whitelist dated from v1.0 (9dc393c6), when the game root's .claude/ was
 # where the toolkit itself was developed; since the guards moved under agent/ (d2f76b2f, 2026-09-30)
@@ -449,10 +471,21 @@ for sub in "${_X4_WORK_SUBS[@]}"; do
   fi
   case "$_fpc" in "$_tkc/$sub"|"$_tkc/$sub"/*) return 0 ;; esac
 done
-case "$_NP" in
-  *.claude/skills/*|*.claude/agents/*|*.claude/commands/*|\
-  *.claude/plans/*|*.claude/backups/*|*.claude/memory/*|*.claude/projects/*) return 0 ;;
-esac
+# The exemption belongs to the agent's own folders, so the RESOLVED path must be in one too. A link
+# inside such a folder (`.claude/memory/x -> <game>`) is judged by the rules below as the file it leads
+# to: FILE_PATH becomes the resolved path, whose memo entry is itself.
+x4_agent_folder() {
+  case "$1" in
+    *.claude/skills/*|*.claude/agents/*|*.claude/commands/*|\
+    *.claude/plans/*|*.claude/backups/*|*.claude/memory/*|*.claude/projects/*) return 0 ;;
+  esac
+  return 1
+}
+if x4_agent_folder "$_NP"; then
+  x4_agent_folder "$_CP" && return 0
+  FILE_PATH="$_CP"
+  _X4_CK[${#_X4_CK[@]}]="$_CP"; _X4_CV[${#_X4_CV[@]}]="$_CP"
+fi
 
 # NOTE: the "ask" rules below run BEFORE the game-install block, so the deploy target
 # (extensions/), mod manifests and the profile get a confirmation even when they live inside
@@ -508,8 +541,11 @@ x4_under "$FILE_PATH" "$X4_PROFILE" && [ "$_harness_save_qualified" != 1 ] && [ 
 # Saves first: the message must name what is actually at risk.
 x4_under "$FILE_PATH" "${X4_SAVES:-}" && [ "$_harness_save_qualified" != 1 ] && { ask "EDITING A SAVE GAME: $FILE_PATH -- saves are not reproducible and there is no undo. Confirm?"; return 0; }
 # A profile path the X4_PROFILE variable does not name still confirms -- BEFORE the
-# Documents advisory below, or it would only be advised (the profile lives in Documents).
-x4_file_name_match 'Egosoft[/\\]X4[/\\]' && [ "$_harness_save_qualified" != 1 ] && [ "$_profile_modlist" != 1 ] && { ask "EDITING USER PROFILE FILE: $FILE_PATH — changes affect live game config/saves. Confirm?"; return 0; }
+# Documents advisory below, or it would only be advised (the profile lives in Documents). The name is
+# looked for in the resolved path too: a link can lead into another account's profile.
+_x4_acct=0; x4_file_name_match 'Egosoft[/\\]X4[/\\]' && _x4_acct=1
+case "$_CP" in *egosoft/x4/*) _x4_acct=1 ;; esac
+[ "$_x4_acct" = 1 ] && [ "$_harness_save_qualified" != 1 ] && [ "$_profile_modlist" != 1 ] && { ask "EDITING USER PROFILE FILE: $FILE_PATH — changes affect live game config/saves. Confirm?"; return 0; }
 # ...and the rest of Documents: game settings, other games, personal files. ADVISORY since
 # 2026-10-02 (user: an ask that is always approved protects nothing). advise() accumulates
 # and never exits, so every rule below still applies.

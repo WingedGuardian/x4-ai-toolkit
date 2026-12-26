@@ -626,3 +626,40 @@ def test_a_REAL_deletion_is_STILL_a_loss_through_the_same_path(repo, monkeypatch
     assert losses and "never-written" in " ".join(losses), (
         "a rename whose DESTINATION does not exist must still read as a loss; "
         "got %r" % (losses,))
+
+
+def _stage(repo, *paths):
+    _git(repo, "add", "-A", "--", *paths)
+
+
+@pytest.mark.parametrize("damage", ["emptied", "emptied and staged", "shrunk and staged", "deleted", "deleted and staged",
+                                    "renamed, then emptied", "renamed, then deleted"])
+def test_the_printed_recovery_command_restores_the_lost_file(repo, monkeypatch, capsys, damage):
+    """The canary compares with the last commit, so the command it prints must restore from there: the index
+    may already hold the damage."""
+    big, path = repo / "big.md", "big.md"
+    if damage.startswith("renamed"):
+        _git(repo, "mv", "big.md", "new.md")
+        (repo / "new.md").write_text("", encoding="utf-8") if "emptied" in damage else (repo / "new.md").unlink()
+    elif damage.startswith("deleted"):
+        big.unlink()
+    else:
+        big.write_text("x" if "shrunk" in damage else "", encoding="utf-8")
+    if "staged" in damage:
+        _stage(repo, "big.md")
+    assert _check(repo, monkeypatch) == 1
+    printed = capsys.readouterr().err
+    if damage.startswith("renamed"):
+        assert "(was big.md)" in printed, printed
+    command = next(line for line in printed.splitlines() if "git -C <repo>" in line)
+    argv = command.split("(")[0].replace("<repo>", str(repo)).replace("<path>", path).split()
+    assert subprocess.run(argv, capture_output=True).returncode == 0, argv
+    assert big.read_text(encoding="utf-8") == "x" * 10000
+
+
+def test_the_session_banner_prints_the_same_recovery_command():
+    def command(relative):
+        text = (REPO / relative).read_text(encoding="utf-8")
+        return [line[line.index("git -C <repo>"):].split("<path>")[0] for line in text.splitlines()
+                if "git -C <repo>" in line]
+    assert command(".claude/hooks/session-canary.sh") == command("scripts/x4canary.py") == ["git -C <repo> checkout HEAD -- "]

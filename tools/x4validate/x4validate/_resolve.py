@@ -214,6 +214,33 @@ class _Entry(tuple):
     merged: bytes | None = None
 
 
+class NameIndex(dict):
+    """`build_index`'s result: macro/component name -> entry, looked up ignoring case.
+
+    The engine ignores case here: the game's own files often spell a name differently from
+    its index entry. An exact lookup called such a reference unregistered, or skipped the
+    checks behind it without a word. Keys are held lower-cased; messages quote the spelling
+    the caller asked for."""
+
+    def __setitem__(self, name, entry):
+        super().__setitem__(name.lower(), entry)
+
+    def __getitem__(self, name):
+        return super().__getitem__(name.lower())
+
+    def __contains__(self, name):
+        return super().__contains__(name.lower())
+
+    def get(self, name, default=None):
+        return super().get(name.lower(), default)
+
+
+def named_macro(root: etree._Element, name: str) -> etree._Element | None:
+    """The first `<macro>` called *name* in *root*, ignoring case as the engine does."""
+    want = name.lower()
+    return next((m for m in root.iter("macro") if (m.get("name") or "").lower() == want), None)
+
+
 def _names_in(data: bytes | None) -> set[str] | None:
     """Every element @name in the document *data*, lowercased (the engine resolves
     macro/component names ignoring case); None when there is no document or it will not parse."""
@@ -308,7 +335,7 @@ def build_index(config: _merge.Config, extra_overlays, index_rel: str,
     Unreadable layers keep their degraded skips: a base/DLC index that is missing or will not
     parse, and a mod index that will not parse, are recorded per source (and left out of the
     effective document by `build_effective`, as before)."""
-    index: dict[str, tuple[Path, str]] = {}
+    index = NameIndex()
     roots = _Roots(config, extra_overlays, report, index_rel)
     ordered, position_known = ordered_roots(config, extra_overlays)
     if not position_known and report is not None:
@@ -470,7 +497,8 @@ def macro_component_links(
     except etree.XMLSyntaxError as exc:
         out.append(f"macro '{macro_name}' file unparseable: {exc}")
         return out
-    comps = mroot.xpath(f"//macro[@name={_xq(macro_name)}]/component/@ref")
+    macro = named_macro(mroot, macro_name)
+    comps = macro.xpath("./component/@ref") if macro is not None else []
     if not comps:
         return out  # some macros legitimately have no component
     return out + _component_link(macro_name, comps[0], component_index)

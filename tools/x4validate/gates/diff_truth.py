@@ -116,18 +116,25 @@ def judge(out: str, planted, files_mutated: int) -> bool:
         print(f"FAIL: changed files {m.group(1)} vs mutated files {files_mutated}")
         ok = False
 
-    # every planted (attr old->new) must appear in the detail AS OFTEN AS IT WAS PLANTED;
-    # the detail is matched per LINE, so two identical rows need two matching lines.
+    # every planted (attr old->new) must appear under ITS OWN file's `  ~ <path>  (N changes)`
+    # heading AS OFTEN AS IT WAS PLANTED; the detail is matched per LINE, so two identical
+    # rows need two matching lines.
+    sections = collections.defaultdict(list)
+    current = None
+    for ln in out.splitlines():
+        heading = re.match(r"\s*~ (.+?)  \(", ln)
+        if heading:
+            current = heading.group(1)
+        else:
+            sections[current].append(ln)
     found = 0
     missing = []
-    need = collections.Counter((k, old, new) for _rel, k, old, new in planted)
-    lines = out.splitlines()
-    for (k, old, new), times in sorted(need.items()):
+    for (rel, k, old, new), times in sorted(collections.Counter(planted).items()):
         # detail rows carry attr and values; accept any whitespace/arrow format
         pat = re.compile(re.escape(k) + r".*" + re.escape(old) + r".*" + re.escape(new))
-        hits = sum(1 for ln in lines if pat.search(ln))
+        hits = sum(1 for ln in sections[rel] if pat.search(ln))
         found += min(hits, times)
-        missing += [row for row in planted if row[1:] == (k, old, new)][:max(0, times - hits)]
+        missing += [(rel, k, old, new)] * max(0, times - hits)
     print(f"planted changes found in --detail: {found}/{len(planted)}")
     for rel, k, old, new in missing[:5]:
         print(f"   MISSING {rel} {k}: {old} -> {new}")

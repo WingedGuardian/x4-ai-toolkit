@@ -29,6 +29,8 @@ import hashlib
 
 from lxml import etree
 
+import pytest
+
 from x4validate import _check, _merge, _refs, _scan
 
 
@@ -480,3 +482,72 @@ def test_all_names_is_NAMESPACE_AGNOSTIC_like_the_per_name_door(tmp_path):
         "misses when this was measured")
     # and the per-name door must agree, or the two doors disagree about one name
     assert "a_component_name" in defs
+
+
+# --- an op whose if= guard is false is never applied ------------------------------------------
+
+def _guarded_add(tmp_path, guard: str, *, filler: str = ""):
+    """A diff whose guarded <add> names a macro nothing defines, through the whole validator."""
+    ref = tmp_path / "reference"
+    for rel, text in {
+        "libraries/wares.xml": '<wares><ware id="ore"/></wares>',
+        "index/macros.xml": '<index><entry name="gone_macro" value="assets/gone_macro"/></index>',
+        "index/components.xml": "<index/>",
+    }.items():
+        (ref / rel).parent.mkdir(parents=True, exist_ok=True)
+        (ref / rel).write_text(text, encoding="utf-8")
+    mod = tmp_path / "mod"
+    (mod / "libraries").mkdir(parents=True)
+    (mod / "content.xml").write_text('<content id="mod" version="1"/>', encoding="utf-8")
+    (mod / "libraries/wares.xml").write_text(
+        f'<diff><!-- not an op -->{filler}<add sel="/wares" if="{guard}">'
+        '<ware id="w1"><component ref="missing_macro"/></ware>'
+        '<ware id="w2"><component ref="gone_macro"/></ware></add></diff>', encoding="utf-8")
+    rep = _check.validate(mod, _merge.Config(reference=ref, include_packed_dlc=False))
+    return [f for f in rep.findings if f.category in ("ref", "file")]
+
+
+def test_references_in_an_op_whose_guard_is_false_are_not_errors(tmp_path):
+    found = _guarded_add(tmp_path, "/wares/ware[@id='from_an_absent_mod']")
+    assert [f.severity for f in found if "missing_macro" in f.message] == ["info"], found
+    assert "if= is false" in next(f.message for f in found if "missing_macro" in f.message)
+    assert not [f for f in found if f.severity == "error"], found
+
+
+def test_the_same_references_are_errors_when_the_guard_is_true(tmp_path):
+    found = _guarded_add(tmp_path, "/wares/ware[@id='ore']")
+    assert "error" in [f.severity for f in found if "missing_macro" in f.message], found
+    assert [f.severity for f in found if "file missing" in f.message] == ["error"], found
+
+
+def test_a_false_guard_excuses_only_its_own_op(tmp_path):
+    """Same file, same line: the unguarded op beside it still gates."""
+    found = _guarded_add(
+        tmp_path, "/wares/ware[@id='from_an_absent_mod']",
+        filler='<add sel="/wares"><ware id="w0"><component ref="other_missing_macro"/></ware></add>')
+    assert [f.severity for f in found if "other_missing_macro" in f.message] == ["error"], found
+    assert [f.severity for f in found if "'missing_macro" in f.message
+            or ": missing_macro" in f.message] == ["info"], found
+
+
+@pytest.mark.parametrize("guard, severities", [("/loadouts/nope", []), ("/loadouts", ["error"])])
+def test_a_loadout_is_judged_only_when_its_guard_lets_the_op_apply(tmp_path, guard, severities):
+    ref = tmp_path / "reference"
+    for rel, text in {
+        "libraries/wares.xml": "<wares/>", "libraries/loadouts.xml": "<loadouts/>",
+        "index/macros.xml": '<index><entry name="ship_x_macro" value="assets/ship_x_macro"/></index>',
+        "index/components.xml": '<index><entry name="ship_x" value="assets/ship_x"/></index>',
+        "assets/ship_x_macro.xml": '<macros><macro name="ship_x_macro"><component ref="ship_x"/></macro></macros>',
+        "assets/ship_x.xml": '<components><component name="ship_x"><connections><connection name="c_ok"/>'
+                             "</connections></component></components>",
+    }.items():
+        (ref / rel).parent.mkdir(parents=True, exist_ok=True)
+        (ref / rel).write_text(text, encoding="utf-8")
+    mod = tmp_path / "mod"
+    (mod / "libraries").mkdir(parents=True)
+    (mod / "content.xml").write_text('<content id="mod" version="1"/>', encoding="utf-8")
+    (mod / "libraries/loadouts.xml").write_text(
+        f'<diff><add sel="/loadouts" if="{guard}"><loadout id="x" macro="ship_x_macro"><macros>'
+        '<engine macro="e" path="../c_bad"/></macros></loadout></add></diff>', encoding="utf-8")
+    rep = _check.validate(mod, _merge.Config(reference=ref, include_packed_dlc=False))
+    assert [f.severity for f in rep.findings if "c_bad" in f.message] == severities, rep.findings

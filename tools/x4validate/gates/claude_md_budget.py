@@ -347,7 +347,8 @@ def main(record: bool = False, argv: list[str] | None = None) -> int:
                   f"elsewhere. Re-baseline with --record only when the growth is "
                   f"a decision.", file=sys.stderr)
         return 1
-    print(f"  all {len(measured)} file(s) within their recorded floor.")
+    print(f"  {len(set(measured) & set(baseline))} of {len(measured)} file(s) compared, "
+          "all within their recorded floor.")
     return 0
 
 

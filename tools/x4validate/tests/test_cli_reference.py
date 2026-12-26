@@ -246,3 +246,31 @@ def test_TWIN_a_non_utf8_GHOST_is_still_just_a_ghost(fresh_copy, expected):
     """Only EXPECTED files are decoded; a stray binary file is a GHOST, not a refusal."""
     (fresh_copy / "reference" / "x4junk.bin").write_bytes(b"\xff\xfe")
     assert gen.problems(expected, fresh_copy) == ["GHOST    reference/x4junk.bin"]
+
+
+def test_the_skill_description_names_every_CLI():
+    """The description decides when an agent loads the skill. It was typed by hand, so x4fresh and x4run were missing."""
+    mod = _load()
+    skill = mod.generate()["SKILL.md"]
+    described = next(line for line in skill.splitlines() if line.startswith("description:"))
+    missing = [cli for cli in mod.entry_points() if not re.search(r"\b%s\b" % cli, described)]
+    assert not missing, (missing, described)
+
+
+def test_a_NESTED_subcommand_has_its_own_help_section():
+    """Help was read one level deep, while the skill says every subcommand's full help is there."""
+    files = _load().generate()
+    live, run = files["reference/x4live.md"], files["reference/x4run.md"]
+    for sub in ("identity", "query", "prepare", "execute", "status"):
+        assert "## `x4live automation %s`" % sub in live and "usage: x4live automation %s" % sub in live, sub
+        assert "| `automation %s` |" % sub in files["SKILL.md"], sub
+    for sub in ("status", "recover"):
+        assert "usage: x4run context %s" % sub in run, sub
+
+
+def test_TWIN_a_positional_with_choices_is_not_a_subcommand(monkeypatch):
+    """argparse prints `{a,b}` for both. Only a real subcommand has a usage line of its own."""
+    mod = _load()
+    parser = "usage: tool sub [-h] {a,b}\n\npositional arguments:\n  {a,b}\n"
+    monkeypatch.setattr(mod, "capture_help", lambda target, argv: parser)
+    assert mod.nested_sections("tool", "m:main", ["sub"], parser) == []

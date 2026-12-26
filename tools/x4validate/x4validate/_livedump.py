@@ -113,10 +113,13 @@ def game_is_running() -> bool | None:
     Only ever used to make a message more specific. The stub is detected from the
     file's CONTENT, so this never decides an outcome; if it did, a machine where the
     process query fails would silently change which answer the tool gives.
+
+    `errors="replace"`: tasklist prints localised text in the console code page. A strict
+    decode of a byte Python's encoding lacks leaves `stdout` None and crashes the caller.
     """
     try:
         out = subprocess.run(["tasklist", "/FI", "IMAGENAME eq X4.exe"],
-                             capture_output=True, text=True, timeout=15)
+                             capture_output=True, text=True, errors="replace", timeout=15)
     except (OSError, subprocess.SubprocessError):
         # silent-ok: the THIRD state is the channel. This never decides an outcome --
         # the stub is detected from file content -- so a failed process query returns
@@ -141,7 +144,7 @@ def game_pids() -> list[int] | None:
     """
     try:
         out = subprocess.run(["tasklist", "/FI", "IMAGENAME eq X4.exe", "/FO", "CSV", "/NH"],
-                             capture_output=True, text=True, timeout=15)
+                             capture_output=True, text=True, errors="replace", timeout=15)
     except (OSError, subprocess.SubprocessError):
         # silent-ok: the THIRD state is the channel, exactly as in `game_is_running` above.
         return None
@@ -333,15 +336,18 @@ def parse(text: str, var: str = DEFAULT_VAR) -> Dump:
         running = game_is_running()
         if running is True:
             why = ("X4 is running right now - it truncates uidata.xml at startup and "
-                   "writes it back on exit")
+                   "writes it back on exit. Quit the game and read it again")
         elif running is False:
-            why = "no X4 process is running, so nothing has ever been saved to it"
+            why = ("no X4 process is running, so either nothing was ever saved to it, or the "
+                   "last session ended without a clean exit (X4 empties the file at startup). "
+                   "Start the game and quit it normally, then read it again")
         else:
             why = ("either X4 is running (it truncates this file at startup and writes "
-                   "it back on exit), or nothing has ever been saved to it")
+                   "it back on exit), or nothing was ever saved to it, or the last session "
+                   "ended without a clean exit. Quit the game normally, then read it again")
         raise LiveDumpUnavailable(
             f"uidata.xml holds no saved data at all ({len(text)} bytes): {why}. "
-            f"Quit the game and read it again - this is NOT 'the probe found nothing'.")
+            f"This is NOT 'the probe found nothing'.")
 
     rows = [[unesc_field(f) for f in line.split("\t")]
             for line in lua_unescape(xml_unescape(extract_raw(text, var))).split("\n")

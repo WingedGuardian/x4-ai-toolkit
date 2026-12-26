@@ -367,17 +367,12 @@ def eligible(vpath: str) -> bool:
     were then validated against `md.xsd`, which is documented as stricter than the
     engine. Match the path SEGMENT after the nesting is removed.
 
-    CORRECTION 2026-08-27: this docstring used to say those files were "already
-    covered by `validate_mod`". THEY ARE NOT. Both halves of `validate_mod` filter
-    `count("/") != 1` -- direct children only, deliberately, so the loose and packed
-    halves cover the same population. A nested cross-mod script patch is therefore
-    validated by NOTHING. MEASURED: 15 such files across 7 mods, every one a
-    `<diff>`, and the engine demonstrably loads their targets (KNOWLEDGEBASE.md
-    records it running `md.moreroomsforships.Init` and logging 364 warnings from
-    that file). Excluding them here may still be right -- the effective-tree check
-    is the wrong instrument for a script -- but the JUSTIFICATION was false, and a
-    false justification is how a gap stays invisible. See `check_script_validation_scope`,
-    which now discloses them separately, and the blind-spot register.
+    Excluding them here does not leave nested script patches unchecked:
+    `validate_nested_scripts` validates each one through its merged result under
+    `--update`, and `_check.check_script_validation_scope` says so in a run without
+    it. `validate_mod` does not cover them: both its halves take direct children of
+    `md/` and `aiscripts/` only. A `<diff>` that is such a direct child has no script
+    schema check in any mode, and the same disclosure names those separately.
     """
     v = strip_nesting(vpath)
     return v.endswith(".xml") and not v.startswith(EFFECTIVE_SKIP_PREFIXES)
@@ -807,9 +802,21 @@ def validate_nested_scripts(mod_dir: Path, config, mod_dirs: dict[str, Path]
                 # -- a silent no-op the engine reports nothing about. MEASURED in the
                 # live set: ship_variation_expansion_vro patches spawnclaymore.xml,
                 # and ship_variation_expansion ships 7 md files, none of them that.
-                skips.append((vpath, f"target mod '{target[0]}' is installed but "
-                                     f"does not supply '{target[1]}' — this patch "
-                                     f"never applies (probable stale patch)"))
+                # A target that ships the file as a <diff>, or unreadably, also gives no
+                # tree, and "does not supply" would be false for it.
+                unread: list[str] = []
+                own = _merge.overlay_root(base_overlays[0], target[1], unread)
+                if own is not None and own.tag == "diff":
+                    why = (f"target mod '{target[0]}' ships '{target[1]}' as a <diff>, and "
+                           "the engine never opens a nested patch of a <diff> — this patch "
+                           f"never applies; patch '{target[1]}' at its own path instead")
+                elif unread:
+                    why = (f"target mod '{target[0]}' ships '{target[1]}', but it could not "
+                           f"be read ({unread[0]})")
+                else:
+                    why = (f"target mod '{target[0]}' is installed but does not supply "
+                           f"'{target[1]}' — this patch never applies (probable stale patch)")
+                skips.append((vpath, why))
             else:
                 skips.append((vpath, f"no base or DLC document at '{vpath}' "
                                      f"— this patch never applies"))

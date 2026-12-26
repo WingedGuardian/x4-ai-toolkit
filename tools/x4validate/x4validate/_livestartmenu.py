@@ -54,6 +54,8 @@ class UIStartPipe(LivePipe):
                 if code not in (errors.ERROR_PIPE_LISTENING,errors.ERROR_NO_DATA):
                     self.failed=True
                     raise SessionUnavailable("dedicated UI pipe connection unavailable") from exc
+                # A client that connected and closed holds the only instance until it is disconnected.
+                if code==errors.ERROR_NO_DATA:pipes.DisconnectNamedPipe(self._h)
             if time.monotonic()>=deadline:
                 self.failed=True
                 raise SessionUnavailable("no connection to dedicated UI pipe; pre-world loading is not proved")

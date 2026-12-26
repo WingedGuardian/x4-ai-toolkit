@@ -757,3 +757,94 @@ def test_a_reused_record_carries_its_ci_only_files_forward(recording):
     rec = next(x for x in (json.loads(f.read_text(encoding="utf-8")) for f in _passes(repo)) if x["reused_from"])
     assert rec["reused_from"] == first["tree"], "the second run reused the first record"
     assert rec["ci_only"] == [INSTALL_TESTS], rec
+
+
+def test_RED_a_module_with_a_leading_underscore_selects_the_tests_named_after_it():
+    """The glob kept the underscore, so test_debugcli.py was never selected for _debugcli.py; about half the package
+    modules selected no test at all and the run said nothing."""
+    gate = _module()
+    picked = gate.tests_for(["tools/x4validate/x4validate/_debugcli.py"])
+    assert "tools/x4validate/tests/test_debugcli.py" in picked, picked
+
+
+def test_a_module_no_test_is_named_after_selects_the_tests_that_name_the_module(selecting):
+    tests = selecting.PKG / "tests"
+    (tests / "test_reading.py").write_text("from x4validate import _oddname\n", encoding="utf-8")
+    (tests / "test_other.py").write_text("from x4validate import _oddnames\n", encoding="utf-8")
+    assert selecting.tests_for(["tools/x4validate/x4validate/_oddname.py"]) == ["tools/x4validate/tests/test_reading.py"]
+
+
+def test_TWIN_a_name_inside_another_word_is_not_a_match(selecting):
+    """`_cat` must not select test_application.py: whole words of the file name only."""
+    tests = selecting.PKG / "tests"
+    for name in ("test_application.py", "test_cat.py", "test_cat_reads.py", "test_a_cat.py", "test_the_cat_reads.py"):
+        (tests / name).write_text("pass\n", encoding="utf-8")
+    assert selecting.tests_for(["tools/x4validate/x4validate/_cat.py"]) == [
+        "tools/x4validate/tests/" + n for n in ("test_a_cat.py", "test_cat.py", "test_cat_reads.py",
+                                                "test_the_cat_reads.py")]
+
+
+def test_RED_a_changed_source_no_test_covers_is_named(selecting, capsys):
+    assert selecting.tests_for(["tools/x4validate/x4validate/_oddname.py", "docs/x.md"]) == []
+    out = capsys.readouterr().out
+    assert "NOT CHECKED here (no test names it): tools/x4validate/x4validate/_oddname.py" in out, out
+    assert "docs/x.md" not in out, "only the source folders the step claims to cover"
+
+
+def test_RED_a_renamed_file_is_listed_under_both_names(checkout, monkeypatch):
+    """With git's rename detection on, only the new name was listed: tests naming the old path were not selected, and
+    moving a hook out of .claude/ did not count as a guard change."""
+    gate = _module()
+    monkeypatch.setattr(gate, "REPO", checkout)
+    _commit(checkout, ".claude/hooks/x.sh", "line\n" * 20)
+    base, old = _git(checkout, "rev-parse", "HEAD"), _git(checkout, "rev-parse", "HEAD^{tree}")
+    (checkout / "docs").mkdir()
+    _git(checkout, "mv", ".claude/hooks/x.sh", "docs/moved.sh")
+    _git(checkout, "commit", "-q", "-m", "move")
+    both = [".claude/hooks/x.sh", "docs/moved.sh"]
+    assert gate.changed_files(base) == both
+    assert gate.tree_diff(old, _git(checkout, "rev-parse", "HEAD^{tree}")) == both
+
+
+def test_RED_a_test_file_skipped_whole_is_named_with_its_skips(tmp_path, capsys):
+    """pytest exits 0 when every selected file skipped at import (an optional package missing): a pass that ran
+    nothing must say so. Run through a real pytest, because the report's shape is pytest's."""
+    gate = _module()
+    tests = tmp_path / "tests"
+    tests.mkdir()
+    (tests / "test_whole.py").write_text(
+        "import pytest\npytest.importorskip('no_such_package_here')\ndef test_x(): pass\n", encoding="utf-8")
+    (tests / "test_each.py").write_text(
+        "import pytest\n@pytest.mark.skip(reason='r')\ndef test_x(): pass\n"
+        "@pytest.mark.skip(reason='r')\ndef test_y(): pass\n", encoding="utf-8")
+    (tests / "test_partly.py").write_text(
+        "import pytest\ndef test_x(): pass\n@pytest.mark.skip(reason='r')\ndef test_y(): pass\n", encoding="utf-8")
+    rel = ["tests/test_whole.py", "tests/test_each.py", "tests/test_partly.py"]
+    report = tmp_path / "report.xml"
+    r = subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "--rootdir", str(tmp_path),
+                        "--junitxml=" + str(report), *rel], cwd=tmp_path, capture_output=True, text=True)
+    assert r.returncode == 0, r.stdout + r.stderr
+    gate.report_skips(report, rel)
+    out = capsys.readouterr().out
+    assert "4 test(s) or test file(s) skipped" in out, out
+    assert "NOT CHECKED here (every test skipped): tests/test_whole.py (1 skipped" in out, out
+    assert "no_such_package_here" in out, "the reason tells the reader what to install"
+    assert "NOT CHECKED here (every test skipped): tests/test_each.py (2 skipped" in out, out
+    assert "test_partly" not in out, "a file that ran something was checked"
+
+
+def test_the_changed_file_step_reports_its_skips(recording, capsys):
+    gate, r, go, repo = recording
+    assert go() == 0
+    assert any(str(c).startswith("--junitxml=") for c in _changed_file_cmd(r))
+
+
+def test_a_missing_skip_report_is_said_not_read_as_no_skips(tmp_path, capsys):
+    _module().report_skips(tmp_path / "absent.xml", ["tests/test_a.py"])
+    assert "skips NOT known" in capsys.readouterr().out
+
+
+def test_the_package_init_does_not_select_every_test_with_a_class(selecting):
+    """A version bump edits it; selecting every constructor passed the local limit, so nothing ran."""
+    (selecting.PKG / "tests" / "test_other.py").write_text("class A:\n    def __init__(self): pass\n", encoding="utf-8")
+    assert selecting.tests_for(["tools/x4validate/x4validate/__init__.py"]) == []
