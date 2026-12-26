@@ -1493,3 +1493,71 @@ def test_the_updater_and_the_tests_fingerprint_a_folder_the_same_way(tmp_path):
     (tmp_path / "agent" / "sub" / "b.txt").write_bytes(b"two\n")
     (tmp_path / "agent" / "sub" / "b.txt").rename(tmp_path / "agent" / "sub" / "c.txt")
     assert x4u.tree_fingerprint(tmp_path / "agent") != before, "a renamed file is a different tree"
+
+
+# --- the update that DELIVERS the note: the updater of the installed 4.3.2 runs, which has no such code. It does run the
+# --- new release's setup.sh with X4_SETUP_KEEP_LOCAL=1, after the files are in place, so setup.sh writes the note there.
+
+def _updated_by_an_older_updater(root, source_bytes):
+    """An install after an update that wrote tools/ and CHANGELOG.md but not agent/: `source_bytes` is what agent/ holds
+    of the updater's own source, which within one release is byte for byte the installed tools/x4_harness copy."""
+    _write(root, {"CHANGELOG.md": b"## v4.4.0\n", "docs/d.md": b"old\n",
+                  x4u.UPDATER_SOURCE: source_bytes})
+    return root
+
+
+def test_the_release_folders_setup_names_are_the_ones_no_installer_list_names():
+    require_repo("agent", "docs", ".github", ".git", why="reads which top-level folders a release has")
+    top = subprocess.run(["git", "ls-tree", "-d", "--name-only", "HEAD"], cwd=REPO, capture_output=True, text=True,
+                         check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).stdout.split()
+    items, agent_items, _skip = x4u.install_selection(REPO)
+    named = [*items, *(item for listed in agent_items.values() for item in listed)]
+    unnamed = [name for name in top if not any(x4u._under(name, [i]) or x4u._under(i, [name]) for i in named)]
+    # release/ holds upload packs: `export-ignore`, so no release zip has it.
+    assert sorted(set(unnamed) - {"release"}) == sorted(x4u.RELEASE_ONLY)
+
+
+def test_setup_notes_the_release_folders_when_agent_is_of_another_release(tmp_path):
+    root = _updated_by_an_older_updater(tmp_path, b"the updater of 4.3.2\n")
+    assert x4u.note_stale_release_folders(root) == ["agent", "docs"]
+    assert _note(root) == {"v": 1, "changelog_sha256": hashlib.sha256(b"## v4.4.0\n").hexdigest(),
+                           "left": {"agent": x4u.tree_fingerprint(root / "agent"),
+                                    "docs": x4u.tree_fingerprint(root / "docs")}}
+
+
+@pytest.mark.parametrize("case", ["the same release", "no agent folder", "a user's own agent folder", "a git checkout"])
+def test_TWIN_setup_notes_nothing_when_agent_is_not_a_stale_release_folder(tmp_path, case):
+    """A rollback also runs setup.sh this way: an agent/ of the restored release is current and must not be noted, or
+    the tests would skip checks they can make."""
+    root = _updated_by_an_older_updater(tmp_path, b"the updater of 4.3.2\n")
+    if case == "the same release":
+        (root / x4u.UPDATER_SOURCE).write_bytes((HARNESS / "x4_update.py").read_bytes())
+    elif case == "no agent folder":
+        shutil.rmtree(root / "agent")
+    elif case == "a user's own agent folder":
+        shutil.rmtree(root / "agent")
+        _write(root, {"agent/mine.txt": b"mine\n"})
+    else:
+        (root / ".git").mkdir()
+    assert x4u.note_stale_release_folders(root) == []
+    assert _note(root) is None
+
+
+@pytest.mark.parametrize("by_the_updater", [True, False])
+def test_setup_sh_writes_the_note_only_when_the_updater_runs_it(tmp_path, by_the_updater):
+    """The real setup.sh in a scratch install that has only what the note needs. Its exit code is not asserted: there is
+    no tools/x4validate here to set up."""
+    root = _updated_by_an_older_updater(tmp_path / "an install", b"the updater of 4.3.2\n")
+    shutil.copy(REPO / "setup.sh", root / "setup.sh")
+    for name in ("tools/x4_harness", "tools/modding_harness"):
+        shutil.copytree(REPO / name, root / name, ignore=shutil.ignore_patterns("__pycache__"))
+    env = {k: v for k, v in os.environ.items() if k not in ("CLAUDE_PROJECT_DIR", "X4_TOOLKIT", "X4_SETUP_KEEP_LOCAL")}
+    if by_the_updater:
+        env["X4_SETUP_KEEP_LOCAL"] = "1"
+    done = subprocess.run([x4u.policy(REPO).setup[0], "./setup.sh"], cwd=root, env=env, capture_output=True, text=True,
+                          encoding="utf-8", errors="replace", timeout=300,
+                          creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    said = "Not updated: agent/, docs/" in done.stdout
+    assert said is by_the_updater, done.stdout + done.stderr
+    assert (_note(root) is not None) is by_the_updater, done.stdout + done.stderr
+    assert not list(root.rglob("__pycache__")), "setup left bytecode in the install"

@@ -148,6 +148,18 @@ elif [ -f "$EXAMPLE" ]; then
 else warn "no settings.local.json.example to copy"; fi
 
 [ "${X4_SETUP_KEEP_LOCAL:-0}" = 1 ] || _i_seed_config
+# The toolkit's updater runs this script with X4_SETUP_KEEP_LOCAL=1 once the new files are in place. It is the updater of
+# the release being REPLACED, and one older than 4.4 does not note the release folders it leaves behind (issue #67), so
+# that is done here. Never a reason to fail the update: without the note only the toolkit's own tests are affected.
+if [ "${X4_SETUP_KEEP_LOCAL:-0}" = 1 ] && [ -n "$_py" ] && [ -f "$ROOT/tools/x4_harness/x4_update.py" ]; then
+  _left="$(cd "$ROOT" && "$_py" -I -B -c 'import os, sys
+sys.path.insert(0, os.path.join(os.getcwd(), "tools", "x4_harness"))
+import x4_update
+left = x4_update.note_stale_release_folders(os.getcwd())
+print(x4_update.LEFT_BEHIND_LINE.format(", ".join(name + "/" for name in left)) if left else "")' 2>&1)" \
+    || _left="could not check for release folders the update left behind: $(printf '%s' "$_left" | tail -1)"
+  [ -z "$_left" ] || warn "$_left"
+fi
 echo "     For a guided install (game folder / separate dir / global multi-repo) run:  bash install.sh   (or install.ps1 on Windows)"
 
 # --- 4. reference tree (your own game data — never redistributed) ----------

@@ -414,6 +414,13 @@ LEFT_BEHIND_LINE = (
     "checks that read them. To refresh them, extract the new release zip over this folder.")
 
 
+#: The release's top-level folders that no installer list names, for `note_stale_release_folders`, which has no release
+#: tree to derive them from as `left_behind` does. A test derives them from the checkout and compares.
+RELEASE_ONLY = (".github", "agent", "docs")
+#: This file's own source. The generator copies it here byte for byte, so within one release the two are identical.
+UPDATER_SOURCE = "agent/guards/adapters/x4_update.py"
+
+
 def _is_link(path):
     """A symlink or a Windows reparse point (a junction): its content lives elsewhere and was not left here."""
     try:
@@ -450,6 +457,24 @@ def left_behind(installed, source):
                 and not any(_under(name, [item]) or _under(item, [name]) for item in named)):
             out.append(name)
     return out
+
+
+def note_stale_release_folders(installed):
+    """The note `guarded_handle` writes, written by the new release's setup.sh instead. An update is applied by the
+    INSTALLED updater, and the ones before 4.4 do not know the note, so on the update that brought this code the
+    folders stayed stale and nothing said so (issue #67). Those updaters do run the new setup.sh, with the files
+    already in place.
+
+    Only when agent/ is of another release than this file: a rollback runs setup.sh the same way, and there agent/ may
+    be the restored release's own. An agent/ without the updater's source is not a release's folder. Returns the
+    folders noted."""
+    installed = Path(installed)
+    source = installed / UPDATER_SOURCE
+    if (installed / ".git").exists() or not source.is_file() or source.read_bytes() == Path(__file__).read_bytes():
+        return []
+    left = [name for name in RELEASE_ONLY if (installed / name).is_dir() and not _is_link(installed / name)]
+    record_left_behind(installed, left)
+    return left
 
 
 def record_left_behind(installed, left):
