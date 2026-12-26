@@ -170,15 +170,43 @@ def long_name(p: str) -> str:
     return p
 
 
-def _or_landing_of(real: str, spelling: str, refuse: bool) -> str:
-    """`real`, or where `spelling` (the same text as one more program names it, opened verbatim) lands through a
-    link when `real` shows none. Both landing through links in different places is refused, as link_resolved
-    refuses its other two spellings: links_unresolved and links_disagree (when `refuse`)."""
-    landed = _unverbatim(_resolve_spelling("//?/" + spelling, refuse))
-    if real and landed and _lexical_norm(_unmsys(real)) != _lexical_norm(_unmsys(landed)):
-        _LINKS_UNRESOLVED[0] = _LINKS_UNRESOLVED[0] or refuse
-        _LINKS_DISAGREE[0] = _LINKS_DISAGREE[0] or refuse
-    return real or landed
+def _other_win32_folders(s: str, alt: str, folder: bool) -> list:
+    """Spellings of the folders Win32 may reach for the text `s` that link_resolved does not read by itself.
+    It reads _win_alias(s) by its plain path, and `alt` (Git Bash's spelling) verbatim when that differs. Beyond:
+
+    - what Win32 opens exactly (_win32_opens), with the last component read as the final name and ALSO as a
+      folder that more path follows. With `folder` the second is the operand's own case. Without, it is a
+      directory a program appends a file name to: `copy x "<w>/v ."` opens `<w>/v ./x`, which is under `v `
+      (independent review of 41a1fa95, MEASURED with cmd's copy and PowerShell's Copy-Item);
+    - with `folder`, that reading is opened verbatim even when it is the same text as _win_alias(s). A head
+      named like a device (`nul`) is a real folder when more path follows, and the plain lstat of it as a last
+      name answers for the device (MEASURED 2026-12-26: a junction named `nul` before an unresolved part read
+      no link). Without `folder` the plain reading of that text is the answer already."""
+    alias = _win_alias(s)
+    readings = [_win32_opens(s, last_is_final) for last_is_final in ((False,) if folder else (True, False))]
+    already = {alt} if alt != alias else set()
+    if not folder:
+        already.add(alias)
+    return [reading for reading in dict.fromkeys(readings) if reading not in already]
+
+
+def _landings_apart(refuse: bool) -> None:
+    """Two readings of one text land through links in different places: refused, unless the operand is only read."""
+    _LINKS_UNRESOLVED[0] = _LINKS_UNRESOLVED[0] or refuse
+    _LINKS_DISAGREE[0] = _LINKS_DISAGREE[0] or refuse
+
+
+def _or_landings_of(real: str, spellings: list, refuse: bool) -> str:
+    """`real`, or where the first of `spellings` (each opened verbatim) lands through a link when `real` shows
+    none. They are read AFTER link_resolved's own readings and never replace an answer those gave: a landing the
+    guard reported before these readings existed is still the one it reports. A reading that lands somewhere
+    else than the answer so far is refused (_landings_apart)."""
+    for spelling in spellings:
+        landed = _unverbatim(_resolve_spelling("//?/" + spelling, refuse))
+        if real and landed and _lexical_norm(_unmsys(real)) != _lexical_norm(_unmsys(landed)):
+            _landings_apart(refuse)
+        real = real or landed
+    return real
 
 
 def link_resolved(p: str, literal: bool = False, refuse: bool = True, folder: bool = False) -> str:
@@ -202,7 +230,7 @@ def link_resolved(p: str, literal: bool = False, refuse: bool = True, folder: bo
     `refuse=False` (operands only read checks use): past the budget the path is left lexical WITHOUT
     setting links_unresolved -- no write or delete verdict reads such an operand.
     `folder`: more path follows `p` in the operand (link_head_resolved's head), so Win32 reads its last component
-    as a folder on the way, not as the final name (_win32_opens)."""
+    as a folder on the way, not as the final name (_other_win32_folders)."""
     if not p or (not literal and has_unresolved(p)) or not is_abs(p):
         return ""
     s = p.replace(chr(92), "/")
@@ -222,14 +250,12 @@ def link_resolved(p: str, literal: bool = False, refuse: bool = True, folder: bo
         # rejects `j|`; Git Bash opens `j.` as written and `j|` as j U+F07C (_msys_spelling). Both are resolved,
         # the second only when it differs; when both land through links in different places, refused.
         alt = _msys_spelling(s)
-        opened = _win32_opens(s, last_is_final=not folder)
+        # Folders Win32 reaches where _win_alias is not exact (`s .` is `s `, not `s`): read last, below.
+        others = _other_win32_folders(s, alt, folder)
         s = _win_alias(s)
         real = _resolve_spelling(s, refuse)
-        if opened not in (s, alt):
-            # A third folder: the one Win32 reaches where _win_alias is not exact (`s .` is `s `, not `s`).
-            real = _or_landing_of(real, opened, refuse)
         if alt == s:
-            return real
+            return _or_landings_of(real, others, refuse)
         other = _resolve_spelling("//?/" + alt, refuse)
         # 4.1.2 release review: unwrapped by _unverbatim (I5: a slice turned `//?/UNC/h/s/x` into `UNC/h/s/x`), and
         # BOTH landings un-mapped before comparing (I4: a target folder that really holds U+F07C compared unequal
@@ -238,7 +264,7 @@ def link_resolved(p: str, literal: bool = False, refuse: bool = True, folder: bo
         if real and other and _lexical_norm(_unmsys(real)) != _lexical_norm(_unmsys(other)):
             _LINKS_UNRESOLVED[0] = _LINKS_UNRESOLVED[0] or refuse
             _LINKS_DISAGREE[0] = _LINKS_DISAGREE[0] or refuse
-        return real or other
+        return _or_landings_of(real or other, others, refuse)
     return _resolve_spelling(s, refuse)
 
 
@@ -494,10 +520,11 @@ def link_entries_matched(p: str, refuse: bool = True) -> list:
         # into the device `\\.\nul`, so the entries of a real folder `<w>/deep/nul` were named under `//./nul` and
         # `touch "<w>/deep/nul/ref$X/x"` read 0 (v4.1.1 and 9368d5db: 1). The folder Win32 opens for `head` is
         # modelled as _win_alias (trailing dots and spaces dropped) plus normpath (`..` collapsed lexically), which
-        # converts no device name. It is LISTED by that verbatim spelling too (issue #77): one Windows 11 install
-        # answered the plain path of a real folder `<w>/deep/nul` with WinError 1, the device, and the listing found
-        # no link. The model is exact for the LAST component only: Win32 keeps trailing spaces and several trailing
-        # dots on an intermediate one. The as-written spelling below covers those folders, with its `..` collapsed
+        # converts no device name. It is LISTED by that verbatim spelling too (issue #77): under some Python versions
+        # (the reporter measured 3.13.18, 3.14.10 and 3.15.3; not 3.12.16, 3.13.14 or 3.14.5) os.scandir answers the
+        # plain path of a real folder `<w>/deep/nul` with WinError 1 and the listing found no link. The model is
+        # exact for the LAST component only: Win32 keeps trailing spaces and several trailing dots on an
+        # intermediate one. The as-written spelling below covers most of those folders, with its `..` collapsed
         # the same lexical way, because a verbatim path resolves none: `<w>/s /x/../ref$X` listed nothing where
         # Win32 reaches the folder `s ` (MEASURED 2026-12-25).
         win32 = "//?/" + os.path.normpath(_win_alias(head)).replace(chr(92), "/")

@@ -5037,10 +5037,11 @@ class TestLinkNamesGitBashSpellsDifferently(unittest.TestCase):
         self.assertFalse(got["links_unresolved"])
 
     def test_RED_a_device_named_folder_is_listed_where_win32_reads_its_plain_path_as_the_device(self):
-        # Issue #77, MEASURED by the reporter on one Windows 11 build 26300 install: os.scandir of the plain path of a
-        # real folder `<w>/deep/nul` raises WinError 1 (the device), and only its verbatim spelling lists the folder.
-        # The plain listing then found no link, and `touch "<w>/deep/nul/ref$X/x"` read writes_reference False with
-        # links_unresolved False. Other installs of that build list both spellings, so that answer is simulated here.
+        # Issue #77, MEASURED by the reporter on one Windows 11 build: under Python 3.13.18, 3.14.10 and 3.15.3
+        # os.scandir of the plain path of a real folder `<w>/deep/nul` raises WinError 1, and only its verbatim
+        # spelling lists the folder. The plain listing then found no link, and `touch "<w>/deep/nul/ref$X/x"` read
+        # writes_reference False with links_unresolved False. Python 3.12.16, 3.13.14 and 3.14.5 list both
+        # spellings, so that answer is simulated here.
         from unittest import mock
         self.mkdir("deep")
         self.mkdir("deep" + BS + "nul")
@@ -5192,7 +5193,8 @@ class TestLinkNamesGitBashSpellsDifferently(unittest.TestCase):
         # dot/space suffix up to three characters, the junction only in the folder Win32 reaches: these 3 of 15
         # read no link, listed or resolved. The spellings read until then were `s` (every trailing dot and space
         # dropped) and the text as written.
-        for typed, real in (("s .", "s "), ("t. .", "t. "), ("u  .", "u  ")):
+        # ` .`, a name of only a space and a dot, is the folder named with one space (independent review).
+        for typed, real in (("s .", "s "), ("t. .", "t. "), ("u  .", "u  "), (" .", " ")):
             self.mkdir(real)
             self.junction(real + BS + "refj")
             for cmd in ("touch " + DQ + self.W + "/" + typed + "/refj$X/libraries/wares.xml" + DQ,    # listed
@@ -5221,6 +5223,42 @@ class TestLinkNamesGitBashSpellsDifferently(unittest.TestCase):
         got = self.f("touch " + DQ + self.W + "/v ./$X/wares.xml" + DQ)
         self.assertTrue(got["writes_reference"])
         self.assertFalse(got["links_unresolved"])
+
+    def test_RED_a_directory_given_last_is_also_read_as_a_folder_on_the_way(self):
+        # `copy x "<W>\v ."` and `Copy-Item x '<W>\v .'` put the file under the folder `v `: the program opens
+        # `<W>\v .\x`, where `v .` is a folder on the way (independent review, MEASURED with both). As a last name
+        # `v .` is `v`, a plain folder here, so the guard read no link.
+        self.mkdir("v")
+        self.junction("v ")
+        got = self.f("cp a.xml " + Q + self.W + "/v ." + Q)
+        self.assertTrue(got["writes_reference"])
+        self.assertFalse(got["links_unresolved"])
+
+    def test_RED_a_junction_named_like_a_device_before_an_unresolved_part(self):
+        # `<W>/nul/$X/...`: a folder named `nul` that more path follows is a real folder to Windows 11, and here it
+        # is a junction. Its plain lstat as a LAST name answers for the device, so the head read no link (found by
+        # tests/test_guard_links_under_device_named_folders.py, 1 of 24 questions, the same on 4.3.2's guard).
+        self.junction("nul")
+        got = self.f("touch " + DQ + self.W + "/nul/$X/wares.xml" + DQ)
+        self.assertTrue(got["writes_reference"])
+        self.assertFalse(got["links_unresolved"])
+
+    def test_the_older_readings_keep_their_answer_and_a_read_only_operand_is_not_refused(self):
+        # `d .` as Git Bash opens it holds a link into the reference; `d `, which Win32 opens, holds one elsewhere.
+        # The answer the guard gave before the Win32 reading existed stays (independent review: a read rule lost
+        # its verdict when the new landing replaced it), and for an operand that is only read, two landings apart
+        # are no refusal.
+        self.mkdir("elsewhere")
+        self.mkdir("d .")
+        self.junction("d ." + BS + "refj")
+        self.mkdir("d ")
+        self.junction("d " + BS + "refj", target=self.work / "elsewhere")
+        H._LINKS_UNRESOLVED[0] = H._LINKS_DISAGREE[0] = False     # asked directly, not through facts(), which resets
+        H._LINK_RESOLVED[0] = H._LINK_PROBED[0] = 0
+        landed = H.link_resolved(self.W + "/d ./refj/libraries/wares.xml", literal=True, refuse=False)
+        self.assertEqual(os.path.normcase(os.path.normpath(landed)),
+                         os.path.normcase(str(self.ref / "libraries" / "wares.xml")))
+        self.assertFalse(H._LINKS_UNRESOLVED[0] or H._LINKS_DISAGREE[0])
 
     def test_RED_a_stream_suffix_leaves_the_folder_name_before_it_as_written(self):
         # NTFS takes the name before a `:` exactly as written: `m.::$INDEX_ALLOCATION` is the folder `m.`, not `m`
