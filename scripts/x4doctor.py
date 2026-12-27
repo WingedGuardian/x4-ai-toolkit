@@ -1079,14 +1079,34 @@ CLAUDE_GUARDS = (("protect-bash.sh", ("Bash", "PowerShell", "Monitor")),
 
 
 def _matches_tool(matcher, tool: str) -> bool:
-    """Does Claude Code run a group with this matcher for `tool`? Absent, "" and "*" mean every tool."""
+    """Does Claude Code run a group with this matcher for `tool`? (code.claude.com/docs/en/hooks, read 2026-12-26)
+
+    Absent, "" and "*" mean every tool; names separated by | or , are exact names; anything else is a JavaScript
+    regular expression. Of those only the forms JavaScript and Python read alike are judged; the rest cover nothing here.
+    """
     import re
     if matcher in (None, "", "*"):
         return True
+    if not isinstance(matcher, str):
+        return False
+    if re.fullmatch(r"[\w\-|, ]+", matcher, re.ASCII):
+        return tool in [name.strip() for name in re.split(r"[|,]", matcher)]
+    if "(?" in matcher or not re.fullmatch(r"[\w\-|.*+^$()]+", matcher, re.ASCII):
+        return False
     try:
-        return isinstance(matcher, str) and re.fullmatch(matcher, tool) is not None
+        return re.fullmatch(matcher, tool) is not None
     except re.error:
         return False        # silent-ok: False is the answer -- a matcher that is no pattern covers no tool
+
+
+def _runs_guard(handler: dict, script: str) -> bool:
+    """Does this hook run our guard and wait for its answer? Exactly our command: with anything before or after it the
+    guard may not run, or its refusal may be lost. `async` cannot refuse, `if` skips calls."""
+    return (handler.get("type") == "command"
+            and handler.get("command") in ['bash "%s/.claude/hooks/%s"' % (folder, script)
+                                           for folder in ("$CLAUDE_PROJECT_DIR", "${CLAUDE_PROJECT_DIR}")]
+            and handler.get("shell", "bash") == "bash"
+            and not any(handler.get(key) for key in ("async", "asyncRewake", "if", "args")))
 
 
 def _read_json(p: Path):
@@ -1108,8 +1128,7 @@ def check_claude(ctx: Ctx) -> list[Check]:
         pre = (s.get("hooks") or {}).get("PreToolUse") or []
         missing = []
         for script, tools in CLAUDE_GUARDS:
-            groups = [g for g in pre if any(h.get("type") == "command" and "/.claude/hooks/%s\"" % script
-                                            in (h.get("command") or "") for h in g.get("hooks") or [])]
+            groups = [g for g in pre if any(_runs_guard(h, script) for h in g.get("hooks") or [])]
             bare = [t for t in tools if not any(_matches_tool(g.get("matcher"), t) for g in groups)]
             if bare:
                 missing.append("%s for %s" % (script, ", ".join(bare)))
@@ -1117,7 +1136,8 @@ def check_claude(ctx: Ctx) -> list[Check]:
         n = 0
         for g in pre:
             for h in g.get("hooks") or []:
-                cmd = (h.get("command") or "").replace("$CLAUDE_PROJECT_DIR", str(ctx.root))
+                cmd = (h.get("command") or "").replace("${CLAUDE_PROJECT_DIR}", "$CLAUDE_PROJECT_DIR").replace(
+                    "$CLAUDE_PROJECT_DIR", str(ctx.root))
                 m = re.search(r'"([^"]+\.(?:sh|py))"', cmd)
                 if m:
                     n += 1
@@ -1913,8 +1933,9 @@ def _windows_codex_pretooluse(ctx: Ctx) -> Check:
         wrapper_windows = str(wrapper).replace("/", chr(92))
         # What the command DOES is judged, not its text (CLAUDE_GUARDS says why): it starts the entry point, and one
         # of them is a single command, because Windows PowerShell 5.1 cannot parse a `||` chain (issue #81). It is also
-        # RUN below, so nothing but PowerShell with plain options on that one file counts as ours.
-        start = re.compile(r'(?:powershell|pwsh)(?:\.exe)?(?: -[A-Za-z]+(?: [A-Za-z]+)?)* -File "%s" pre_tool_use'
+        # RUN below, so only PowerShell with these three options on that one file counts as ours.
+        start = re.compile(r'(?:powershell|pwsh)(?: -(?:NoProfile|NonInteractive|ExecutionPolicy Bypass))*'
+                           r' -File "%s" pre_tool_use'
                            % re.escape(wrapper_windows))
         ours = [c for c in shipped if all(start.fullmatch(part) for part in c.split(" || "))]
         single = [c for c in ours if " || " not in c]

@@ -1072,7 +1072,10 @@ def test_a_missing_PowerShell_matcher_is_FAIL(sandbox):
 
 
 @pytest.mark.parametrize("matcher, covered", [("Bash|PowerShell|Monitor", True), ("", True), ("*", True), (".*", True),
-                                              ("Bash|PowerShell", False), ("Bash|PowerShellMonitor", False), ("(", False)])
+                                              ("Bash, PowerShell, Monitor", True), ("^(Bash|PowerShell|Monitor)$", True),
+                                              ("Bash|PowerShell", False), ("Bash|PowerShellMonitor", False), ("(", False),
+                                              ("(Bash|PowerShell|Moni)", False), ("bash|powershell|monitor", False),
+                                              ("(?i)(bash|powershell|monitor)", False), (r"\A(Bash|PowerShell|Monitor)\Z", False)])
 def test_claude_wiring_judges_the_tools_a_matcher_covers_not_its_text(sandbox, matcher, covered):
     """This check also judges the NEXT release during an update, so another way to write the same coverage must pass."""
     p = sandbox.root / ".claude" / "settings.json"
@@ -1083,6 +1086,41 @@ def test_claude_wiring_judges_the_tools_a_matcher_covers_not_its_text(sandbox, m
     p.write_text(json.dumps(s), encoding="utf-8")
     r = {r.id: r for r in doc.check_claude(sandbox.ctx())}["claude.wiring"]
     assert (r.status == doc.OK) is covered and ("Monitor" in r.detail) is not covered, r
+
+
+GUARD_SCRIPTS = ("protect-bash.sh", "protect-files.sh", "no-detached-launch.sh")
+RUNS_NO_GUARD = {
+    "another folder": lambda h: h.update(command=h["command"].replace("$CLAUDE_PROJECT_DIR", "/elsewhere")),
+    "never reached": lambda h: h.update(command="true || " + h["command"]),
+    "commented out": lambda h: h.update(command="# " + h["command"]),
+    "answer thrown away": lambda h: h.update(command=h["command"] + " >/dev/null"),
+    "async": lambda h: h.update({"async": True}),
+    "asyncRewake": lambda h: h.update(asyncRewake=True),
+    "only some calls": lambda h: h.update({"if": "Bash(git *)"}),
+    "arguments": lambda h: h.update(args=["x"]),
+    "another shell": lambda h: h.update(shell="powershell"),
+    "not a command": lambda h: h.update(type="prompt"),
+}
+
+
+@pytest.mark.parametrize("script", GUARD_SCRIPTS)
+@pytest.mark.parametrize("change", [None, "braces", *RUNS_NO_GUARD])
+def test_claude_wiring_needs_a_hook_that_really_runs_the_guard(sandbox, script, change):
+    p = sandbox.root / ".claude" / "settings.json"
+    s = json.loads(p.read_text(encoding="utf-8"))
+    ours = [h for g in s["hooks"]["PreToolUse"] for h in g["hooks"] if script in h.get("command", "")]
+    assert ours
+    for h in ours:
+        if change == "braces":
+            h["command"] = h["command"].replace("$CLAUDE_PROJECT_DIR", "${CLAUDE_PROJECT_DIR}")
+        elif change:
+            RUNS_NO_GUARD[change](h)
+    p.write_text(json.dumps(s), encoding="utf-8")
+    r = {r.id: r for r in doc.check_claude(sandbox.ctx())}["claude.wiring"]
+    if change in (None, "braces"):
+        assert r.status == doc.OK, r
+    else:
+        assert r.status == doc.FAIL and script + " for " in r.detail, r
 
 
 def test_a_missing_no_detached_launch_registration_is_FAIL(sandbox):

@@ -162,9 +162,49 @@ def test_rendered_adapter_real_guard_path(case, tmp_path):
     # Actual rendered adapter -> actual shell guard -> transcript reader -> backup.
     decision, reason = run_adapter(env, p)
     assert decision == "allow", reason
+    p["tool_use_id"] = "a-later-call"
     decision, reason = run_adapter(env, p)
     # The test transport labels an ASK_PREFIX native deny as semantic 'ask'.
     assert decision == "ask" and "consumed" in reason
+
+
+@pytest.mark.parametrize("ids, allowed", [(("call-1", "call-1"), 2), (("call-1", "call-2"), 1), ((None, None), 1)])
+def test_two_hooks_of_one_call_share_its_grant_and_two_calls_do_not(case, tmp_path, ids, allowed):
+    """Codex on Windows starts two hooks at once for each tool call, and one refusal blocks the call."""
+    payload, _calls, _verdict, _roots, _scope, transcript, env = case
+    approve(case)
+    runs = []
+    for call in ids:
+        p = native("apply_patch_update", tmp_path, command=payload["tool_input"]["command"])
+        p.update(session_id="session-one", transcript_path=str(transcript), tool_use_id=call)
+        if call is None:
+            del p["tool_use_id"]
+        runs.append(p)
+    with ThreadPoolExecutor(2) as pool:
+        answers = list(pool.map(lambda p: run_adapter(env, p), runs))
+    assert [decision for decision, _ in answers].count("allow") == allowed, answers
+
+
+def test_a_receipt_still_being_written_is_read_again_and_a_broken_one_refuses(case, monkeypatch):
+    case[0]["tool_use_id"] = "call-1"
+    approve(case)
+    pending = prepare(case)[1]
+    assert pa.consume(pending) is None
+    whole = pending[1].read_bytes()
+    naps = []
+
+    def finish(_seconds):
+        naps.append(1)
+        if len(naps) == 3:
+            pending[1].write_bytes(whole)
+
+    monkeypatch.setattr(pa.time, "sleep", finish)
+    pending[1].write_bytes(whole[:20])
+    assert pa.consume(pending) is None and len(naps) == 3
+    for broken in (b"", b"[]", b'{"scope": {}}'):
+        pending[1].write_bytes(broken)
+        monkeypatch.setattr(pa.time, "sleep", lambda _seconds: None)
+        assert pa.consume(pending)["decision"] == "deny" and prepare(case)[1] is None, broken
 
 
 def test_backup_failure_never_consumes(case, monkeypatch):

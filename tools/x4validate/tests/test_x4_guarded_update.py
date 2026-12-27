@@ -1073,13 +1073,22 @@ def test_windows_update_canary_checks_the_configured_pretooluse(world, monkeypat
         assert len(requests) == 2 and "Write-Output" in requests[1]["tool_input"]["command"]
 
 
+def altered_command(altered, single):
+    """`altered` around the shipped command, or (ending in -File) in place of everything before its script path."""
+    return altered + single.split(" -File", 1)[1] if altered.endswith(" -File") else altered.format(single)
+
+
 @pytest.mark.parametrize("altered", ["echo altered", "echo altered & {}", "{} & echo altered", "{} || echo altered",
-                                     "powershell -Command evil -File x; {}"])
+                                     "powershell -Command evil -File x; {}", *(
+                                         "powershell " + options + " -File" for options in (
+                                             "-Command calc", "-c calc", "-EncodedCommand ZGlyAA", "-File other",
+                                             "-NoProfile calc", "-NoExit"))])
 def test_windows_update_canary_does_not_run_a_different_command_even_if_in_the_template(world, monkeypatch, altered):
     root, _ = world
     template = json.loads((HARNESS / "codex-hooks.json.tmpl").read_text(encoding="utf-8-sig"))
+    single = template["hooks"]["PreToolUse"][-1]["hooks"][0]["commandWindows"]
     for group in template["hooks"]["PreToolUse"]:
-        group["hooks"][0]["commandWindows"] = altered.format(template["hooks"]["PreToolUse"][-1]["hooks"][0]["commandWindows"])
+        group["hooks"][0]["commandWindows"] = altered_command(altered, single)
     _configure_windows_codex(root, json.dumps(template))
     monkeypatch.setattr(doc, "_on_windows", lambda: True)
     monkeypatch.setattr(doc, "_run_windows_codex_hook", lambda *a, **k: pytest.fail("executed an unrelated command"))
@@ -1103,6 +1112,25 @@ def test_windows_update_canary_refuses_ineffective_hook_wiring(world, monkeypatc
     monkeypatch.setattr(doc, "_run_windows_codex_hook", lambda *a, **k: pytest.fail("used bad hook wiring"))
     code, out, _ = _canary(monkeypatch, root, [_row("toolchain.bash", doc.OK)])
     assert code == 1 and message in out, out
+
+
+@pytest.mark.parametrize("change", ["chain missing", "single missing", "chain twice", "single twice"])
+def test_windows_update_canary_wants_each_shipped_hook_once_in_the_settings(world, monkeypatch, change):
+    root, _ = world
+    _configure_windows_codex(root)
+    path = root / ".codex/hooks.json"
+    settings = json.loads(path.read_text(encoding="utf-8"))
+    pre = settings["hooks"]["PreToolUse"]
+    which = 0 if change.startswith("chain") else 1
+    if change.endswith("missing"):
+        del pre[which]
+    else:
+        pre.append(pre[which])
+    path.write_text(json.dumps(settings), encoding="utf-8")
+    monkeypatch.setattr(doc, "_on_windows", lambda: True)
+    monkeypatch.setattr(doc, "_run_windows_codex_hook", lambda *a, **k: pytest.fail("used bad hook wiring"))
+    code, out, _ = _canary(monkeypatch, root, [_row("toolchain.bash", doc.OK)])
+    assert code == 1 and "expected exactly one rendered" in out, out
 
 
 @pytest.mark.parametrize(("keep", "code", "detail"), [
