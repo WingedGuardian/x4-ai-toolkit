@@ -1692,13 +1692,23 @@ function Recycle-InstallerPaths($victims) {
   if (-not $victims.Count) { return }
   $py = Find-OcPython
   if (-not $py) { throw 'Recycling old installer files needs Python >= 3.10' }
-  $r = Invoke-X4Native $py[0] (@($py | Select-Object -Skip 1) + @((Join-Path $SRC 'scripts/x4recycle.py')) + $victims)
+  $r = Invoke-X4Native $py[0] (@($py | Select-Object -Skip 1) + @((Join-Path $SRC 'scripts/x4recycle.py')) + $victims) -MergeStderr   # its reason is on stderr
   if ($r.Rc -ne 0) { throw ('Recycling old installer files failed: ' + $r.Out) }
 }
 
 function Recycle-CopyPrune($dest) {
   $victims = @($X4CopyPrune | ForEach-Object { Join-Path $dest $_ } | Where-Object { Test-Path -LiteralPath $_ })
   Recycle-InstallerPaths $victims
+}
+
+#: Before the copy, and says what a failure leaves behind. Mirror: recycle_before_copy in install.sh.
+function Recycle-BeforeCopy($dest) {
+  try { Recycle-CopyPrune $dest } catch {
+    throw ($_.Exception.Message + "`n" +
+      "No toolkit file has been copied, so this folder is still the old version. A changed CLAUDE.md, AGENTS.md or`n" +
+      "KNOWLEDGEBASE.md may already be kept under the name given above. Another program may have a file open: close`n" +
+      "editors, terminals and agents that use this folder, then run the same command again. That is safe.")
+  }
 }
 
 function Test-BuildInfoPrecheck($dest, $tracked) {
@@ -1789,7 +1799,7 @@ function Copy-Toolkit($dest) {
   # the same file has the same inode in each and a recursive copy refuses. A cleanup
   # that only runs after the copy cannot make the copy possible. Kept in step with
   # install.sh deliberately -- one installer correct by accident is how the two drift.
-  Recycle-CopyPrune $dest
+  Recycle-BeforeCopy $dest
 
   # A STALE BUILD-INFO: see the mirror in install.sh (copy_toolkit). Recycled when the source has none, or when it is a
   # checkout (only git's tracked set is copied, which never holds BUILD-INFO); it is not in $X4CopyPrune, which would also

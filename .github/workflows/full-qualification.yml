@@ -863,8 +863,8 @@ jobs:
           #   READ on run 52030239817 (bf145ec1): ubuntu 549, windows 95. The one not derived is a Windows permission case
           #   in test_x4refguard_behaviour. Ceilings: 549 + 3, 95 + 3.
           # Installers keep the user's files, DERIVED: ubuntu +8 (`ps51` cases of test_installer_keeps_user_files), windows 0.
-          #   549 + 8 = 557. Ceiling 557 + 3 = 560. Re-READ on the next run.
-          X4_MAX_SKIPS: ${{ matrix.os == 'ubuntu-latest' && '560' || '98' }}
+          #   Its recycle test +1: 549 + 9 = 558. Ceiling 558 + 3 = 561. Re-READ on the next run.
+          X4_MAX_SKIPS: ${{ matrix.os == 'ubuntu-latest' && '561' || '98' }}
           # No .pyc from CI: a stale cache cannot then masquerade as the source.
           PYTHONDONTWRITEBYTECODE: '1'
         # --extra geometry (4.0.1): without it test_geometry*.py skip whole, and the x4similar
@@ -1047,7 +1047,8 @@ jobs:
     # 1278 + 9 = 1287. READ on run 52030239817 (bf145ec1): 1287, as derived. Ceiling 1287 + 3 = 1290.
     # +4, counted in an install of this branch: test_x4_guarded_update's earlier-release health checks 2 and release
     # folder list 1, test_gen_codex_tree's two-hook check 1 (all REPO-ONLY). 1287 + 4 = 1291. Ceiling 1291 + 3 = 1294.
-    # +24, DERIVED: test_installer_keeps_user_files, 8 tests on 3 shells (REPO-ONLY). 1291 + 24 = 1315. Ceiling 1318.
+    # +24, DERIVED: test_installer_keeps_user_files, 8 tests on 3 shells (REPO-ONLY), and its recycle test 3.
+    # 1291 + 27 = 1318. Ceiling 1318 + 3 = 1321.
     runs-on: ubuntu-latest
     timeout-minutes: 120
     steps:
@@ -1132,7 +1133,7 @@ jobs:
           python3 .github/scripts/installed_suite_verdict.py \
             --junit "$RUNNER_TEMP/installed-suite.xml" \
             --root "$RUNNER_TEMP/installed-toolkit" \
-            --min-tests 6000 --min-passed 5300 --max-skips 1318
+            --min-tests 6000 --min-passed 5300 --max-skips 1321
 
   hook-mutation:
     name: hook mutation (${{ matrix.os }}, shard ${{ matrix.shard }}/8)

@@ -84,6 +84,22 @@ def test_a_dry_run_names_the_files_it_would_keep(installer, tmp_path):
     assert "      README.md\n" not in r.stdout.replace("\r", "").split("would be copied:", 1)[1]
 
 
+@INSTALLERS
+def test_a_failed_recycle_step_gives_its_reason_and_the_state_of_the_folder(installer, tmp_path):
+    """install.ps1 threw the recycler's reason away: the user read "failed:" and nothing else."""
+    src, dest = _source(tmp_path), _fresh(tmp_path)
+    (src / "scripts" / "x4recycle.py").write_text(
+        "import sys\nprint('REFUSING: python.exe is held open', file=sys.stderr)\nsys.exit(1)\n", encoding="utf-8")
+    (dest / "tools" / "x4validate" / ".venv").mkdir(parents=True)
+    (dest / "KNOWLEDGEBASE.md").write_text("kb\n", encoding="utf-8")
+    (dest / "setup.sh").write_text("the old release's\n", encoding="utf-8")
+    r = _install(installer, tmp_path, dest, "--agent", "claude", source=src)
+    said = " ".join((r.stdout + r.stderr).split())
+    assert r.returncode != 0, _ok(r)
+    assert "python.exe is held open" in said and "still the old version" in said and "run the same command again" in said, said
+    assert (dest / "setup.sh").read_text(encoding="utf-8") == "the old release's\n"
+
+
 def _configured(tmp_path: Path, dest: Path, **paths) -> None:
     lines = {"X4_TOOLKIT": dest, "X4_GAME": tmp_path / "game", **paths}
     (dest / "tools" / "x4validate").mkdir(parents=True)

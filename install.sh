@@ -404,6 +404,16 @@ recycle_copy_prune() {
   recycle_installer_paths "${victims[@]}"
 }
 
+#: Before the copy, and says what a failure leaves behind. Mirror: Recycle-BeforeCopy in install.ps1.
+recycle_before_copy() {   # DEST
+  recycle_copy_prune "$1" && return 0
+  echo "ERROR: old installer files could not be recycled (the reason is above)." >&2
+  echo "  No toolkit file has been copied, so this folder is still the old version. A changed CLAUDE.md, AGENTS.md or" >&2
+  echo "  KNOWLEDGEBASE.md may already be kept under the name given above. Another program may have a file open: close" >&2
+  echo "  editors, terminals and agents that use this folder, then run the same command again. That is safe." >&2
+  return 1
+}
+
 precheck_build_info() {
   local dest="$1" tracked="$2"
   if { [ -e "$dest/BUILD-INFO" ] && [ ! -L "$dest/BUILD-INFO" ] && [ ! -f "$dest/BUILD-INFO" ]; } ||
@@ -482,7 +492,7 @@ copy_toolkit() {
   # kills the script at the cp, neither the prune below nor the config restore after it
   # ever ran. A cleanup that only runs after the copy cannot make the copy possible.
   local junk
-  recycle_copy_prune "$dest" || return 1
+  recycle_before_copy "$dest" || return 1
   # A STALE BUILD-INFO. It names the release this folder came from (the shared core's self-update reads it), so an
   # install from a git checkout over a release install, whose source has none, would otherwise keep the OLD release's
   # file and read as that older version. A generated, shipped file, never a user's: recycled like the prune list, but NOT
