@@ -860,8 +860,9 @@ jobs:
           #   already lacks four test_tool_properties_skip_is_not_a_pass rows this change made runnable).
           # Review fixes of #88, DERIVED: ubuntu +5, windows 0. `ps51` cases: relative_paths 1, source_without_agents 1,
           #   refuses_before_writing 2; and relative_paths' drive-relative path (Windows only) 1. 543 + 5 = 548.
-          #   Ceilings: 548 + 3, 95 + 3. Re-READ per file on the next run.
-          X4_MAX_SKIPS: ${{ matrix.os == 'ubuntu-latest' && '551' || '98' }}
+          #   READ on run 52030239817 (bf145ec1): ubuntu 549, windows 95. The one not derived is a Windows permission case
+          #   in test_x4refguard_behaviour. Ceilings: 549 + 3, 95 + 3.
+          X4_MAX_SKIPS: ${{ matrix.os == 'ubuntu-latest' && '552' || '98' }}
           # No .pyc from CI: a stale cache cannot then masquerade as the source.
           PYTHONDONTWRITEBYTECODE: '1'
         # --extra geometry (4.0.1): without it test_geometry*.py skip whole, and the x4similar
@@ -1041,7 +1042,7 @@ jobs:
     # New over the 1221 read before it: 49, the rows named here and test_x4testdeploy 3 (Windows NTFS publication) among them.
     # On the 4.4 base of 1229 READ: 1229 + 49 = 1278.
     # Review fixes of #88, DERIVED +9: relative_paths 4 and source_without_agents 3 (REPO-ONLY), refuses_before_writing 2 (`ps51`).
-    # 1278 + 9 = 1287. Ceiling 1287 + 3 = 1290. Re-READ per file on the next run.
+    # 1278 + 9 = 1287. READ on run 52030239817 (bf145ec1): 1287, as derived. Ceiling 1287 + 3 = 1290.
     runs-on: ubuntu-latest
     timeout-minutes: 120
     steps:
