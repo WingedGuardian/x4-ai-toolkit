@@ -1,0 +1,103 @@
+"""A PowerShell command whose path is computed is judged by the path it computes (issue #82).
+
+The guard reads the command text; nothing here runs. Each case goes through the entry every agent uses."""
+import json
+import os
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+from _layout import claude_hooks_source
+
+REPO = Path(__file__).resolve().parents[3]
+PWSH = shutil.which("pwsh") or shutil.which("powershell")
+pytestmark = pytest.mark.skipif(PWSH is None, reason="no PowerShell installed")
+
+
+@pytest.fixture(scope="module")
+def judge(tmp_path_factory):
+    """judge(command) -> (decision, message), with <reference>, <save>, <profile>, <safe> and <base> filled in."""
+    hooks = claude_hooks_source(REPO, why="the shell guard")
+    base = tmp_path_factory.mktemp("computed").resolve()
+    at = {"base": base, "reference": base / "reference", "profile": base / "profile",
+          "save": base / "profile" / "save", "safe": base / "safe", "game": base / "X4 Foundations"}
+    toolkit = base / "toolkit"
+    for folder in (*at.values(), at["game"] / "extensions", base / "mods", toolkit / "tools"):
+        folder.mkdir(parents=True, exist_ok=True)
+    shutil.copytree(REPO / "tools" / "modding_harness", toolkit / "tools" / "modding_harness",
+                    ignore=shutil.ignore_patterns("__pycache__"))
+    shutil.copy2(REPO / "tools" / "modding-harness.lock.json", toolkit / "tools")
+    env = {k: v for k, v in os.environ.items() if not k.startswith("X4_")}
+    env.update(X4_TOOLKIT=str(toolkit), X4_GAME=str(at["game"]), X4_EXTENSIONS=str(at["game"] / "extensions"),
+               X4_REFERENCE=str(at["reference"]), X4_PROFILE=str(at["profile"]), X4_SAVES=str(at["save"]),
+               X4_MODS=str(base / "mods"), X4_CONFIG="/nonexistent", X4_HOUSEKEEP_SWEEP="off", X4_NO_KNOWN_FOLDERS="1")
+
+    def run(command):
+        for name, path in at.items():
+            command = command.replace(f"<{name}>", str(path))
+        r = subprocess.run([sys.executable, str(hooks / "x4guard.py"), "check", "--kind", "shell", "--shell", "powershell",
+                            "--command", command], capture_output=True, env=env, cwd=at["safe"], timeout=120)
+        verdict = json.loads(r.stdout)
+        return verdict["decision"], (verdict.get("reason") or "") + (verdict.get("context") or "")
+    return run
+
+
+REFUSED = {
+    "Combine of a list of parts, stored": "$p = [IO.Path]::Combine('<profile>', 'save'); Remove-Item -Recurse -Force $p",
+    "Combine that starts again at a rooted part": "$p = [IO.Path]::Combine('<safe>', '<reference>'); Remove-Item -Recurse -Force $p",
+    "-f, stored": r"$p = '{0}\save' -f '<profile>'; Remove-Item -Recurse -Force $p",
+    "-f, inline": r"Remove-Item -Recurse -Force ('{0}\save' -f '<profile>')",
+    "two lists added": r"Remove-Item -Recurse -Force (@('<safe>\a') + @('<save>'))",
+    "entries of two listings, one of saves": r"$l = @(Get-ChildItem '<safe>\a' -Filter *.gz) + @(Get-ChildItem '<save>' -Filter *.gz); foreach ($f in $l) { Remove-Item $f.FullName }",
+    "-replace into a protected folder": r"$p = '<base>\zz' -replace 'zz','reference'; Remove-Item -Recurse -Force $p",
+    "command output in quotes": 'Remove-Item -Recurse -Force "$(Get-Content list.txt)"',
+    "a write to a -f path": r"Set-Content -Path ('{0}\libraries\a.xml' -f '<reference>') -Value x",
+    "a redirect to the second value of a loop": r"""foreach ($d in 'a', 'reference') { 'x' > "<base>\$d\libraries\a.xml" }""",
+    "text run for the second value of a loop": r"""foreach ($d in 'a', 'reference') { iex "Remove-Item -Recurse '<base>\$d'" }""",
+    "a copy into the second value of a loop": r"foreach ($d in '<safe>\a', '<reference>\a') { Copy-Item '<safe>\b' $d }",
+}
+
+
+@pytest.mark.parametrize("command", REFUSED.values(), ids=REFUSED)
+def test_a_computed_path_into_a_protected_folder_is_not_allowed(judge, command):
+    decision, message = judge(command)
+    assert decision in ("deny", "ask"), (decision, message)
+
+
+#: What the first reading refuses although the computed value looks harmless: the exact reading may not take it back.
+STILL_REFUSED = {
+    "a list changed by a method": r"$l = @('<base>', 'zz'); $l.SetValue('reference', 1); Remove-Item -Recurse -Force ($l -join '\')",
+    "a parameter named like a list": r"function f($l) { Remove-Item -Recurse -Force ($l -join '\') }; $l = @('<base>', 'zz'); f @('<base>', 'reference')",
+    "a list with one part on each line": "$l = @(\n'<profile>'\n'save'\n); Remove-Item -Recurse -Force ($l -join '\\')",
+    "an argument list assigned twice": "$a = '/c', \"rd /s /q <reference>\"; [string[]]$a = '/c', 'echo hi'; & cmd.exe $a",
+    "a drive letter taken off": r"'x' > (Split-Path -NoQualifier '<game>\01.cat')",
+}
+
+
+@pytest.mark.parametrize("command", STILL_REFUSED.values(), ids=STILL_REFUSED)
+def test_the_computed_reading_never_lifts_a_refusal(judge, command):
+    decision, message = judge(command)
+    assert decision in ("deny", "ask"), (decision, message)
+
+
+ALLOWED = {
+    "Combine in a work folder": "$t = [IO.Path]::Combine('<safe>', 'build'); Remove-Item -Recurse -Force $t",
+    "a dated name": 'Remove-Item "<safe>\\log-$(Get-Date -Format yyyyMMdd).txt"',
+    "an older dated name": "$d = (Get-Date).AddDays(-7).ToString('yyyyMMdd'); Remove-Item \"<safe>\\$d\" -Recurse",
+    "a list with one folder on each line": "$l = @(\n'<safe>\\a'\n'<safe>\\b'\n); foreach ($p in $l) { Remove-Item -Recurse -Force $p }",
+    "a -f name in a loop": r"foreach ($n in 'a','b') { Remove-Item ('<safe>\{0}.txt' -f $n) }",
+    "-replace of an extension": r"$p = '<safe>\a.txt'; Remove-Item ($p -replace '\.txt$', '.old')",
+    "the first of a listing": "$old = (Get-ChildItem '<safe>' -Filter *.log)[0]; Remove-Item $old.FullName",
+    "a fresh name in the temp folder": "$t = [IO.Path]::Combine([IO.Path]::GetTempPath(), [guid]::NewGuid().ToString()); Remove-Item $t -Recurse",
+    "entries of two listings": r"$l = @(Get-ChildItem '<safe>\a' -Filter *.log) + @(Get-ChildItem '<safe>\b' -Filter *.log); foreach ($f in $l) { Remove-Item $f.FullName }",
+    "a -f message": "git commit -m ('fix {0}' -f 'x')",
+}
+
+
+@pytest.mark.parametrize("command", ALLOWED.values(), ids=ALLOWED)
+def test_TWIN_an_everyday_computed_name_stays_allowed(judge, command):
+    decision, message = judge(command)
+    assert decision not in ("deny", "ask"), (decision, message)
