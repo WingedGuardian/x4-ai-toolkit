@@ -1031,7 +1031,7 @@ def _configure_windows_codex(root, template=None):
     _write(root, {"tools/x4_harness/codex-hooks.json.tmpl": template.encode("utf-8"),
                   ".codex/hooks/codex-entry.ps1": b"# Rendered hook fixture\n",
                   ".codex/hooks.json": settings.encode("utf-8")})
-    return json.loads(settings)["hooks"]["PreToolUse"][0]["hooks"][0]["commandWindows"]
+    return json.loads(settings)["hooks"]["PreToolUse"][-1]["hooks"][0]["commandWindows"]     # the single command
 
 
 @pytest.mark.parametrize(("answers", "expected", "detail"), [
@@ -1050,7 +1050,7 @@ def test_windows_update_canary_checks_the_configured_pretooluse(world, monkeypat
     requests = []
 
     def run(argv, *, stdin, **kwargs):
-        assert command in str(argv)
+        assert command in str(argv) and "||" not in str(argv)
         assert kwargs["env"]["X4_GUARD_CHECK"] == "1"
         request = json.loads(stdin)
         answer = answers[len(requests)]
@@ -1073,10 +1073,13 @@ def test_windows_update_canary_checks_the_configured_pretooluse(world, monkeypat
         assert len(requests) == 2 and "Write-Output" in requests[1]["tool_input"]["command"]
 
 
-def test_windows_update_canary_does_not_run_a_different_command_even_if_in_the_template(world, monkeypatch):
+@pytest.mark.parametrize("altered", ["echo altered", "echo altered & {}", "{} & echo altered", "{} || echo altered",
+                                     "powershell -Command evil -File x; {}"])
+def test_windows_update_canary_does_not_run_a_different_command_even_if_in_the_template(world, monkeypatch, altered):
     root, _ = world
     template = json.loads((HARNESS / "codex-hooks.json.tmpl").read_text(encoding="utf-8-sig"))
-    template["hooks"]["PreToolUse"][0]["hooks"][0]["commandWindows"] = "echo altered"
+    for group in template["hooks"]["PreToolUse"]:
+        group["hooks"][0]["commandWindows"] = altered.format(template["hooks"]["PreToolUse"][-1]["hooks"][0]["commandWindows"])
     _configure_windows_codex(root, json.dumps(template))
     monkeypatch.setattr(doc, "_on_windows", lambda: True)
     monkeypatch.setattr(doc, "_run_windows_codex_hook", lambda *a, **k: pytest.fail("executed an unrelated command"))
@@ -1092,14 +1095,35 @@ def test_windows_update_canary_does_not_run_a_different_command_even_if_in_the_t
 def test_windows_update_canary_refuses_ineffective_hook_wiring(world, monkeypatch, field, value, message):
     root, _ = world
     template = json.loads((HARNESS / "codex-hooks.json.tmpl").read_text(encoding="utf-8-sig"))
-    group = template["hooks"]["PreToolUse"][0]
-    target = group if field == "matcher" else group["hooks"][0]
-    target[field] = value
+    for group in template["hooks"]["PreToolUse"]:
+        target = group if field == "matcher" else group["hooks"][0]
+        target[field] = value
     _configure_windows_codex(root, json.dumps(template))
     monkeypatch.setattr(doc, "_on_windows", lambda: True)
     monkeypatch.setattr(doc, "_run_windows_codex_hook", lambda *a, **k: pytest.fail("used bad hook wiring"))
     code, out, _ = _canary(monkeypatch, root, [_row("toolchain.bash", doc.OK)])
     assert code == 1 and message in out, out
+
+
+@pytest.mark.parametrize(("keep", "code", "detail"), [
+    ("single", 0, "both controls"),                       # a later release that dropped the 4.3 chain
+    ("chain", 1, "can run under Windows PowerShell 5.1"),  # issue #81 back again
+])
+def test_windows_update_canary_judges_what_the_shipped_hooks_can_do(world, monkeypatch, keep, code, detail):
+    root, _ = world
+    template = json.loads((HARNESS / "codex-hooks.json.tmpl").read_text(encoding="utf-8-sig"))
+    pre = template["hooks"]["PreToolUse"]
+    pre[:] = [g for g in pre if ("||" in g["hooks"][0]["commandWindows"]) is (keep == "chain")]
+    assert len(pre) == 1
+    _configure_windows_codex(root, json.dumps(template))
+    monkeypatch.setattr(doc, "_on_windows", lambda: True)
+    monkeypatch.setattr(doc, "guard_probe", lambda ctx: ({"REFERENCE": str(root / "reference")}, ""))
+    deny = json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
+                                              "permissionDecisionReason": "BLOCKED: reference/ is read-only"}})
+    monkeypatch.setattr(doc, "_run_windows_codex_hook", lambda argv, *, stdin, **k: subprocess.CompletedProcess(
+        argv, 0, deny if "Remove-Item" in stdin else "", ""))
+    got, out, _ = _canary(monkeypatch, root, [_row("toolchain.bash", doc.OK)])
+    assert got == code and detail in out, out
 
 
 def test_the_hook_probe_keeps_native_and_msys_drive_paths_equivalent():
@@ -1561,3 +1585,28 @@ def test_setup_sh_writes_the_note_only_when_the_updater_runs_it(tmp_path, by_the
     assert said is by_the_updater, done.stdout + done.stderr
     assert (_note(root) is not None) is by_the_updater, done.stdout + done.stderr
     assert not list(root.rglob("__pycache__")), "setup left bytecode in the install"
+
+
+# ===================================== the health check of the release being REPLACED must pass on this one too ==
+
+@pytest.mark.parametrize("tag", ["v4.3.1", "v4.3.2"])
+def test_an_earlier_releases_health_check_passes_on_an_install_of_this_one(tmp_path, tag):
+    """An update runs the installed release's `x4doctor --update-canary` on the new files and rolls back when it fails.
+    Those checks compared some hook texts exactly, two fixes changed the texts, and no 4.3.x install could have taken
+    4.4. Nothing here ran an old check on new files, so only a rehearsal with the published zip showed it.
+    Add each release that has the guarded update; drop one only when updates from it are no longer supported."""
+    require_repo(".git", "install.sh", "agent/guards", why="builds the release tree from the toolkit's Git index")
+    flags = dict(creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    old = subprocess.run(["git", "archive", "--format=zip", tag, "scripts", "tools/x4_harness", "tools/modding_harness"],
+                         cwd=REPO, capture_output=True, **flags)
+    if old.returncode:
+        pytest.skip(f"tag {tag} is not in this clone -- its health check was NOT run on this tree")
+    zipfile.ZipFile(io.BytesIO(old.stdout)).extractall(tmp_path / "old")
+    root = _real_install(tmp_path, ["claude", "codex"], _release_tree())
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("X4_", "MODDING_HARNESS_")) and k != "CLAUDE_PROJECT_DIR"}
+    env.update(CLAUDE_CONFIG_DIR=str(tmp_path / "claude-config"), CODEX_HOME=str(tmp_path / "codex-home"))
+    done = subprocess.run([sys.executable, "-I", str(tmp_path / "old/scripts/x4doctor.py"), "--update-canary", "--root",
+                           str(root), "--toolkit", str(root)], cwd=root, env=env, capture_output=True, text=True,
+                          encoding="utf-8", errors="replace", timeout=300, **flags)
+    failed = [line for line in done.stdout.splitlines() if line.lstrip().startswith("FAIL")]
+    assert done.returncode == 0 and "PASS" in done.stdout, "\n".join(failed) or done.stdout[-1500:] + done.stderr[-1500:]

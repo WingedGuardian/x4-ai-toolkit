@@ -14,13 +14,24 @@
         ]
       },
       {
-        "matcher": "PowerShell|Monitor",
+        "matcher": "PowerShell",
         "hooks": [
           {
             "type": "command",
             "command": "bash \"$CLAUDE_PROJECT_DIR/.claude/hooks/protect-bash.sh\"",
             "timeout": 30,
             "statusMessage": "Checking PowerShell command safety..."
+          }
+        ]
+      },
+      {
+        "matcher": "Monitor",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash \"$CLAUDE_PROJECT_DIR/.claude/hooks/protect-bash.sh\"",
+            "timeout": 30,
+            "statusMessage": "Checking Monitor command safety..."
           }
         ]
       },

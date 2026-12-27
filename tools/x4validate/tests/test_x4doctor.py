@@ -1065,10 +1065,24 @@ def test_TWIN_the_shipped_claude_wiring_is_OK(sandbox):
 def test_a_missing_PowerShell_matcher_is_FAIL(sandbox):
     p = sandbox.root / ".claude" / "settings.json"
     s = json.loads(p.read_text(encoding="utf-8"))
-    s["hooks"]["PreToolUse"] = [g for g in s["hooks"]["PreToolUse"] if g.get("matcher") != "PowerShell|Monitor"]
+    s["hooks"]["PreToolUse"] = [g for g in s["hooks"]["PreToolUse"] if g.get("matcher") != "PowerShell"]
     p.write_text(json.dumps(s), encoding="utf-8")
     r = {r.id: r for r in doc.check_claude(sandbox.ctx())}["claude.wiring"]
-    assert r.status == doc.FAIL and "PowerShell" in r.detail, r
+    assert r.status == doc.FAIL and "protect-bash.sh for PowerShell (" in r.detail, r
+
+
+@pytest.mark.parametrize("matcher, covered", [("Bash|PowerShell|Monitor", True), ("", True), ("*", True), (".*", True),
+                                              ("Bash|PowerShell", False), ("Bash|PowerShellMonitor", False), ("(", False)])
+def test_claude_wiring_judges_the_tools_a_matcher_covers_not_its_text(sandbox, matcher, covered):
+    """This check also judges the NEXT release during an update, so another way to write the same coverage must pass."""
+    p = sandbox.root / ".claude" / "settings.json"
+    s = json.loads(p.read_text(encoding="utf-8"))
+    guard = [g for g in s["hooks"]["PreToolUse"] if "protect-bash.sh" in json.dumps(g)]
+    assert [g["matcher"] for g in guard] == ["Bash", "PowerShell", "Monitor"]
+    s["hooks"]["PreToolUse"] = [g for g in s["hooks"]["PreToolUse"] if g not in guard] + [{**guard[0], "matcher": matcher}]
+    p.write_text(json.dumps(s), encoding="utf-8")
+    r = {r.id: r for r in doc.check_claude(sandbox.ctx())}["claude.wiring"]
+    assert (r.status == doc.OK) is covered and ("Monitor" in r.detail) is not covered, r
 
 
 def test_a_missing_no_detached_launch_registration_is_FAIL(sandbox):
@@ -1082,7 +1096,7 @@ def test_a_missing_no_detached_launch_registration_is_FAIL(sandbox):
     s["hooks"]["PreToolUse"] = kept
     p.write_text(json.dumps(s), encoding="utf-8")
     r = {r.id: r for r in doc.check_claude(sandbox.ctx())}["claude.wiring"]
-    assert r.status == doc.FAIL and "Monitor" in r.detail and "not registered" in r.detail         and "the no-detached-launch guard group (matcher " in r.detail, r
+    assert r.status == doc.FAIL and "not registered" in r.detail and "no-detached-launch.sh for Bash, PowerShell, Monitor" in r.detail, r
 
 
 def test_claude_wiring_refuses_an_empty_detector_matcher(sandbox):
