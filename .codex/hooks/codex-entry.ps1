@@ -5,8 +5,8 @@
 #
 # Every event has a hook that is one command: Windows PowerShell 5.1 cannot parse `||`, and Codex starts
 # hooks under 5.1 when PowerShell 7 is absent, so neither half of a `pwsh ... || powershell ...` chain ran
-# (issue #81). pre_tool_use also keeps that chain as a second hook: the 4.3.x updater refuses an update
-# without it. So under PowerShell 7 this file runs twice, at the same time, for one tool call.
+# (issue #81). pre_tool_use also keeps that chain as a second hook: the 4.3.x updater rolls an
+# update back without it. So under PowerShell 7 this file runs twice, at the same time, for one tool call.
 #
 # Why a wrapper at all (MEASURED on Codex 0.160.0): a hook that crashes, exits non-zero, prints
 # unparseable output or a JSON key Codex does not know is "Failed" -- and the tool call RUNS.

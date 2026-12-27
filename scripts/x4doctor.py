@@ -1082,7 +1082,8 @@ def _matches_tool(matcher, tool: str) -> bool:
     """Does Claude Code run a group with this matcher for `tool`? (code.claude.com/docs/en/hooks, read 2026-12-26)
 
     Absent, "" and "*" mean every tool; names separated by | or , are exact names; anything else is a JavaScript
-    regular expression. Of those only the forms JavaScript and Python read alike are judged; the rest cover nothing here.
+    regular expression. Of those only plain forms, which JavaScript and Python read alike, are judged; the rest cover
+    nothing here.
     """
     import re
     if matcher in (None, "", "*"):
@@ -1091,7 +1092,7 @@ def _matches_tool(matcher, tool: str) -> bool:
         return False
     if re.fullmatch(r"[\w\-|, ]+", matcher, re.ASCII):
         return tool in [name.strip() for name in re.split(r"[|,]", matcher)]
-    if "(?" in matcher or not re.fullmatch(r"[\w\-|.*+^$()]+", matcher, re.ASCII):
+    if "(?" in matcher or re.search(r"[*+][*+]", matcher) or not re.fullmatch(r"[\w\-|.*+^$()]+", matcher, re.ASCII):
         return False
     try:
         return re.fullmatch(matcher, tool) is not None
@@ -1101,12 +1102,16 @@ def _matches_tool(matcher, tool: str) -> bool:
 
 def _runs_guard(handler: dict, script: str) -> bool:
     """Does this hook run our guard and wait for its answer? Exactly our command: with anything before or after it the
-    guard may not run, or its refusal may be lost. `async` cannot refuse, `if` skips calls."""
+    guard may not run, or its refusal may be lost. `async` cannot refuse, `if` skips calls, `args` starts the command
+    without a shell, and a guard stopped by a short timeout refuses nothing (ours have 30 s)."""
+    timeout = handler.get("timeout", 30)
     return (handler.get("type") == "command"
             and handler.get("command") in ['bash "%s/.claude/hooks/%s"' % (folder, script)
                                            for folder in ("$CLAUDE_PROJECT_DIR", "${CLAUDE_PROJECT_DIR}")]
             and handler.get("shell", "bash") == "bash"
-            and not any(handler.get(key) for key in ("async", "asyncRewake", "if", "args")))
+            and type(timeout) in (int, float) and timeout >= 10
+            and not any(handler.get(key) for key in ("async", "asyncRewake"))
+            and not any(key in handler for key in ("if", "args")))
 
 
 def _read_json(p: Path):

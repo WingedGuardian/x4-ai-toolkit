@@ -1075,7 +1075,9 @@ def test_a_missing_PowerShell_matcher_is_FAIL(sandbox):
                                               ("Bash, PowerShell, Monitor", True), ("^(Bash|PowerShell|Monitor)$", True),
                                               ("Bash|PowerShell", False), ("Bash|PowerShellMonitor", False), ("(", False),
                                               ("(Bash|PowerShell|Moni)", False), ("bash|powershell|monitor", False),
-                                              ("(?i)(bash|powershell|monitor)", False), (r"\A(Bash|PowerShell|Monitor)\Z", False)])
+                                              ("(?i)(bash|powershell|monitor)", False), (7, False),
+                                              ("(Bash|PowerShell|Monitor)+", True), ("(Bash|PowerShell|Monitor)*+", False),
+                                              ("(Bash|PowerShell|Monitor)++", False), (r"\A(Bash|PowerShell|Monitor)\Z", False)])
 def test_claude_wiring_judges_the_tools_a_matcher_covers_not_its_text(sandbox, matcher, covered):
     """This check also judges the NEXT release during an update, so another way to write the same coverage must pass."""
     p = sandbox.root / ".claude" / "settings.json"
@@ -1098,6 +1100,10 @@ RUNS_NO_GUARD = {
     "asyncRewake": lambda h: h.update(asyncRewake=True),
     "only some calls": lambda h: h.update({"if": "Bash(git *)"}),
     "arguments": lambda h: h.update(args=["x"]),
+    "no arguments, still without a shell": lambda h: h.update(args=[]),
+    "empty condition": lambda h: h.update({"if": ""}),
+    "no time to answer": lambda h: h.update(timeout=1),
+    "timeout that is no number": lambda h: h.update(timeout="30"),
     "another shell": lambda h: h.update(shell="powershell"),
     "not a command": lambda h: h.update(type="prompt"),
 }
