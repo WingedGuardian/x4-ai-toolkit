@@ -183,7 +183,7 @@ def test_subsystem_errors_beside_file_errors_are_counted_and_deny_a_clean_load(t
     it must say so rather than call the load clean."""
     notes = _notes_for(tmp_path, _OTHER_MODS_FILE, _WARE_ERROR)
     assert "1 engine subsystem error(s) (e.g. waredb 'mymod_gun')" in notes, notes
-    assert "x4effective who-sets" in notes and "clean load for this mod" not in notes, notes
+    assert "x4effective who-sets <kind> <name>" in notes and "clean load for this mod" not in notes, notes
     assert "1 other error(s) in this log name no file or script" in notes, notes
 
 

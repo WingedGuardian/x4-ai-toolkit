@@ -3267,7 +3267,8 @@ def check_debug_correlation(mod_dir: Path, config: _merge.Config, report: Report
             f"debug: {len(subsystem)} engine subsystem error(s)"
             + (f" (e.g. {named.subsystem} '{named.entity}')" if named else "")
             + " name a game entity, not a file -- NOT attributed to this or any mod "
-              "here. `x4effective who-sets <entity>` names the mods that set one")
+              "here. `x4effective who-sets <kind> <name>` (e.g. ware, job, "
+              "macro) names the mods that set one")
     unattributed = len(lookups) + len(subsystem) + len(parsed.unclassified)
     for e in entries:
         if e.ident_kind == "path":
