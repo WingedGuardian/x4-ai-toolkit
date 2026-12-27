@@ -862,7 +862,8 @@ def _created_prefixes():
 
 #: Swept prefixes whose only creator is maintainer-only code that the release zip leaves out (export-ignore).
 #: In an archive install the creator is absent, so its prefix cannot be traced there; a checkout still traces it.
-_MAINTAINER_ONLY_CREATORS = {"x4-tool-audit-pytest-": "tools/x4validate/audit/driver.py"}
+_MAINTAINER_ONLY_CREATORS = {"x4-tool-audit-pytest-": "tools/x4validate/audit/driver.py",
+                             "x4-pushgate-": "scripts/prepush-gate.py"}
 
 
 def _orphans(prefixes, created, repo):

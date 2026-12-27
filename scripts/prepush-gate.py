@@ -595,7 +595,7 @@ def main(argv=None) -> int:
     if rel:
         print("   tests for changed files: " + ", ".join(rel))
         # --durations=25: a 5,396 s run said only "trim this gate"; durations_check names the files that cost it.
-        with tempfile.TemporaryDirectory(prefix="x4-prepush-gate-") as tmp:
+        with tempfile.TemporaryDirectory(prefix="x4-pushgate-") as tmp:
             report = Path(tmp) / "tests.xml"
             g.step("changed-file tests ({} files)".format(len(rel)),
                    ["uv", "run", "--frozen", "python", "-m", "pytest", "-q", "-rfE", "-p", "no:cacheprovider",

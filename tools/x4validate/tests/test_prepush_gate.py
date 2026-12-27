@@ -213,7 +213,8 @@ def test_the_gate_is_not_shipped_and_nothing_that_ships_needs_it():
     # path before reading it, so a release install never needs it.
     allowed = {".gitattributes", "CHANGELOG.md", "tools/x4validate/tests/test_verify_hook_tests.py",
                "tools/x4validate/tests/test_deploy_guard_sources_cover_generated_guards.py",
-               "tools/x4validate/tests/test_x4_guarded_update.py"}
+               "tools/x4validate/tests/test_x4_guarded_update.py",
+               "tools/x4validate/tests/test_x4housekeep.py"}     # names it as a creator that an install lacks
     users = [p for p in listed.stdout.splitlines() if p not in allowed]
     # Anything naming it must itself be outside the bundle (export-ignored), or an installed copy would look for it.
     shipped = []
