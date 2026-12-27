@@ -14390,3 +14390,15 @@ by word as PowerShell, so 5 delete shapes x (PowerShell tool, Monitor) were allo
 text the way the program's command line is split and stops reading PowerShell there. KNOWN LIMIT: a delete aimed only at
 an unknown `%VAR%` is judged like the same `$env:` form. Re-derived by `TestStopParsingIsReadVerbatim` in
 `.claude/hooks/test_audit0924_hooks.py`.
+
+## F398 - a link behind an oddly named folder was read as no link · **DEFECT (measured)** · PRE-ARC · confidence 95% · FIXED 2026-12-26 (4.4), the remainder OPEN, disclosed
+
+Windows opens a folder under a name that can differ from the one typed, and Git Bash can differ from both. The guard
+looked for links under two spellings: the text as written, and the text without any trailing dots and spaces. Win32 opens
+a third one when a folder on the way ends in exactly one dot (`s .` is `s `), and takes the name before an NTFS stream
+suffix as written. A junction reachable only under that third name read as "no link", so a write or delete through it into
+the reference folder was not seen. The guard now asks for the folder Win32 opens (`_win32_opens`, `_other_win32_folders`)
+as well as the two older readings, and an older answer is never replaced by the new one. The summary row holds the
+measurements and lists what stays open: dot segments after such a name, the same through `cd` or a relative operand, and a
+stream suffix before an unresolved part. Re-derived by `TestLinkNamesGitBashSpellsDifferently` in
+`.claude/hooks/test_hook_facts.py` and by `tests/test_guard_links_under_device_named_folders.py`.
