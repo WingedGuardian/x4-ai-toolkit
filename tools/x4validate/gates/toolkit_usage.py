@@ -161,6 +161,8 @@ class Scan:
 
     def __init__(self) -> None:
         self.files = 0
+        self.agent_files = 0         # of those, subagent transcripts (in subfolders)
+        self.agent_commands = 0
         self.lines = 0
         self.unreadable: list[str] = []
         self.commands: list[tuple[str, str]] = []       # (YYYY-MM-DD, command)
@@ -172,21 +174,28 @@ class Scan:
 
     def banner(self) -> str:
         lo, hi = self.span
-        return (f"scanned {self.files} transcript(s), {self.lines} line(s), "
-                f"{len(self.unreadable)} unreadable -> {len(self.commands)} shell "
-                f"command(s), {lo or '?'} .. {hi or '?'}")
+        return (f"scanned {self.files} transcript(s) ({self.agent_files} from subagents), "
+                f"{self.lines} line(s), {len(self.unreadable)} unreadable -> "
+                f"{len(self.commands)} shell command(s) ({self.agent_commands} from "
+                f"subagents), {lo or '?'} .. {hi or '?'}")
+
+
+def _lines(fn: Path, unreadable: list[str]):
+    """One line at a time: a single transcript can be hundreds of megabytes."""
+    try:
+        with fn.open(encoding="utf-8", errors="replace") as fh:
+            yield from fh
+    except OSError as exc:
+        unreadable.append(f"{fn.name}: {exc}")
 
 
 def scan(tdir: Path) -> Scan:
     s = Scan()
-    for fn in sorted(tdir.glob("*.jsonl")):
+    for fn in sorted(tdir.rglob("*.jsonl")):
+        from_agent = fn.parent != tdir
         s.files += 1
-        try:
-            text = fn.read_text(encoding="utf-8", errors="replace")
-        except OSError as exc:
-            s.unreadable.append(f"{fn.name}: {exc}")
-            continue
-        for line in text.splitlines():
+        s.agent_files += from_agent
+        for line in _lines(fn, s.unreadable):
             line = line.strip()
             if not line:
                 continue
@@ -211,6 +220,7 @@ def scan(tdir: Path) -> Scan:
                 cmd = str((c.get("input") or {}).get("command") or "")
                 if cmd:
                     s.commands.append((day, cmd))
+                    s.agent_commands += from_agent
     if s.files == 0:
         _env.skip(f"no *.jsonl transcripts in {tdir}",
                   "refusing rather than reporting every capability as unused")

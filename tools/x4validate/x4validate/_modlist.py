@@ -210,19 +210,12 @@ def _resolve_identity(content_id: str, auto) -> tuple[int | None, str]:
                      if installed_name else []) + [_humanize(content_id)]
 
     hits, used_hint = [], None
-    try:
-        for hint in candidates:
-            hits = _search_with_fallback(hint)
-            if hits:
-                used_hint = hint
-                break
-    except _nexus.NexusFatal:
-        raise   # the whole run must stop (RG-2); "unsearched" is a per-mod answer
-    except _nexus.NexusError:
-        # silent-ok: an upstream-lookup failure is not a statement about the mod.
-        # The caller leaves the field unset (never "no update available"), so the
-        # unknown stays visibly unknown in the registry.
-        return None, "unsearched"
+    # A failed search raises: it says nothing about this mod, so there is no state to return.
+    for hint in candidates:
+        hits = _search_with_fallback(hint)
+        if hits:
+            used_hint = hint
+            break
     if not hits:
         return None, "unmatched"
 
@@ -288,7 +281,8 @@ def installed_build() -> tuple[str | None, str]:
               'printf "%s\\n" "$X4_APPMANIFEST"; x4_acf_buildid "$X4_APPMANIFEST"')
     try:
         r = subprocess.run([bash, "-c", script, "_", _X4_ENV_SH.as_posix()], env=env,
-                           capture_output=True, text=True, timeout=30)
+                           capture_output=True, text=True, encoding="utf-8",
+                           errors="replace", timeout=30)
     except (OSError, subprocess.SubprocessError) as e:
         return None, f"running x4_acf_buildid failed: {e}"
     lines = [ln.strip() for ln in r.stdout.splitlines() if ln.strip()]
@@ -371,7 +365,11 @@ def cmd_ingest(args) -> int:
         # Excluding the mod is right — X4 needs a readable content.xml too — but
         # it must not shrink the registry's world model in silence.
         print(f"warning: NOT INGESTED — {d}", file=sys.stderr)
-    new, matched, not_installed = _registry.merge_installed(reg, installed)
+    unread = {d.partition(": content.xml ")[0] for d in dropped if ": content.xml " in d}
+    kept = [m["id"] for m in reg["mods"] if m["auto"].get("installed") and m["auto"].get("folder") in unread]
+    if kept:
+        print(f"         still recorded as installed, from an earlier scan: {', '.join(kept)}", file=sys.stderr)
+    new, matched, not_installed = _registry.merge_installed(reg, installed, unread)
 
     # The build is a MEASUREMENT or it is UNKNOWN: --build, else the installed Steam manifest.
     # Never the previous registry value -- it may predate a game update (F123) -- but a value
@@ -536,7 +534,15 @@ def cmd_refresh(args) -> int:
     reg = _registry.load_registry(reg_path)
     today = datetime.now(timezone.utc).date()
     _nexus.reset_rate_limit()
-    want = set(args.ids.split(",")) if args.ids else None
+    want = {i.strip() for i in args.ids.split(",") if i.strip()} if args.ids else None
+    if want is not None and not want:
+        print("error: --ids names no mod. Nothing was refreshed.", file=sys.stderr)
+        return 2
+    unknown = sorted(want - {m["id"] for m in reg["mods"]}) if want else []
+    if unknown:
+        print(f"error: not in the registry: {', '.join(map(repr, unknown))}. Nothing was refreshed.",
+              file=sys.stderr)
+        return 2
 
     if want:
         # Explicit --ids targets a mod regardless of installed status (e.g. to
@@ -552,6 +558,7 @@ def cmd_refresh(args) -> int:
     if getattr(args, "dry_run", False):
         return _print_refresh_plan(mods, args, today)
 
+    already = sum(_refresh_plan_row(m, args, today) == "skip-today" for m in mods)
     resolved = fetched = errors = skipped = 0
     fatal: _nexus.NexusFatal | None = None
     checked: set[str] = set()     # rows whose update verdict was produced THIS run
@@ -566,6 +573,8 @@ def cmd_refresh(args) -> int:
     unconfirmed = len(_registry.needs_review(reg))
     print(f"refresh: {fetched} fetched, {resolved} newly id-resolved, {errors} errors, "
           f"{skipped} off-nexus (not searched) ({len(mods)} processed)")
+    if already:
+        print(f"         {already} row(s) skipped: already checked today (--force includes them)")
     if unconfirmed:
         # Never let a refresh read as "everything is up to date" while a chunk of
         # what it just fetched was fetched against a guessed identity.
@@ -671,14 +680,15 @@ def _refresh_rows(mods, args, today, checked: set[str]) -> tuple:
                 nid, state = _resolve_identity(m["id"], a)
             except _nexus.NexusFatal as exc:
                 return exc, resolved, fetched, errors, skipped
-            except _nexus.SteamUnavailable as exc:
-                # A transport failure is not a fact about this mod: overwriting
+            except (_nexus.NexusError, _nexus.SteamUnavailable) as exc:
+                # A failed lookup is not a fact about this mod: overwriting
                 # id_state/resolve with "unmatched" would read as a real identity
                 # verdict. Leave the existing row exactly as it was, just report the
                 # outage (and count it, so it is not indistinguishable from "clean").
                 a["error"] = str(exc)
                 errors += 1
                 continue
+            a.pop("error", None)   # the lookup worked this time
             a["id_state"] = state
             if nid:
                 a["nexus_id"] = nid
@@ -737,7 +747,7 @@ def _refresh_rows(mods, args, today, checked: set[str]) -> tuple:
 
 
 def cmd_dashboard(args) -> int:
-    reg_path = Path(args.registry) if args.registry else None
+    reg_path = _registry_path(args)
     reg = _registry.load_registry(reg_path)
     dash = _registry.write_dashboard(reg, _dash_path(reg_path))
     print(f"dashboard regenerated: {dash}")
@@ -760,13 +770,25 @@ def _registry_path(args) -> Path:
         # proceeds on the legitimately-not-yet-created file).
         return _registry.require(_registry.DEFAULT_REGISTRY, "the registry location",
                                  "set X4_MODS (or X4_REGISTRY), or pass --registry")
-    path = Path(args.registry)
+    path = _registry._registry_file(Path(args.registry))
     if not path.is_file():
         print(f"error: --registry is not a file: {path}", file=sys.stderr)
         print("       (an empty registry would make every id below look untracked)",
               file=sys.stderr)
         raise SystemExit(2)
     return path
+
+
+def _refuse_empty(reg, reg_path) -> bool:
+    """True, with the reason on stderr, when the registry has no active mod to answer about.
+
+    "Nothing needs review" is a statement about mods that were looked at."""
+    if any(_registry._active(m) for m in reg["mods"]):
+        return False
+    print(f"error: no active mods in the registry ({reg_path}), so there was nothing to check",
+          file=sys.stderr)
+    print("       (run `x4modlist ingest` to scan the installed mods)", file=sys.stderr)
+    return True
 
 
 def _find(reg, content_id):
@@ -777,7 +799,10 @@ def _find(reg, content_id):
 
 
 def cmd_needs_review(args) -> int:
-    reg = _registry.load_registry(Path(args.registry) if args.registry else None)
+    reg_path = _registry_path(args)
+    reg = _registry.load_registry(reg_path)
+    if _refuse_empty(reg, reg_path):
+        return 2
     review = _registry.needs_review(reg)
     if not review:
         print("nothing needs spot-check")
@@ -815,6 +840,7 @@ def cmd_resolve(args) -> int:
         h["verified_on"] = today.isoformat()
         a["classification"], a["settled"] = "off-nexus", "n/a — not distributed on Nexus"
         a.pop("candidates", None)
+        _clear_update(a)
         _registry.save_registry(reg, reg_path)
         _registry.write_dashboard(reg, _dash_path(reg_path))
         print(f"{args.id}: recorded as NOT on Nexus — it will not be searched again")
@@ -836,7 +862,8 @@ def cmd_resolve(args) -> int:
     a["id_state"] = "pinned"
     a["resolve"] = "manual"
     a.pop("candidates", None)
-    _clear_update(a)        # judged against the OLD id; the next refresh recomputes it
+    _clear_update(a)        # judged against the OLD id; the next refresh recomputes it,
+    a["checked_at"] = None  # and would skip a row that reads as checked today
 
     try:
         meta = _nexus.fetch_mod(nexus_id)
@@ -859,7 +886,6 @@ def cmd_resolve(args) -> int:
     else:
         a["version"], a["updated"] = meta.version, meta.updated
         a.pop("upstream_file", None)
-    a["checked_at"] = today.isoformat()
     a["upstream_from"] = "exact"
     a["classification"], a["settled"] = _classify(
         meta if fmeta is None else _file_as_meta(meta, fmeta), today,
@@ -890,6 +916,7 @@ def cmd_source(args) -> int:
     h["verified_on"] = datetime.now(timezone.utc).date().isoformat()
     a["classification"], a["settled"] = "off-nexus", f"tracked via {args.source}"
     a.pop("candidates", None)
+    _clear_update(a)
     _registry.save_registry(reg, reg_path)
     _registry.write_dashboard(reg, _dash_path(reg_path))
     print(f"{args.id}: source = {args.source} (no longer searched on Nexus)")
@@ -967,6 +994,7 @@ def cmd_tracked(args) -> int:
     endpoint returned 1,616 rows across 9 games for 413 x4foundations ones, so a
     bare "413 tracked" would hide three quarters of the payload.
     """
+    reg_path = _registry_path(args) if args.registry else None   # refuse a typo before the network call
     try:
         t = _nexus.fetch_tracked(args.domain)
     except _nexus.NexusError as exc:
@@ -997,32 +1025,47 @@ def cmd_tracked(args) -> int:
         print(f"  ⚠ {args.domain!r} appears in NONE of the {t.total} rows — check the "
               f"domain name against: {', '.join(sorted(t.domains))}")
 
-    reg = _registry.load_registry(Path(args.registry) if args.registry else None)
-    installed: dict[int, str] = {}
+    reg = _registry.load_registry(reg_path)
+    if not any(_registry._active(m) for m in reg["mods"]):
+        print("  ⚠ the registry has NO active mods, so every list below is about an empty "
+              "install: run `x4modlist ingest` first")
+    installed: dict[int, list[str]] = {}     # one page can carry several mods (add-on files)
+    ignored: dict[int, list[str]] = {}       # on disk, but marked ignored in the registry
     unidentified = 0
     for m in reg["mods"]:
-        if not _registry._active(m):
+        if not m["auto"].get("installed"):
             continue
+        active = _registry._active(m)
         nid, _fid, state = _registry.identity(m)
         if nid is None:
-            unidentified += 1
+            unidentified += active
             continue
-        installed.setdefault(int(nid), m["id"])
+        label = m["id"] + ("" if state in _registry.TRUSTED_ID_STATES else " (unconfirmed id)")
+        (installed if active else ignored).setdefault(int(nid), []).append(label)
 
     tracked = set(t.ids)
     have = set(installed)
     untracked = sorted(have - tracked)
-    unowned = sorted(tracked - have)
+    ignored_only = sorted((tracked & set(ignored)) - have)
+    unowned = sorted(tracked - have - set(ignored))
 
-    print(f"\ninstalled with a known Nexus id: {len(have)}"
+    print(f"\ninstalled with a known Nexus id: {sum(map(len, installed.values()))} mod(s) "
+          f"on {len(have)} Nexus page(s); the counts below are pages"
           + (f"   (+{unidentified} active mod(s) with no id — NOT counted either way)"
              if unidentified else ""))
 
     print(f"\ninstalled but NOT tracked: {len(untracked)} — no update notification for these")
     for nid in untracked[:args.limit]:
-        print(f"   {nid:>7}  {installed[nid]}")
+        print(f"   {nid:>7}  {', '.join(installed[nid])}")
     if len(untracked) > args.limit:
         print(f"   … {len(untracked) - args.limit} more (--limit)")
+
+    if ignored_only:
+        print(f"\ntracked, installed and marked ignored: {len(ignored_only)}")
+        for nid in ignored_only[:args.limit]:
+            print(f"   {nid:>7}  {', '.join(ignored[nid])}")
+        if len(ignored_only) > args.limit:
+            print(f"   … {len(ignored_only) - args.limit} more (--limit)")
 
     print(f"\ntracked but NOT installed: {len(unowned)} — followed, never adopted")
     for nid in unowned[:args.limit]:
@@ -1038,8 +1081,10 @@ def cmd_tracked(args) -> int:
 
 def cmd_verify(args) -> int:
     """The identity burn-down list, with the denominator stated."""
-    reg_path = Path(args.registry) if args.registry else None
+    reg_path = _registry_path(args)
     reg = _registry.load_registry(reg_path)
+    if _refuse_empty(reg, reg_path):
+        return 2
     if getattr(args, "rescore", False):
         promoted, left = _rescore(reg)
         _registry.save_registry(reg, reg_path)
@@ -1053,6 +1098,8 @@ def cmd_verify(args) -> int:
     trusted = sum(n for s, n in counts.items() if s in _registry.TRUSTED_ID_STATES)
     print(f"identity provenance over {active} active mods: {trusted} confirmed "
           f"(pinned/exact), {active - trusted} not")
+    print(f"   (installed mods last scanned {_registry.ingested_on(reg)}; "
+          "`x4modlist ingest` scans them again)")
     for state, n in sorted(counts.items()):
         print(f"   {n:4d}  {state}")
 
@@ -1152,12 +1199,16 @@ def _search_registry_marks(args) -> tuple[dict | None, str]:
     try:
         reg = _registry.load_registry(path)
     except (OSError, ValueError, YAMLError) as exc:
-        return None, f"the registry could not be read ({type(exc).__name__})"
+        return None, f"the registry could not be read ({type(exc.__cause__ or exc).__name__})"
     trusted: dict[int, list[str]] = {}
     guessed: dict[int, list[str]] = {}
+    ignored: dict[int, list[str]] = {}
     active = unidentified = 0
     for m in reg["mods"]:
         if not _registry._active(m):
+            nid = _registry.identity(m)[0]
+            if nid is not None and m["auto"].get("installed"):
+                ignored.setdefault(int(nid), []).append(m["id"])
             continue
         active += 1
         nid, _fid, state = _registry.identity(m)
@@ -1167,8 +1218,8 @@ def _search_registry_marks(args) -> tuple[dict | None, str]:
             trusted.setdefault(int(nid), []).append(m["id"])
         elif state == "guess":
             guessed.setdefault(int(nid), []).append(m["id"])
-    return {"trusted": trusted, "guessed": guessed, "active": active,
-            "unidentified": unidentified}, ""
+    return {"trusted": trusted, "guessed": guessed, "ignored": ignored, "active": active,
+            "unidentified": unidentified, "ingested": _registry.ingested_on(reg)}, ""
 
 
 def _search_reason_text(reason: str, result: dict) -> str:
@@ -1182,7 +1233,7 @@ def cmd_search(args) -> int:
 
     Read-only: it never writes the registry. Each candidate is marked against the ACTIVE
     registry (`have` = a pinned/exact id, `have?` = an unconfirmed guess, `new` = no
-    active mod carries it) -- or left unmarked, with the reason, when the registry
+    active mod carries it; `ignored_as` names an installed mod that is marked ignored) -- or left unmarked, with the reason, when the registry
     cannot be consulted. A key is required; the failure text is static, never the
     exception message.
     """
@@ -1203,11 +1254,13 @@ def cmd_search(args) -> int:
             row["local"], row["installed_as"] = "have?", marks["guessed"][row["mod_id"]]
         else:
             row["local"], row["installed_as"] = "new", []
+        row["ignored_as"] = marks["ignored"].get(row["mod_id"], []) if marks is not None else []
         row["installed_evidence"] = "registry" if marks is not None else "not_checked"
     result["installed_evidence"] = "registry" if marks is not None else "not_checked"
     result["registry"] = ({"status": "checked", "active_mods": marks["active"],
                            "active_without_nexus_id": marks["unidentified"]}
                           if marks is not None else {"status": "unavailable", "reason": why})
+    result["installed_mods_scanned"] = marks["ingested"] if marks is not None else None
     result["coverage"] = list(SEARCH_COVERAGE)
     if args.json:
         print(json.dumps(result, ensure_ascii=False))
@@ -1222,6 +1275,9 @@ def cmd_search(args) -> int:
                 tag = f"  [have? unconfirmed id: {', '.join(row['installed_as'])}]"
             elif row["local"] == "new":
                 tag = "  [new]"
+            if row["ignored_as"]:
+                tag = (tag if row["local"] != "new" else "") + \
+                    f"  [installed, marked ignored: {', '.join(row['ignored_as'])}]"
             print(f"  [{row['mod_id']}] {row['name']}  v{row['version'] or '?'}  "
                   f"updated {row['updated_at'] or '?'}  status={row['status'] or '?'}{tag}")
             print(f"    {row['url']}")
@@ -1231,7 +1287,8 @@ def cmd_search(args) -> int:
             print(f"Local marking is unavailable ({why}); candidates were not checked "
                   "against installed mods.")
         else:
-            print(f"Marked against {marks['active']} active registry mod(s): have = a "
+            print(f"Marked against {marks['active']} active registry mod(s), installed mods last "
+                  f"scanned {marks['ingested']}: have = a "
                   "confirmed (pinned/exact) Nexus id, have? = an unconfirmed guess, new = "
                   "no active mod carries this id.")
             if marks["unidentified"]:
@@ -1346,7 +1403,11 @@ def main(argv: list[str] | None = None) -> int:
     _downloads.register(sub)
 
     args = p.parse_args(argv)
-    return args.func(args)
+    try:
+        return args.func(args)
+    except _registry.RegistryFileError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
 
 
 if __name__ == "__main__":

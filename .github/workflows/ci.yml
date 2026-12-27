@@ -80,53 +80,14 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      # Scans TRACKED FILES ONLY, via `git ls-files`. This is not a detail: a raw
-      # recursive grep also walks `.venv/`, whose activate scripts and dist-info embed the
-      # absolute path of whoever last built it — MEASURED, that alone produced 8 hits, all
-      # false. Scanning the wrong population is how a scrub check becomes noise and then
-      # gets ignored.
+      # User paths, profile ids and Nexus API keys are patterns inside the scanner below, not greps
+      # here: a grep prints the line it matched, secret included, to a public log, knows nothing
+      # about placeholders, and is the copy nobody can test. Add a pattern (and its selftest twins)
+      # in scripts/scan-identifiers.py instead.
       #
-      # The patterns are deliberately GENERIC — no real username, profile id or key is
-      # written here, because the guard must not itself leak what it is guarding against.
-      - name: Scan for absolute user paths, profile ids and secrets
-        if: ${{ !cancelled() && steps.checkout.outcome == 'success' }}
-        shell: bash
-        run: |
-          set -uo pipefail
-          mapfile -t FILES < <(git ls-files)
-          echo "scanning ${#FILES[@]} tracked file(s)"
-          if [ "${#FILES[@]}" -eq 0 ]; then
-            echo "::error::git ls-files returned nothing — the scan population is empty, so a clean result would prove nothing."
-            exit 1
-          fi
-
-          fail=0
-
-          # NOTE (2026-09-01): the absolute-user-path and X4-profile-id checks that used
-          # to live here as greps have MOVED into scripts/scan-identifiers.py, which
-          # runs as its own step below.
-          #
-          # They were two implementations of one predicate, and they disagreed: the
-          # greps knew nothing about placeholders, so the GENERIC fixtures that replaced
-          # a real leak made this job red -- 7 hits across 2 files, every one a
-          # stand-in. The copy that lives in the workflow is also the copy nobody can
-          # test; the scanner's `--selftest` step proves its patterns fire AND stay
-          # silent, one twin per clause. Do not re-add a grep here without deleting the
-          # scanner's pattern, or the next fixture change will fail one and pass the other.
-
-          # A Nexus API key assigned to a literal. Each user supplies their OWN key via the
-          # X4_NEXUS_KEY environment variable; a bundled key would also breach Nexus AUP.
-          if grep -rnE 'X4_NEXUS_KEY[^A-Za-z_]{0,4}=[^A-Za-z_]{0,4}["'"'"'][A-Za-z0-9]{8,}' "${FILES[@]}"; then
-            echo "::error::A Nexus API key literal is committed. Keys are per-user and must never be bundled."
-            fail=1
-          fi
-
-          if [ "$fail" -ne 0 ]; then exit 1; fi
-          echo "clean — no absolute user paths, profile ids or key literals in tracked files."
-
-      # The three checks above are pattern-shaped: a user path needs a trailing
-      # separator, a profile id needs the Egosoft prefix, a key needs an
-      # assignment. A BARE contributor name matches none of them. This closes
+      # Those patterns need a shape: a user path a trailing separator, a profile id
+      # the Egosoft prefix, a key its variable's name. A BARE contributor name
+      # matches none of them. The scan also closes
       # that gap without writing any name into the workflow — the list is
       # derived from the repo's own commit metadata, minus whatever LICENSE and
       # the clone URL publish on purpose. See scripts/scan-identifiers.py.

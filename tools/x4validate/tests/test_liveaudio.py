@@ -204,6 +204,10 @@ def asynchronous(setup):
     original=a._check;control={"mutate":lambda raw:raw,"terminal":False,"error":False}
     def check(**kw):
         assert threading.get_ident()==main
+        # A worker that ends right after its header sets "ready" first and "done" only once its file is flushed. begin()
+        # looks at "done" after this check, so without the wait a slow flush let it return a started recording (CI, twice).
+        work=(a.current or {}).get("work")
+        if control["terminal"] and work and work["ready"].is_set():assert work["done"].wait(10)
         return original(**kw)
     a._check=check
     def runner(argv,**kw):

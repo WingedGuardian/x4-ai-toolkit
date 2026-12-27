@@ -44,7 +44,7 @@ positional arguments:
                         any future traversal must reproduce)
     ramp                MEASURE the message-size cap. An over-long message does NOT truncate -- it
                         TEARS THE PIPE DOWN, costing the whole connection (F74, corrected
-                        2026-08-29). Bounded below at 64,000 bytes; the ceiling above that is
+                        2026-08-29). Bounded below at 524,288 bytes; the ceiling above that is
                         unmeasured
 
 options:
@@ -84,6 +84,64 @@ options:
   --pipe PIPE
   --timeout TIMEOUT     seconds to wait for each reply (0-120, default: 15); the wait for the game
                         to connect is the larger of this and 15 s
+```
+
+## `x4live automation identity`
+
+```text
+usage: x4live automation identity [-h]
+
+options:
+  -h, --help  show this help message and exit
+```
+
+## `x4live automation query`
+
+```text
+usage: x4live automation query [-h] verb [arguments ...]
+
+positional arguments:
+  verb
+  arguments
+
+options:
+  -h, --help  show this help message and exit
+```
+
+## `x4live automation prepare`
+
+```text
+usage: x4live automation prepare [-h] request
+
+positional arguments:
+  request     JSON: id,provider,action,arguments,binding; session is measured
+
+options:
+  -h, --help  show this help message and exit
+```
+
+## `x4live automation execute`
+
+```text
+usage: x4live automation execute [-h] request_id
+
+positional arguments:
+  request_id
+
+options:
+  -h, --help  show this help message and exit
+```
+
+## `x4live automation status`
+
+```text
+usage: x4live automation status [-h] request_id
+
+positional arguments:
+  request_id
+
+options:
+  -h, --help  show this help message and exit
 ```
 
 ## `x4live dump`

@@ -98,6 +98,22 @@ def test_dump_prints_the_kind_census_and_states_no_remainder(tmp_path, capsys):
     assert "SCOPE" in out, "must say what it did NOT capture"
 
 
+@pytest.mark.parametrize("cmd", ["dump", "extensions", "errors"])
+def test_every_dump_report_prints_the_date_of_the_file_it_read(tmp_path, monkeypatch, capsys, cmd):
+    """The dump carries only 'N s after the menus loaded', so a month-old capture read as current."""
+    import os
+
+    rows = [*good_rows(1)[:-1], ["ERR_STATUS", "OK", "0"], ["END", "5"]]
+    path = write(tmp_path, uidata(rows))
+    written = 1_760_000_000
+    os.utime(path, (written, written))
+    monkeypatch.setattr(C._registry, "mods", lambda scope: [{"id": "mod_0"}])
+    C.main(["--file", path, cmd])
+    out = capsys.readouterr().out
+    assert path in out, out
+    assert C.datetime.datetime.fromtimestamp(written).strftime("%Y-%m-%d %H:%M") in out, out
+
+
 def test_errors_without_an_ERR_STATUS_row_is_rc3_not_an_empty_log(tmp_path):
     """No ERR_STATUS means the probe never asked. That is not 'zero errors'."""
     rows = [["HDR", "s=1"], ["EXT", "m"], ["END", "3"]]
@@ -312,7 +328,7 @@ def test_engine_DERIVED_fields_are_counted_and_listed_separately(capsys, monkeyp
 
     rc = C.cmd_oracle(None, show_derived=True)
     out = capsys.readouterr().out
-    assert rc == 0
+    assert rc == 3, "neither field could be compared"
     assert "engine-DERIVED (F72)    1" in out, "sustaineddps must land in the DERIVED bucket"
     assert "not mapped yet          1" in out, "an unknown field is NOT 'derived'"
     assert "290.9" in out, "--show-derived must print the engine's ground-truth value"
@@ -346,7 +362,7 @@ def test_a_traversal_that_REFUSES_gets_its_own_bucket_not_the_unmapped_one(capsy
 
     rc = C.cmd_oracle(None)
     out = capsys.readouterr().out
-    assert rc == 0
+    assert rc == 3, "neither field could be compared"
     assert "derivation REFUSED      1" in out, (
         "a traversal that declined must be named, not folded into 'not mapped yet'")
     assert "not mapped yet          1" in out, (
@@ -1566,6 +1582,14 @@ def test_query_still_passes_a_READ_verb_through(monkeypatch, capsys):
     assert pipe.asks == [("ping", ())]
 
 
+@pytest.mark.parametrize("arg, said", [("x" * 2000, "request-size cap"), ("a\tb", "frame separator"),
+                                       ("a\nb", "frame separator")])
+def test_query_REFUSES_an_argument_that_cannot_be_sent_BEFORE_opening_the_pipe(monkeypatch, capsys, arg, said):
+    _never_open(monkeypatch)
+    assert C.main(["query", "component", "1ULL", arg]) == 2
+    assert said in capsys.readouterr().err
+
+
 @pytest.mark.parametrize("status,rc", [("OK", 0), ("ERR", 1)])
 def test_pausestate_exit_code_follows_the_engine_answer(status, rc, monkeypatch, capsys):
     pipe = _WritePipe(status, "paused=false owner=none build=deadbeef\trunning")
@@ -1591,6 +1615,13 @@ def test_an_INTERRUPTED_wait_after_sending_says_the_write_MAY_HAVE_LANDED(monkey
 
 
 # --- finding 9: the "foreground only" claim was superseded by measurement -------------
+
+def test_ramp_help_gives_the_largest_size_measured_in_game(capsys):
+    with pytest.raises(SystemExit):
+        C.main(["--help"])
+    out = capsys.readouterr().out
+    assert "524,288" in out and "64,000" not in out, out
+
 
 def test_with_ramp_help_no_longer_claims_the_game_runs_ONLY_in_the_foreground(capsys):
     """README (2026-08-30/09-20, MEASURED): unfocused/alt-tabbed-away costs nothing --

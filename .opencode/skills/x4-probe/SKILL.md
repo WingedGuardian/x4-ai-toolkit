@@ -73,9 +73,14 @@ conventional, or present in your memory does not change that.
 
 **Then check REQUIRED attributes for every element you use:**
 
-    awk '/xs:element name="write_to_logbook"/,/<\/xs:element>/' common.xsd | grep 'use="required"'
+    cd "{{TOOLKIT}}/tools/x4validate"      # md.xsd for md/, aiscripts.xsd for aiscripts/
+    uv run python -c "import os, sys; from x4validate import _xsd; t = _xsd.required_attr_table(os.environ['X4_REFERENCE'] + '/libraries/' + sys.argv[1]); assert t, 'schema not found or empty'; [print(e, t.get(e, 'none known')) for e in sys.argv[2:]]" md.xsd create_station write_to_logbook
 
-A missing required attribute fails the file exactly like a missing element.
+A missing required attribute fails the file exactly like a missing element. `none known` is not
+proof: a misspelled element prints it too, and an element declared differently in several places
+lists only the attributes every declaration requires. The `x4validate` run before launch is the
+backstop. (Do not grep the schema text for this: an element's attributes are declared after its
+child elements, so a text range that stops at the first closing tag misses them.)
 
 **Confirm against real usage, with a denominator** (bash; the first line stops with an error
 when `X4_REFERENCE` is unset, where the counts below would print a silent 0):

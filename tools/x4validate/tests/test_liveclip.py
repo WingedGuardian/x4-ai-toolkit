@@ -3,6 +3,7 @@ import copy
 import hashlib
 import json
 import sys
+import time
 from pathlib import Path
 import pytest
 from x4validate import _liveclip as m
@@ -140,6 +141,18 @@ def test_pixel_changes_never_motion_pass():
 
 def test_runner_actual_child_success():
     assert m.run_bounded([sys.executable,"-c","print('hello')"],cap=100,timeout=5).strip()==b"hello"
+
+def test_runner_delivers_a_short_write_before_the_child_exits(tmp_path):
+    """The recorder starts on a 120-byte header; the child then keeps running for the capture."""
+    first=[]
+    class Sink:
+        def __init__(self,file):self.file=file;self.flush,self.fileno=file.flush,file.fileno
+        def write(self,data):first.append((len(data),time.monotonic()));self.file.write(data)
+    child="import sys,time; sys.stdout.buffer.write(b'h'*120); sys.stdout.flush(); time.sleep(3)"
+    with (tmp_path/"out").open("wb") as file:
+        m.run_bounded([sys.executable,"-c",child],output=Sink(file),cap=1000,timeout=20)
+    assert [size for size,_ in first]==[120]
+    assert time.monotonic()-first[0][1]>2,"the header arrived only when the child exited"
 
 def test_runner_actual_child_nonzero():
     with pytest.raises(m.ClipUnavailable,match="child failed"):

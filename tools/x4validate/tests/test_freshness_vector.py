@@ -345,3 +345,17 @@ def test_diff_detail_against_a_VECTORLESS_baseline_is_a_NON_ANSWER(tmp_path):
     after = _freshness.content_detail(cfg.reference, ext, profile=prof)
     with pytest.raises(_freshness.NoBaseline):
         _freshness.diff_detail(None, after)
+
+
+def test_switching_off_a_mod_whose_manifest_has_no_id_moves_the_digest(tmp_path):
+    """The registry knows such a mod by its folder name, and so does the profile entry."""
+    ext = tmp_path / "extensions"
+    (ext / "noid_mod").mkdir(parents=True)
+    (ext / "noid_mod" / "content.xml").write_text('<content name="x" version="1"/>', encoding="utf-8")
+
+    def digest(enabled: str) -> str:
+        prof = tmp_path / f"{enabled}.xml"
+        prof.write_text(f'<content><extension id="noid_mod" enabled="{enabled}"/></content>',
+                        encoding="utf-8")
+        return _freshness.hash_content(tmp_path / "reference", ext, profile=prof)
+    assert digest("true") != digest("false")

@@ -165,8 +165,17 @@ class Scene:
             estimate = mesh.vertices.nbytes+mesh.faces.nbytes+len(mesh.faces)*256+len(mesh.vertices)*64
             if estimate > self.INDEX_BYTES:
                 raise GeometryError("per-payload surface index memory budget exceeded")
-            surface = trimesh.Trimesh(vertices=mesh.vertices, faces=mesh.faces, process=False)
-            used = mesh.vertices[np.unique(mesh.faces)]
+            # Zero-area faces are no surface (`prepare` leaves them out too), and the
+            # nearest-point query answers NaN for some of them.
+            keep = np.empty(len(mesh.faces), dtype=bool)
+            for start in range(0, len(keep), 2048):
+                t = mesh.vertices[mesh.faces[start:start+2048]]
+                keep[start:start+len(t)] = np.linalg.norm(np.cross(t[:, 1]-t[:, 0], t[:, 2]-t[:, 0]), axis=1) > 0
+            faces = mesh.faces[keep]
+            if not len(faces):
+                continue
+            surface = trimesh.Trimesh(vertices=mesh.vertices, faces=faces, process=False)
+            used = mesh.vertices[np.unique(faces)]
             local_lo, local_hi = used.min(axis=0), used.max(axis=0)
             corners = np.array(list(itertools.product(*zip(local_lo, local_hi))))
             try:

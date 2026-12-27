@@ -9,7 +9,8 @@ Triage the engine's debug.txt, and compare it to what we predicted.
 
 positional arguments:
   {triage,crosscheck,baseline}
-    triage              bucket and attribute every [=ERROR=] line
+    triage              bucket every [=ERROR=] line by mod, script or subsystem, and name the
+                        entities the engine named
     crosscheck          per-item diff of engine-skipped ops vs x4validate's prediction
     baseline            archive this log with a content fingerprint
 

@@ -33,6 +33,9 @@ for _m in sorted(_registry.mods("installed"), key=lambda m: m.get("root_rank", 0
     _where.setdefault(_m["folder"].lower(), Path(_m["path"]))
 _nowhere: list[str] = []   # logged, found in no root: the log is of a different modlist
 
+#: Our verdict that matches each reason the engine gives for rejecting an op.
+SAME_REASON = {"none": "nomatch", "multiple": "ambiguous"}
+
 tot = Counter()
 rows = []
 scope: set[str] = set()   # judged mods + every mod loading before one (FX-H10)
@@ -89,31 +92,38 @@ for folder in sorted(by_mod, key=lambda f: -len(by_mod[f])):
                 ours[(vpath, a.sel)] = ("ambiguous" if a.ambiguous
                                         else "ok" if a.ok else "nomatch")
 
-    agree = sum(1 for k in engine if ours.get(k) not in ("ok", None))
+    agree = sum(1 for k, why in engine.items() if ours.get(k) == SAME_REASON[why])
     fok = sum(1 for k in engine if ours.get(k) == "ok")
+    # A file we could not find says nothing about the op, and the engine DID open it.
+    no_base = sum(1 for k in engine if ours.get(k) == "no-base")
     unseen = sum(1 for k in engine if k not in ours)
+    other = len(engine) - agree - fok - no_base - unseen
     packed = any(mod_dir.glob("*.cat"))
-    rows.append((folder, len(by_mod[folder]), len(engine), agree, fok, unseen,
-                 "packed" if packed else "loose"))
+    rows.append((folder, len(by_mod[folder]), len(engine), agree, fok, no_base, other,
+                 unseen, "packed" if packed else "loose"))
     tot["lines"] += len(by_mod[folder])
     tot["ops"] += len(engine)
     tot["agree"] += agree
     tot["false_ok"] += fok
+    tot["no_base"] += no_base
+    tot["other"] += other
     tot["unseen"] += unseen
 
-print(f"{'mod':<32}{'lines':>6}{'ops':>6}{'agree':>7}{'FALSE OK':>10}{'unseen':>8}  kind")
-print("-" * 78)
+print(f"{'mod':<32}{'lines':>6}{'ops':>6}{'agree':>7}{'FALSE OK':>10}{'no base':>9}"
+      f"{'other':>7}{'unseen':>8}  kind")
+print("-" * 94)
 for r in rows:
     if len(r) == 6:
-        print(f"{r[0]:<32}{r[1]:>6}{'':>6}{'':>7}{'':>10}{'':>8}  {r[5]}")
+        print(f"{r[0]:<32}{r[1]:>6}{'':>47}  {r[5]}")
         continue
-    f, lines, ops, agree, fok, unseen, kind = r
+    f, lines, ops, agree, fok, no_base, other, unseen, kind = r
     flag = "  <== " if fok else ""
-    print(f"{f:<32}{lines:>6}{ops:>6}{agree:>7}{fok:>10}{unseen:>8}  {kind}{flag}")
+    print(f"{f:<32}{lines:>6}{ops:>6}{agree:>7}{fok:>10}{no_base:>9}{other:>7}"
+          f"{unseen:>8}  {kind}{flag}")
 
-print("-" * 78)
+print("-" * 94)
 print(f"{'TOTAL':<32}{tot['lines']:>6}{tot['ops']:>6}{tot['agree']:>7}"
-      f"{tot['false_ok']:>10}{tot['unseen']:>8}")
+      f"{tot['false_ok']:>10}{tot['no_base']:>9}{tot['other']:>7}{tot['unseen']:>8}")
 # DOES THE LOG DESCRIBE THE CURRENT MODLIST? Decided before any verdict (FX-H10): each
 # op is replayed on the tree of what is installed NOW, so a rejection logged by a launch
 # of a different modlist can neither convict nor clear it. SCOPED to the mods judged
@@ -148,6 +158,7 @@ if not tot["ops"]:
 
 print(f"\nagreement: {tot['agree']}/{tot['ops']} = "
       f"{100*tot['agree']//tot['ops']}%   FALSE OK: {tot['false_ok']}   "
+      f"no base file: {tot['no_base']}   other reason: {tot['other']}   "
       f"unclassified: {tot['unseen']}")
 if tot.get("absent_lines"):
     print(f"  NB {tot['absent_lines']} log line(s) belong to mods that are NOT "
@@ -158,6 +169,15 @@ if tot["false_ok"]:
           f"did not.\n  A false OK is the one error class this project has no other "
           f"detector for.", file=sys.stderr)
     raise SystemExit(1)
+
+if tot["no_base"]:
+    print(f"\nFAIL: {tot['no_base']} op(s) patch a file the ENGINE opened and we found "
+          f"no base file for.\n  They were never replayed, so they agree with nothing.",
+          file=sys.stderr)
+if tot["other"]:
+    print(f"\nFAIL: {tot['other']} op(s) were rejected here for a different reason than "
+          f"the ENGINE gave\n  (no match instead of several matches, or the reverse).",
+          file=sys.stderr)
 
 # UNSEEN GATES TOO. The verdict above enforced only half the contract CLAUDE.md
 # states ("oracle: 234/234 ops, 0 false OK") -- and the half it dropped is the
@@ -183,6 +203,7 @@ if tot["unseen"]:
     # which mods it failed on. A refusal that cannot say what it refused is half a
     # refusal. (Delta review, 2026-09-05.)
     for r in rows:
-        if len(r) == 7 and r[5]:
-            print(f"    {r[0]}: {r[5]} unseen op(s)  [{r[6]}]", file=sys.stderr)
+        if len(r) == 9 and r[7]:
+            print(f"    {r[0]}: {r[7]} unseen op(s)  [{r[8]}]", file=sys.stderr)
+if tot["no_base"] or tot["other"] or tot["unseen"]:
     raise SystemExit(1)

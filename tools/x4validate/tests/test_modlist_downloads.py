@@ -1,7 +1,9 @@
 """`x4modlist downloads`: archives compared with what is installed, by manifest id."""
 
 import json
+import subprocess
 import zipfile
+from pathlib import Path
 
 import pytest
 
@@ -938,3 +940,69 @@ def test_the_combined_total_says_what_it_left_out(world, tmp_path, capsys, monke
     assert report["icons_combined"]["unknown"] == 1
     _, out, _ = _run(capsys, tmp_path)
     assert "1 whose count is unknown" in out
+
+
+def test_a_missing_registry_costs_the_custom_flag_and_says_so(world, monkeypatch, tmp_path, capsys):
+    monkeypatch.undo()
+    monkeypatch.setattr(_registry, "mods", lambda scope, *a, **k: world)
+    monkeypatch.setattr(_downloads, "icon_world", lambda active, config=None: {"note": "icons not checked"})
+    _zip(tmp_path, "a.zip", {"folder_a/content.xml": _manifest("mod_a", "200")})
+    _modlist.main(["--registry", str(tmp_path / "typo.yaml"), "downloads", str(tmp_path)])
+    out = capsys.readouterr().out
+    assert "typo.yaml" in out and "[custom] flag is unavailable" in out, out
+
+
+@pytest.mark.parametrize("cand,inst,expected", [
+    ("2026-08-01", "25 December 2024", "NEWER"),
+    ("2024-10-01", "2024-9-30", "NEWER"),
+    ("2026-07-10", "2026-07-8", "NEWER"),
+    ("2026-07-08", "2026-07-8", "SAME"),
+    ("2026-08-01", "last summer", "UNDETERMINED"),
+    ("last summer", "last summer", "SAME"),
+])
+def test_dates_are_compared_as_days_not_as_text(cand, inst, expected):
+    assert _downloads.compare({"version": "700", "date": cand}, {"version": "700", "date": inst}) == expected
+
+
+def test_the_newest_copy_is_chosen_by_day_not_by_date_text(world, tmp_path, capsys):
+    _zip(tmp_path, "a.zip", {"x/content.xml": _manifest("mod_new", "100", "2024-9-30")})
+    _zip(tmp_path, "b.zip", {"x/content.xml": _manifest("mod_new", "100", "2024-10-01")})
+    _, report = _report(capsys, tmp_path)
+    assert [r["file"] for r in report["rows"]] == ["b.zip"]
+
+
+@pytest.mark.skipif(_downloads._find_7z() is None, reason="needs 7-Zip")
+@pytest.mark.parametrize("folder", ["\u041c\u043e\u0434", "\u6a21\u7ec4", "Schl\u00fcssel", "plain"])
+def test_a_7z_whose_mod_folder_is_not_ascii_yields_its_manifest(tmp_path, folder):
+    src = tmp_path / "src" / folder
+    src.mkdir(parents=True)
+    (src / "content.xml").write_bytes(_manifest("mod_new"))
+    archive = tmp_path / "a.7z"
+    exe = _downloads._find_7z()
+    subprocess.run([exe, "a", "-bd", str(archive), str(src)], check=True, capture_output=True)
+    assert _downloads.read_manifests(archive, exe) == [(str(Path(folder) / "content.xml"), _manifest("mod_new"))]
+
+
+def test_a_listed_member_that_extracts_to_nothing_makes_the_archive_unreadable(
+        world, tmp_path, capsys, monkeypatch):
+    """7-Zip exits 0 for a name that matches nothing; that is not a statement about the manifest."""
+    monkeypatch.setattr(_downloads, "_find_7z", lambda: "7z")
+    monkeypatch.setattr(_downloads, "_run_7z",
+                        lambda exe, args: b"Path = mod/content.xml\n" if args[0] == "l" else b"")
+    (tmp_path / "a.7z").write_bytes(b"7z-bytes")
+    rc, out, _ = _run(capsys, tmp_path)
+    assert rc == 3
+    assert "a.7z: 7-Zip listed mod/content.xml but extracted nothing" in out
+    assert "UNUSABLE MANIFEST" not in out
+
+
+@pytest.mark.skipif(_downloads._find_7z() is None, reason="needs 7-Zip")
+def test_an_empty_manifest_in_a_7z_does_not_hide_the_other_mods(tmp_path):
+    src = tmp_path / "src"
+    for name, body in (("good", _manifest("m_new")), ("empty", b"")):
+        (src / name).mkdir(parents=True)
+        (src / name / "content.xml").write_bytes(body)
+    archive, exe = tmp_path / "a.7z", _downloads._find_7z()
+    subprocess.run([exe, "a", "-bd", str(archive), str(src / "good"), str(src / "empty")], check=True, capture_output=True)
+    assert sorted(_downloads.read_manifests(archive, exe)) == [
+        (str(Path("empty") / "content.xml"), b""), (str(Path("good") / "content.xml"), _manifest("m_new"))]

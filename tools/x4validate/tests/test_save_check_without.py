@@ -152,3 +152,26 @@ def test_a_name_matching_two_installed_folders_is_refused_listing_both(world):
         _put(ext / folder / "content.xml", f'<content id="twin" name="{folder}" version="100" save="0"/>')
     rc, text = _run(save(["a_macro"]), "twin")
     assert rc == 2 and "several: twinA (id twin), twinB (id twin)" in text and "WOULD VANISH" not in text
+
+
+def test_running_out_of_memory_is_no_finding(world, monkeypatch, capsys):
+    """Exit 1 means "references nothing defines": a check that could not finish must not use it."""
+    from x4validate import _check
+    save, _ext, _prof = world
+
+    def out_of_memory(self, *a, **k):
+        raise MemoryError
+    monkeypatch.setattr(_check.EntityDefs, "all_names", out_of_memory)
+    assert _savecli.main(["check", str(save(["base_macro"]))]) == 2
+    err = capsys.readouterr().err
+    assert "ran out of memory" in err and "not a result" in err
+
+
+@pytest.mark.parametrize("extra", [[], ["--without", "modA"]], ids=["check", "check --without"])
+def test_a_profile_that_cannot_be_read_is_said_beside_the_answer(world, capsys, extra):
+    """Every mod then counts as on, so a reference to a switched-off mod's content reads as fine."""
+    save, _ext, prof = world
+    path = save(["base_macro"])
+    prof.write_text("<content><extension id='mo", encoding="utf-8")
+    _savecli.main(["check", str(path), *extra])
+    assert "could not be read" in capsys.readouterr().out

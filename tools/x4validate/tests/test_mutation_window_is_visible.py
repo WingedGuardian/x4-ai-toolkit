@@ -16,9 +16,9 @@ TWO DIFFERENT SEVERITIES, deliberately handled differently:
             refusing outright would break an unrelated session's work for the
             ~70s a probe run takes.
   WRITES -> REFUSE. A poisoned ARTIFACT outlives the window and is trusted later
-            by everything downstream. There are exactly two stamping sites, and
-            refusing AT THE STAMP rather than at argument-parsing means no other
-            entry path can slip past it.
+            by everything downstream. The effective store, the script index and
+            the BaseX x4eff builder refuse inside the build itself, not at
+            argument-parsing, so no other entry path can slip past it.
 
 ⚠ THE TRAP THIS AVOIDS. The marker lives in the PACKAGE ROOT, but the common case
 is running `x4effective` from the game directory. A CWD-relative lookup would find

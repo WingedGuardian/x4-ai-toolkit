@@ -148,7 +148,8 @@ def test_uncommitted_guard_edits_are_refused_before_the_hook_tests_run(repo, mon
 
 @pytest.mark.parametrize("rel", ["scripts/test-hooks.sh", "scripts/gitbash.py", "tools/modding_harness/x.py",
                                  "tools/x4validate/scripts/deploy-claude-dir.py", "tools/x4_harness/x.py",
-                                 ".codex/hooks/x.py", ".claude/settings.json"])
+                                 ".codex/hooks/x.py", ".claude/settings.json",
+                                 "tools/x4validate/gates/deploy_parity.py", "tools/x4validate/x4validate/_paths.py"])
 def test_the_verifier_and_its_inputs_are_guard_sources(repo, monkeypatch, rel):
     """Review I3: an uncommitted edit of the suite (EXPECT lowered, an early `exit 0`) or of what it runs under passed."""
     calls = _hooks(monkeypatch, rc=0)

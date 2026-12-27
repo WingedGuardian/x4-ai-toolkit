@@ -25,6 +25,7 @@ import argparse
 import re
 import subprocess
 import sys
+from collections import Counter
 from pathlib import Path
 
 SOURCE_SUFFIXES = (".py", ".sh", ".lua", ".ps1")
@@ -62,16 +63,28 @@ def line_count(repo: Path, rev: str, path: str) -> int:
     return n if data.endswith(b"\n") else n + 1
 
 
-def population(repo: Path, rev: str) -> dict[str, int]:
+def tracked(repo: Path, rev: str) -> list[str]:
     listing = subprocess.run(
         ["git", "-C", str(repo), "ls-tree", "-r", "--name-only", "-z", rev],
         capture_output=True,
         check=True,
     ).stdout
-    paths = [p for p in listing.decode("utf-8").split("\0") if p.endswith(SOURCE_SUFFIXES)]
+    return [p for p in listing.decode("utf-8").split("\0") if p]
+
+
+def population(repo: Path, rev: str) -> dict[str, int]:
+    paths = [p for p in tracked(repo, rev) if p.endswith(SOURCE_SUFFIXES)]
     if not paths:
         raise SystemExit(f"REFUSING: no source files found at {rev} -- an empty population is a non-answer, not a zero")
     return {p: line_count(repo, rev, p) for p in sorted(paths)}
+
+
+def outside(repo: Path, rev: str) -> str:
+    """The tracked files the population leaves out, counted per type. Some are code or configuration
+    (.js, .mjs, .cpp, .yml), so a coverage figure has to say it is not about them."""
+    kinds = Counter(Path(p).suffix or "(no suffix)" for p in tracked(repo, rev) if not p.endswith(SOURCE_SUFFIXES))
+    return (f"NOT in this population: {sum(kinds.values())} other tracked file(s): "
+            + ", ".join(f"{k} {n}" for k, n in sorted(kinds.items())))
 
 
 def totals(pop: dict[str, int]) -> dict[str, tuple[int, int]]:
@@ -153,6 +166,10 @@ def load_ledger(path: Path) -> dict[str, dict[str, str]]:
         if n_reviewed < 0:
             raise SystemExit(
                 f"REFUSING: {path}:{lineno} {p} claims {n_reviewed} lines reviewed")
+        if method == "PARTIAL" and n_reviewed == 0 and n_lines:
+            raise SystemExit(
+                f"REFUSING: {path}:{lineno} {p} is PARTIAL with 0 of {n_lines} lines reviewed. "
+                f"Nothing was read: that is NOT-READ.")
         rows[p] = {"lines": lines, "reviewed": reviewed, "round": rnd,
                    "method": method, "report": report}
     return rows
@@ -197,6 +214,7 @@ def main() -> int:
         print()
         for k, (f, l) in tot.items():
             print(f"{k:10} {f:>4} files {l:>7} lines")
+        print(outside(repo, rev))
         return 0
 
     if not args.ledger:
@@ -240,18 +258,19 @@ def main() -> int:
     # The floor is deliberately ZERO-ish rather than a target: this script must stay
     # usable while an audit is in progress. What it refuses is the degenerate case of
     # a ledger that reproduces the population perfectly and reports no reading at all.
-    if ntf and not read_f and not part:
+    if ntf and not read_l + part_l:
         print(f"REFUSING: the ledger reproduces the population at {rev} and declares "
-              f"NOTHING read -- 0 of {ntf} non-test files are FULL-READ or PARTIAL. "
+              f"NOTHING read -- 0 reviewed lines over {ntf} non-test files. "
               f"That is an empty measurement, not coverage.", file=sys.stderr)
         return 2
 
     print(f"OK  ledger reproduces the population at {rev}")
-    print(f"    all source      {tot['all'][0]:>4} files {tot['all'][1]:>7} lines")
+    print(f"    {'/'.join(SOURCE_SUFFIXES):<15} {tot['all'][0]:>4} files {tot['all'][1]:>7} lines")
     print(f"    non-test        {ntf:>4} files {ntl:>7} lines")
     print(f"    FULL-READ       {len(read_f):>4} files {read_l:>7} lines"
           f"  = {100*len(read_f)//max(ntf,1)}% of files, {100*read_l//max(ntl,1)}% of lines")
     print(f"    PARTIAL         {len(part):>4} files {part_l:>7} lines reviewed (file has since grown, or only a range was read)")
+    print(f"    {outside(repo, rev)}")
     return 0
 
 

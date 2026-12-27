@@ -19,12 +19,14 @@ class _PastTheRefusal(Exception):
     """Raised by a stub once the gate has gone past the attribution refusal."""
 
 
-def _gate(tmp_path, monkeypatch, mod_dirs):
+def _gate(tmp_path, monkeypatch, mod_dirs, stale=()):
     _env = import_gate("_env", module_level=False)
     log = tmp_path / "debug.txt"
     log.write_text("", encoding="utf-8")
     monkeypatch.setattr(_env, "oracle_log", lambda: log)
     monkeypatch.setattr(_env, "extensions", lambda: tmp_path)
+    monkeypatch.setattr(_env, "modlist_staleness",
+                        lambda log, scope=None: _env.Staleness(aged=list(stale)))
     sys.modules.pop("oracle_index", None)
     oi = import_gate("oracle_index", module_level=False)
     sys.modules.pop("oracle_index", None)
@@ -66,3 +68,14 @@ def test_TWIN_a_scan_that_finds_a_reference_does_not_refuse(tmp_path, monkeypatc
     oi = _gate(tmp_path, monkeypatch, [mod])
     with pytest.raises(_PastTheRefusal):
         oi.main()
+
+
+def test_a_log_of_another_modlist_refuses_before_any_verdict(tmp_path, monkeypatch, capsys):
+    mod = tmp_path / "ref_mod"
+    mod.mkdir()
+    (mod / "content.xml").write_text('<content id="x_probe_macro"/>', encoding="utf-8")
+    oi = _gate(tmp_path, monkeypatch, [mod], stale=["a manifest changed after the log"])
+    assert oi.main() == 2
+    out, err = capsys.readouterr()
+    assert "a manifest changed after the log" in err
+    assert "agree" not in out

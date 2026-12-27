@@ -160,7 +160,8 @@ def _install(installer: str, tmp_path: pathlib.Path, dest: pathlib.Path, *extra:
              source: pathlib.Path | None = None, over_existing: bool = True,
              scrub: tuple = (), env_write: bool = False, regkey: str | None = None,
              detect_path: pathlib.Path | None = None, shell: str = "/bin/bash",
-             omit: tuple = (), inherit: dict | None = None, inproc: bool = False):
+             omit: tuple = (), inherit: dict | None = None, inproc: bool = False,
+             cwd: pathlib.Path | None = None):
     """Run ONE of the two installers with identical intent.
 
     Parameterised rather than duplicated, because the point is that both reach the
@@ -279,7 +280,9 @@ def _install(installer: str, tmp_path: pathlib.Path, dest: pathlib.Path, *extra:
                    line + "; exit $LASTEXITCODE"]
         else:
             cmd = [exe, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", script.as_posix()] + args
-    cwd = dest.as_posix() if from_dest else (source.as_posix() if source else ROOT.as_posix())
+    if cwd is None:                     # *cwd*: where the user stands, for relative path arguments
+        cwd = dest if from_dest else (source or ROOT)
+    cwd = cwd.as_posix()
     # The global arm writes to <claude-dir>, which is NOT one of the six path
     # flags. Pin it into the sandbox for every run rather than hoping no test
     # ever drives that arm without --dry-run.

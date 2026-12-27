@@ -251,6 +251,8 @@ class DialogInput:
         b = model.get('current_bindings', {})
         need(b.get('status') == 'TWO_EQUAL_PROJECTED_READS' and len(b.get('rows', [])) == 6, 'current bindings unavailable')
         for i, binding in enumerate(b['rows'], 1):
+            if type(binding) is dict and binding.get('count') == 0 and binding.get('inputs') == {}:
+                binding['inputs'] = []       # the helper encodes an empty Lua list as {}
             need(type(binding) is dict and binding.get('choice') == i and binding.get('action') == 96+i and
                  binding.get('status') == 'OBSERVED' and type(binding.get('count')) is int and
                  0 <= binding['count'] <= 4 and type(binding.get('inputs')) is list and

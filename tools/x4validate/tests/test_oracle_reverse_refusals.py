@@ -118,3 +118,13 @@ def test_the_refusal_still_wins_when_NOTHING_was_found(monkeypatch, tmp_path):
                 {"t/0001-l044.xml": T_WITH_PAGE,          # A agrees (t 42 absent)
                  "index/components.xml": "<index/>"})     # B unexamined
     assert rc == 2
+
+
+def test_a_missing_log_argument_is_named_and_never_replaced(gate_install, monkeypatch, capsys):
+    """gate_install configures a readable $X4_ORACLE_LOG, which must not stand in for it."""
+    orev = gate_install.load("oracle_reverse")
+    monkeypatch.setattr(sys, "argv", ["oracle_reverse.py", "no/such/log.txt"])
+    with pytest.raises(SystemExit) as exc:
+        orev.main()
+    assert exc.value.code == 2
+    assert str(Path("no/such/log.txt")) in capsys.readouterr().err

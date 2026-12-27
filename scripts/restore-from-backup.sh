@@ -1,21 +1,33 @@
 #!/bin/bash
 # Restore a file that Claude auto-backed-up before editing.
-# Backups live in .claude/backups/ as <timestamp>__<flattened-path>.<unique-suffix>.
+# Backups live in $X4_BACKUPS (environment or x4-paths.env), else <toolkit>/.claude/backups, as <timestamp>__<flattened-path>.<unique-suffix>.
 # AUDIT_LOG.txt names each snapshot; older unsuffixed backups can still be restored.
 #
 # Usage:
-#   bash scripts/restore-from-backup.sh            # list recent backups
-#   bash scripts/restore-from-backup.sh <pattern>  # show matching backups
+#   bash scripts/restore-from-backup.sh            # list the newest backups
+#   bash scripts/restore-from-backup.sh <pattern>  # list every match (part of a name, or a path)
 #   RESTORE=1 bash scripts/restore-from-backup.sh <backup-filename> <dest-path>
 
 set -euo pipefail
-BACKUP_DIR="${CLAUDE_PROJECT_DIR:-.}/.claude/backups"
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+
+# The folder backup-before-edit.sh writes to, resolved through the loader that hook uses, never the
+# current folder: the first guard copy installed beside this script.
+for _gd in "$HERE/../.claude/hooks" "$HERE/../.codex/hooks" "$HERE/../.opencode/hooks" "$HERE/../tools/x4_harness"; do
+  if [ -f "$_gd/_x4-env.sh" ]; then
+    set +eu
+    HOOK_DIR="$_gd"
+    # shellcheck disable=SC1091
+    . "$_gd/_x4-env.sh"
+    set -eu
+    break
+  fi
+done
+BACKUP_DIR="${X4_BACKUPS:-${X4_TOOLKIT:-${CLAUDE_PROJECT_DIR:-$HERE/..}}/.claude/backups}"
 
 if [ ! -d "$BACKUP_DIR" ]; then
-  echo "No backup dir at $BACKUP_DIR"; exit 0
+  echo "No backup folder at $BACKUP_DIR (X4_BACKUPS, or <toolkit>/.claude/backups)" >&2; exit 2
 fi
-
-HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PY=()
 if [ -n "${X4_PYTHON:-}" ]; then PY=("$X4_PYTHON"); fi
 if [ "${#PY[@]}" -eq 0 ] && command -v py >/dev/null 2>&1 && py -3 -c 'import sys;sys.exit(sys.version_info < (3,10))'; then PY=(py -3); fi

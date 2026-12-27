@@ -122,15 +122,16 @@ def test_reverse_a_FRESH_log_keeps_its_verdicts(tmp_path, monkeypatch):
 
 # --------------------------------------------------------------------------- oracle
 def _oracle(monkeypatch, ext, log, *, judged="a", overlays=(), agree=True, game_ext=None,
-            extra=()):
+            extra=(), base="<wares/>", cardinality="none"):
     """Run gates/oracle.py over one engine-rejected op of mod *judged*.
 
-    agree=True: our side reports the op 'no-base' (not OK) -> agreement, rc 0.
+    agree=True: the op's selector matches nothing in *base* -> agreement, rc 0.
     agree=False: our iterator never produces the op -> 'unseen', rc 1.
     *game_ext*: what `_env.extensions()` returns (default *ext*). *extra*: further logged
-    folders that also have a rejected op."""
+    folders that also have a rejected op. *base*: the merged file, None = no such file.
+    *cardinality*: the engine's reason, "none" (0 matches) or "multiple"."""
     entry = SimpleNamespace(folder=judged, vpath="libraries/wares.xml",
-                            sel="//ware[@id='x']", cardinality="none")
+                            sel="//ware[@id='x']", cardinality=cardinality)
     more = [SimpleNamespace(folder=f, vpath="libraries/wares.xml",
                             sel="//ware[@id='x']", cardinality="none") for f in extra]
     monkeypatch.setattr(_env, "extensions", lambda: game_ext or ext)
@@ -143,7 +144,9 @@ def _oracle(monkeypatch, ext, log, *, judged="a", overlays=(), agree=True, game_
                         lambda mod_dir: [("libraries/wares.xml", diff)] if agree else [])
     monkeypatch.setattr(_merge, "Config", lambda **k: None)
     monkeypatch.setattr(_merge, "build_effective",
-                        lambda *a, **k: SimpleNamespace(base_found=False, tree=None))
+                        lambda *a, **k: SimpleNamespace(
+                            base_found=base is not None,
+                            tree=None if base is None else etree.fromstring(base)))
     try:
         runpy.run_path(str(GATES / "oracle.py"), run_name="__main__")
     except SystemExit as exc:
@@ -166,6 +169,24 @@ def test_oracle_a_FRESH_log_keeps_its_verdicts(tmp_path, monkeypatch):
     ext, log = _modlist(tmp_path, monkeypatch, ["a"], log_text="")
     assert _oracle(monkeypatch, ext, log, agree=False) == 1
     assert _oracle(monkeypatch, ext, log, agree=True) == 0
+
+
+def test_oracle_a_base_file_we_do_not_have_is_not_agreement(tmp_path, monkeypatch, capsys):
+    """The engine opened the file and rejected the op; not finding the file is our gap."""
+    ext, log = _modlist(tmp_path, monkeypatch, ["a"], log_text="")
+    assert _oracle(monkeypatch, ext, log, base=None) == 1
+    out, err = capsys.readouterr()
+    assert "agreement: 0/1" in out
+    assert "no base file" in err
+
+
+def test_oracle_the_reason_for_the_rejection_must_match_too(tmp_path, monkeypatch, capsys):
+    """Engine: several matches. Ours: none, as when the base came back empty."""
+    ext, log = _modlist(tmp_path, monkeypatch, ["a"], log_text="")
+    assert _oracle(monkeypatch, ext, log, cardinality="multiple") == 1
+    assert "different reason" in capsys.readouterr().err
+    two = "<wares><ware id='x'/><ware id='x'/></wares>"
+    assert _oracle(monkeypatch, ext, log, cardinality="multiple", base=two) == 0
 
 
 def test_oracle_a_stale_mod_it_does_NOT_judge_does_not_block_it(tmp_path, monkeypatch):

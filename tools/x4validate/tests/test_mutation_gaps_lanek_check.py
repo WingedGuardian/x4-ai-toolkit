@@ -55,11 +55,11 @@ def test_tier_b_does_not_rebuild_overlays_the_caller_already_supplied(tmp_path, 
         pass
 
 
-def test_empty_debug_log_reads_as_no_errors_parsed(tmp_path):
+def test_a_debug_log_without_errors_reads_as_no_errors_parsed(tmp_path):
     """C14: a log with ZERO engine errors is 'no [=ERROR=] lines parsed', never 'none
     of the 0 engine error(s) identify a mod file'."""
     log = tmp_path / "debug.txt"
-    log.write_text("", encoding="utf-8")
+    log.write_text("[General] 0.00 a line that is no error\n", encoding="utf-8")   # an EMPTY log is refused
     mod = tmp_path / "mod"
     mod.mkdir()
     rep = _check.Report()
