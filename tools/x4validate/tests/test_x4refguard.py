@@ -661,6 +661,7 @@ class _FakeFS:
     def __init__(self, monkeypatch, plat, euid, tools):
         self.calls, self.immutable, self.ro = [], set(), set()
         self.honour = True
+        self.skip, self.rc = set(), 0          # objects chattr/chflags does not reach, and its exit code
         monkeypatch.setattr(x4refguard, "_platform", lambda: plat)
         monkeypatch.setattr(x4refguard, "_geteuid", lambda: euid)
         monkeypatch.setattr(x4refguard, "_owner_is_user", lambda p: True)
@@ -674,12 +675,12 @@ class _FakeFS:
             x4refguard._sandbox_check(target)
             self.calls.append([str(a) for a in argv])
             if self.honour:
-                objs = [str(p) for p in x4refguard._walk(Path(target))]
+                objs = [str(p) for p in x4refguard._walk(Path(target)) if str(p) not in self.skip]
                 if "+i" in argv or "uchg" in argv:
                     self.immutable.update(objs)
                 if "-i" in argv or "nouchg" in argv:
                     self.immutable.difference_update(objs)
-            return subprocess.CompletedProcess(argv, 0, "", "")
+            return subprocess.CompletedProcess(argv, self.rc, "", "")
 
         def chmod(p, mode):
             x4refguard._sandbox_check(p)
@@ -742,6 +743,58 @@ def test_FAKE_a_mechanism_that_does_not_take_is_exit_1_never_0(ref, monkeypatch,
     assert x4refguard.main(["apply", "--yes"]) == 1
     assert fs.calls
     assert x4refguard.report()["state"] == "absent"
+
+
+FLAG_TOOLS = pytest.mark.parametrize("plat,euid,tools", [("linux", 0, {"chattr", "lsattr"}),
+                                                         ("darwin", 501, {"chflags"})])
+
+
+def _outside_the_sample(ref):
+    """An object `status` without --full never looks at: the second file of a folder."""
+    extra = ref / "libraries" / "zz_second.xml"
+    extra.write_text("<x/>", encoding="utf-8")
+    assert extra.resolve() not in x4refguard._objects(ref.resolve(), False)
+    return str(ref.resolve() / "libraries" / "zz_second.xml")
+
+
+@FLAG_TOOLS
+@pytest.mark.parametrize("rc", [0, 1])
+def test_FAKE_an_apply_that_missed_an_object_is_never_applied(ref, monkeypatch, capsys, plat, euid, tools, rc):
+    """The sample read protected, so a chattr that stopped part way printed `applied`, exit 0."""
+    fs = _FakeFS(monkeypatch, plat, euid, tools)
+    fs.skip, fs.rc = {_outside_the_sample(ref)}, rc
+    assert x4refguard.main(["apply", "--yes"]) == 1
+    assert "Layer 2 applied" not in capsys.readouterr().out
+    # ...and the next run repairs it instead of answering "already protected" from the sample
+    fs.skip, fs.rc = set(), 0
+    assert x4refguard.main(["apply", "--yes"]) == 0
+    out = capsys.readouterr().out
+    assert "Layer 2 applied" in out and "already protected" not in out
+
+
+@FLAG_TOOLS
+def test_FAKE_a_nonzero_exit_is_a_failure_even_when_the_walk_looks_right(ref, monkeypatch, plat, euid, tools):
+    fs = _FakeFS(monkeypatch, plat, euid, tools)
+    fs.rc = 1
+    assert x4refguard.main(["apply", "--yes"]) == 1
+    assert x4refguard.main(["remove", "--yes"]) == 1
+
+
+@FLAG_TOOLS
+@pytest.mark.parametrize("rc", [0, 1])
+def test_FAKE_a_remove_that_left_objects_is_never_lifted(ref, monkeypatch, capsys, plat, euid, tools, rc):
+    """Only the root was read back: a tree with every other object still immutable printed `lifted`."""
+    fs = _FakeFS(monkeypatch, plat, euid, tools)
+    left = _outside_the_sample(ref)
+    assert x4refguard.main(["apply", "--yes"]) == 0
+    fs.skip, fs.rc = {left}, rc
+    assert x4refguard.main(["remove", "--yes"]) == 1
+    captured = capsys.readouterr()
+    assert "Layer 2 lifted" not in captured.out and "1 object(s)" in captured.err, captured
+    # ...and the next run finishes it: the root alone no longer says there is nothing to remove
+    fs.skip, fs.rc = set(), 0
+    assert x4refguard.main(["remove", "--yes"]) == 0
+    assert not fs.immutable
 
 
 def test_FAKE_a_partly_applied_tree_is_PARTIAL(ref, monkeypatch):

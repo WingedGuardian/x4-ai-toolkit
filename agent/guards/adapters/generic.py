@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import sys
 import time
 from pathlib import Path
@@ -12,6 +13,7 @@ from pathlib import Path
 sys.dont_write_bytecode = True
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "tools/x4_harness"))
+import patch_paths
 import save_policy
 import x4guard
 
@@ -27,18 +29,49 @@ class TranscriptRefused(ValueError):
     pass
 
 
+PATCH_KIND = {"add": "write", "update": "write", "move_to": "write", "delete": "delete", "move_from": "delete"}
+
+
+def patch_calls(command, cwd):
+    """The file calls of an apply_patch that `command` runs through the shell; none when it runs no patch.
+
+    The shell rules judge the command line only, and the files a patch changes are named in its text. As in the
+    Codex and OpenCode adapters, a patch that cannot be read raises, so it is refused."""
+    found = patch_paths.shell_patch(command)
+    if found is None:
+        return []
+    body, folder = found
+
+    def absolute(path, base):
+        if os.name == "nt":             # Git Bash's /c/x is C:/x, never <this drive>:/c/x
+            path = re.sub(r"^/([A-Za-z])(?=/|$)", lambda drive: drive[1].upper() + ":", path)
+        return os.path.abspath(os.path.join(base, path))
+    base = absolute(folder, cwd) if folder else cwd
+    operations = [(op, absolute(path, base), path) for op, path in patch_paths.parse_patch(body)]
+    calls = []
+    for op, path, written in operations:
+        call = (PATCH_KIND[op], None, None, path, op + " " + written)
+        if x4guard.is_agent_settings(path):     # judged by the text the patch leaves there
+            same = os.path.normcase(os.path.realpath(path))
+            targets = [[o, w] for o, p, w in operations if os.path.normcase(os.path.realpath(p)) == same]
+            call = (PATCH_KIND[op], None, body, path, call[4],
+                    {"patch": True, "patch_targets": targets, "patch_grammar": "codex"})
+        calls.append(call)
+    return calls
+
+
 def judge(calls, qualified, deadline, execution_host=""):
     # Save scope is qualified once, over the WHOLE action, before this call.
     # Only path-only write batches use the shared file backend.
     if qualified is not None and len(calls) > 1 and all(
             kind == "write" and shell is None and command is None
-            for kind, shell, command, path, label in calls):
-        verdicts = x4guard.write_verdicts([path for kind, shell, command, path, label in calls],
+            for kind, shell, command, *_rest in calls):
+        verdicts = x4guard.write_verdicts([call[3] for call in calls],
                                          deadline=deadline, save_qualified=qualified)
     else:
         verdicts = [x4guard.verdict_for(kind, shell, command, path, deadline=deadline, save_qualified=qualified,
-                                   execution_host=execution_host)
-                    for kind, shell, command, path, _label in calls]
+                                   execution_host=execution_host, **(extra[0] if extra else {}))
+                    for kind, shell, command, path, _label, *extra in calls]
     worst = dict(max(verdicts, key=lambda verdict: (bool(verdict.get("inert")), x4guard.RANK[verdict["decision"]])))
     notes = [verdict["context"] for verdict in verdicts if verdict.get("context")]
     if notes:
@@ -241,7 +274,7 @@ def main(argv=None):
                     checked = save_policy.batch(payload, calls, lambda qualified: judge(calls, qualified, deadline),
                                                 deadline, args.host, helper=True)
                     if checked["decision"] in ("deny", "ask"):
-                        output = checked
+                        output, exit_status = checked, 2    # nothing was restored
                     else:
                         output = store.restore(args.transaction, selected=args.path, in_place=True, deadline=deadline)
                         output["pre_restore_transactions"] = checked["transactions"]
@@ -250,7 +283,8 @@ def main(argv=None):
             if action.surface == "shell":
                 if action.shell not in ("bash", "powershell") or not action.command:
                     raise ValueError("shell action needs the actual supported shell and command")
-                calls = [("shell", action.shell, action.command, None, "shell command")]
+                calls = [("shell", action.shell, action.command, None, "shell command"),
+                         *patch_calls(action.command, action.cwd or os.getcwd())]
             elif action.surface == "files":
                 calls = [(operation, None, None, path, path) for path, operation in zip(action.paths, action.operations)
                          if operation != "read"]
@@ -270,9 +304,15 @@ def main(argv=None):
             output = save_policy.batch(payload, calls, lambda qualified: judge(calls, qualified, deadline, action.host),
                                        deadline, action.host, args.preview, execution_cwd_known=known_cwd)
     except TranscriptRefused as exc:
-        # A structured refusal like every other decision here (exit 0; adapters block on it).
+        # A structured refusal like every other decision here (exit 0; adapters block on it). save-restore is a
+        # command a person or script runs to get a save back, so its exit status says that it did not.
+        exit_status = 2 if args.command == "save-restore" else 0
         result = contracts.Result("deny", "evaluated", reason=str(exc)).as_dict()
         output = {"api_version": 1, "decision": "deny", "reason": str(exc), "result": result,
+                  "transactions": []}
+    except patch_paths.PatchParseError as exc:
+        reason = "the patch could not be read ({}), so its files were never checked".format(exc)
+        output = {"api_version": 1, "result": contracts.Result("deny", "failed", reason=reason).as_dict(),
                   "transactions": []}
     except (OSError, ValueError, RecursionError, UnicodeError, TimeoutError) as exc:
         if args.command in release_cli.COMMANDS:
@@ -283,10 +323,14 @@ def main(argv=None):
         elif args.command in upgrade_cli.COMMANDS:
             output, exit_status = upgrade_cli.failure(args.command, exc, "generic X4 entry failed")
         else:
+            reason = "generic X4 entry failed: " + type(exc).__name__
             if args.command == "notes-preserve":
                 exit_status = 2  # An installer must refuse its copy when preservation failed.
-            output = {"api_version": 1, "result": contracts.Result("deny", "failed", reason=
-                      "generic X4 entry failed: " + type(exc).__name__).as_dict(), "transactions": []}
+            elif args.command == "save-restore":
+                exit_status = 2
+                reason += ": " + (str(exc) or "no further detail")
+            output = {"api_version": 1, "result": contracts.Result("deny", "failed", reason=reason).as_dict(),
+                      "transactions": []}
     sys.stdout.buffer.write((json.dumps(output, ensure_ascii=True) + "\n").encode("ascii"))
     return exit_status
 

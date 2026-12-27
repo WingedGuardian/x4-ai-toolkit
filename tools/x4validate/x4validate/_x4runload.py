@@ -163,7 +163,7 @@ class SaveLoader:
 
     def _settle(self, world, state, journal, deadline):
         """R1: wait until the loaded world is RUNNING (or UNKNOWN: an older helper cannot say). A hung window fails
-        at once; paused, held and stopped are waited out to the deadline, which then fails naming the last reading.
+        at once; paused, held, stopped and a failed game-time read are waited out to the deadline, which then fails naming the last reading.
         x4run never unpauses, restores or sends input. Every reading is journaled (liveness.jsonl)."""
         while True:
             world.timeout = min(5.0, self._remaining(deadline))
@@ -172,7 +172,7 @@ class SaveLoader:
             with open(journal / "liveness.jsonl", "a", encoding="utf-8") as out:
                 out.write(json.dumps({"t": self.clock(), "state": reading.state, "detail": reading.detail,
                                       "raw": reading.raw}, sort_keys=True, default=str) + "\n")
-            if reading.state in _x4runlive.READY:
+            if reading.ready:
                 self._blocked = None
                 return reading
             if reading.state == _x4runlive.HUNG:
@@ -193,6 +193,9 @@ class SaveLoader:
             self._blocked = f"the helper refused to read the start menu: {observed.get('reason') or 'no reason given'}"
         elif observed.get("status") == "OBSERVED" and observed.get("page") not in (None, "main"):
             self._blocked = f"the start menu stayed on the page '{observed.get('page')}', not the main page"
+        elif observed.get("status") in ("UNAVAILABLE", "UNKNOWN"):      # e.g. a page too large for one reply
+            self._blocked = (f"the helper could not report the start menu ({observed['status']}): "
+                             f"{observed.get('reason') or 'no reason given'}")
         else:
             self._blocked = None
 
@@ -248,11 +251,12 @@ class SaveLoader:
                 ship = _x4runseta.occupied_ship(client)
                 self._seta = _x4runseta.Seta(client, self.seta_sampler(client), self.build, sleep=self.sleep)
                 result = self._seta.start(ship)
-        except ActionUncertain as exc:
-            self._seta_journal(state, {"step": "start", "status": "uncertain", "reason": str(exc)})
-            return (f"SETA start UNCERTAIN ({exc}): it may be on; x4run stops it before the close. The run is "
-                    "not presented as accelerated")
-        except Exception as exc:  # noqa: BLE001 - reported, the run goes on at normal speed
+        except Exception as exc:  # noqa: BLE001 - reported, the run goes on
+            # `started` is set just before the request is sent, so any later error leaves SETA possibly on.
+            if isinstance(exc, ActionUncertain) or (self._seta is not None and self._seta.started is not None):
+                self._seta_journal(state, {"step": "start", "status": "uncertain", "reason": str(exc)})
+                return (f"SETA start UNCERTAIN ({exc}): it may be on; x4run stops it before the close. The run is "
+                        "not presented as accelerated")
             self._seta_journal(state, {"step": "start", "status": "not_started", "reason": str(exc)})
             return f"SETA not started: {exc}; the run continues at normal speed"
         self._seta_journal(state, {"step": "start", **result})

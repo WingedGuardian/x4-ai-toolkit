@@ -42,7 +42,7 @@ import _env
 
 from lxml import etree
 
-from x4validate import _effective, _merge, _refs, _registry, _scan
+from x4validate import _effective, _merge, _paths, _refs, _registry, _scan
 
 ROOT = Path(__file__).resolve().parent.parent
 BASELINE = ROOT / ".obtainability-baseline.json"
@@ -70,7 +70,10 @@ def scan_mods(mods, dead) -> tuple[dict[str, int], list[str]]:
 
 
 def audit() -> dict:
-    cfg = _merge.Config()
+    try:
+        cfg = _merge.Config()
+    except _paths.Unconfigured as exc:
+        _env.skip("no base game to audit", str(exc))
 
     vanilla = _merge.build_effective("libraries/wares.xml", cfg, extra_overlays=[]).tree
     if vanilla is None:

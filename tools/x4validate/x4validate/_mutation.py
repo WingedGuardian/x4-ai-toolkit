@@ -24,8 +24,11 @@ TWO SEVERITIES, deliberately not the same response:
             work for the sake of a value they can simply ask for again.
   WRITES -> refuse. A poisoned ARTIFACT outlives the window and is trusted by
             everything downstream afterwards, with nothing to say it was born
-            during one. There are exactly two stamping sites and both call
-            `refuse_if_mutating`.
+            during one. Three builders call `refuse_if_mutating`: the effective
+            store (`_effective.py`), the script index (`_xref.py`) and the BaseX
+            x4eff tree (`tools/basex/build-effective.py`). NOT covered: the BaseX
+            x4raw staging (`tools/basex/stage.py`), which reads catalogs and the
+            mod list through this package.
 
 Stdlib only, and it imports nothing from this package: a diagnostic that needs the
 world to be healthy cannot diagnose an unhealthy world. (Same rule as
@@ -85,9 +88,8 @@ def banner() -> str:
 def refuse_if_mutating(what: str) -> None:
     """Raise rather than persist *what* while the tree is mutated.
 
-    Called at the STAMPING sites rather than at argument parsing, so no other
-    entry path can slip past it — the durable damage happens where the bytes are
-    written, not where the command line is read.
+    Called where a build starts reading or writes its bytes, not in a CLI's argument
+    parsing, so no other entry path can slip past it.
     """
     p = active()
     if p is None:

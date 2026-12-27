@@ -50,6 +50,25 @@ def test_actual_capture_review_choose_outcome_path(tmp_path,monkeypatch):
     assert p.status(r['token'])['scope']=='RETAINED_LOCAL_STATE'
 
 
+def test_a_choice_without_a_key_does_not_block_the_others(tmp_path,monkeypatch):
+    """The helper's encoder writes an empty Lua table as {}, never as []."""
+    p,e,c,clips,b=setup(tmp_path,monkeypatch);model=c.model
+    def unbound_sixth():
+        value=model();value['current_bindings']['rows'][5].update(count=0,inputs={});return value
+    c.model=unbound_sixth
+    r=p.capture('one');review(p,c,r)
+    assert p.choose(r['token'])['status']=='INPUT_OBSERVED' and b.sent==[2]
+
+
+@pytest.mark.parametrize('count,inputs',[(1,{}),(0,{'1':[1,7,0,False]}),(0,None)])
+def test_a_binding_row_that_contradicts_its_count_still_refuses(tmp_path,monkeypatch,count,inputs):
+    p,e,c,clips,b=setup(tmp_path,monkeypatch);model=c.model
+    def malformed():
+        value=model();value['current_bindings']['rows'][5].update(count=count,inputs=inputs);return value
+    c.model=malformed
+    with pytest.raises(m.InputUnavailable,match='six binding rows'):p.capture('one')
+
+
 def test_animation_can_receive_new_review(tmp_path,monkeypatch):
     p,e,c,clips,b=setup(tmp_path,monkeypatch);first=p.capture('one')
     clips.bytes=fixtures.image('navy');second=p.capture('two')
@@ -85,6 +104,24 @@ def test_expired_review_refuses_no_capture_retry(tmp_path,monkeypatch):
     p,e,c,clips,b=setup(tmp_path,monkeypatch);r=p.capture('one');review(p,c,r);c.t+=16
     with pytest.raises(m.InputUnavailable):p.choose(r['token'])
     assert len(clips.executed)==1 and not b.sent
+
+
+@pytest.mark.parametrize('sent,expected',[(2,'INPUT_OBSERVED'),(1,'INPUT_UNCERTAIN'),(0,'INPUT_UNCERTAIN'),
+                                          ('error','INPUT_UNCERTAIN'),('focus-lost','INPUT_NOT_SENT')])
+def test_choice_status_and_journal_follow_the_input_receipt(tmp_path,monkeypatch,sent,expected):
+    p,e,c,clips,b=setup(tmp_path,monkeypatch);r=p.capture('one');review(p,c,r)
+    if sent=='focus-lost':
+        checked=e._preflight
+        def then_lose_focus(*args):
+            seen=checked(*args)
+            if any(t['journal'] for t in e.tickets.values()):b.bad=True     # after prepare, just before the send
+            return seen
+        monkeypatch.setattr(e,'_preflight',then_lose_focus)
+    else:b.n=sent
+    value=p.choose(r['token'])
+    assert value['status']==expected==p.status(r['token'])['stage']
+    assert (p.root/(r['token']+'-'+expected.lower()+'.json')).is_file()
+    assert b.sent==([] if sent=='focus-lost' else [2])
 
 
 def test_partial_input_explicit_owned_release_only(tmp_path,monkeypatch):

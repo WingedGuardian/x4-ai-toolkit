@@ -436,3 +436,100 @@ def test_dry_run_honours_force_no_resolve_and_limit(tmp_path, capsys):
 def test_dry_run_still_refuses_a_registry_path_that_is_not_a_file(tmp_path, capsys):
     with pytest.raises(SystemExit):
         _dry(tmp_path / "typo.yaml")
+
+
+# --- a failed name search is an error, not an answer --------------------------------------
+
+def _rows_without_an_id(tmp_path, state="ambiguous"):
+    regp = tmp_path / "r.yaml"
+    reg = _registry._new_registry()
+    for i in range(3):
+        e = _registry._new_entry(f"mod_{i}", True)
+        e["auto"].update(installed=True, installed_name=f"Some Mod {i}", id_state=state,
+                         settled="identity ambiguous")
+        reg["mods"].append(e)
+    _registry.save_registry(reg, regp)
+    return regp
+
+
+def test_a_failed_name_search_keeps_the_stored_identity_and_counts_an_error(
+        tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("X4_NEXUS_KEY", "test-key-not-real")
+
+    def urlopen(req, timeout=None):
+        raise urllib.error.HTTPError(req.full_url, 500, "Server Error", {}, None)
+    monkeypatch.setattr(_nexus.urllib.request, "urlopen", urlopen)
+    regp = _rows_without_an_id(tmp_path)
+    _modlist.main(["--registry", str(regp), "refresh"])
+    assert "3 errors" in capsys.readouterr().out
+    for m in _registry.load_registry(regp)["mods"]:
+        assert m["auto"]["id_state"] == "ambiguous", dict(m["auto"])
+        assert m["auto"]["settled"] == "identity ambiguous"
+        assert "HTTP 500" in m["auto"]["error"]
+
+
+def test_a_name_search_that_finds_nothing_is_still_unmatched_and_clears_an_old_error(
+        tmp_path, monkeypatch, capsys):
+    """The twin: an empty result page IS an answer."""
+    monkeypatch.setenv("X4_NEXUS_KEY", "test-key-not-real")
+    monkeypatch.setattr(_nexus.urllib.request, "urlopen", lambda req, timeout=None: _Resp(
+        json.dumps({"data": {"mods": {"nodes": []}}}).encode()))
+    regp = _rows_without_an_id(tmp_path)
+    reg = _registry.load_registry(regp)
+    reg["mods"][0]["auto"]["error"] = "search_mods HTTP 500"
+    _registry.save_registry(reg, regp)
+    _modlist.main(["--registry", str(regp), "refresh"])
+    assert "0 errors" in capsys.readouterr().out
+    for m in _registry.load_registry(regp)["mods"]:
+        assert m["auto"]["id_state"] == "unmatched" and "error" not in m["auto"]
+
+
+def test_refresh_names_an_id_that_is_not_in_the_registry_and_fetches_nothing(
+        tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(_nexus.urllib.request, "urlopen",
+                        lambda *a, **k: pytest.fail("nothing may be fetched"))
+    regp = _rows_without_an_id(tmp_path)
+    before = regp.read_bytes()
+    assert _modlist.main(["--registry", str(regp), "refresh", "--ids", "mod_1, no_such_mod"]) == 2
+    err = capsys.readouterr().err
+    assert "'no_such_mod'" in err and "mod_1" not in err
+    assert regp.read_bytes() == before
+
+
+# --- a corrected identity and the once-a-day limit ------------------------------------------
+
+def _nexus_answers(monkeypatch, uploaded="2026-07-01"):
+    """Every mod page exists and its MAIN file was uploaded on *uploaded*."""
+    monkeypatch.setenv("X4_NEXUS_KEY", "test-key-not-real")
+    files = {"files": [{"file_id": 11, "name": "main", "version": "2.0", "category_name": "MAIN",
+                        "uploaded_time": uploaded + "T10:00:00.000+00:00"}]}
+    monkeypatch.setattr(_nexus.urllib.request, "urlopen", lambda req, timeout=None: _Resp(
+        json.dumps(files if req.full_url.endswith("/files.json") else _META_BODY).encode()))
+
+
+def test_a_refresh_on_the_day_of_a_resolve_judges_the_update_again(tmp_path, monkeypatch, capsys):
+    _nexus_answers(monkeypatch)
+    regp = _one_pinned_row(tmp_path)
+    cli = ["--registry", str(regp)]
+    assert _modlist.main([*cli, "refresh"]) == 0          # stamps the row as checked today
+    assert _modlist.main([*cli, "resolve", "cool_mod", "22"]) == 0
+    assert _modlist.main([*cli, "refresh"]) == 0
+    assert _registry.load_registry(regp)["mods"][0]["auto"]["update"] == "available"
+
+
+def test_refresh_says_how_many_rows_it_skipped_as_checked_today(tmp_path, monkeypatch, capsys):
+    _nexus_answers(monkeypatch)
+    cli = ["--registry", str(_one_pinned_row(tmp_path)), "refresh"]
+    _modlist.main(cli)
+    assert "already checked today" not in capsys.readouterr().out
+    _modlist.main(cli)
+    assert "1 row(s) skipped: already checked today" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("command", [["source", "cool_mod", "local"], ["resolve", "cool_mod", "none"]])
+def test_a_mod_marked_as_not_on_nexus_loses_its_update_verdict(tmp_path, command):
+    regp = _one_pinned_row(tmp_path)
+    _stale_available(regp)
+    assert _modlist.main(["--registry", str(regp), *command]) == 0
+    assert "update" not in _registry.load_registry(regp)["mods"][0]["auto"]
+    assert "UPDATE AVAILABLE" not in (tmp_path / "WORKLIST.md").read_text(encoding="utf-8")

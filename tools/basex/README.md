@@ -134,7 +134,7 @@ So every index carries a **two-axis fingerprint**:
 | axis | covers | why it must be separate |
 |---|---|---|
 | `content` | the installed extension set, each manifest's mtime/size, a reference marker | mods added, removed or updated |
-| `engine` | a hash of the merge/enumeration source **bytes** | a merge fix changes the right answer for identical inputs |
+| `engine` | a hash of the merge/enumeration source **bytes**; for `x4raw`, of the code that stages and adds its files | a merge fix changes the right answer for identical inputs |
 
 `ask.py` prints a banner on every run against a stale index — including alongside
 a **positive** result, which is still an answer about a superseded world — and
@@ -178,7 +178,7 @@ distinction the `x4validate` CLIs make.
 | **`coverage.py`** | 0 | complete |
 | | 2 | refused — a required root was not supplied (an empty root resolves to the *current directory*, which would publish a denominator measured over the wrong population) |
 | | 3 | **accounted** — a deficit exists but every missing document is named, root by root (`base`, `mods`: each root's shortfall equals its own malformed files). Still supports a negative claim. *`x4raw` path only.* |
-| | 4 | unexplained deficit, or (`x4eff` path) an overlay catalog that could not be read — its packed members were never enumerated, so no count of them exists; named in `coverage-x4eff.json` → `unreadable_catalogs` — cannot support a negative claim |
+| | 4 | unexplained deficit, or (`x4eff` path) an overlay catalog that could not be read — its packed members were never enumerated, so no count of them exists; named in `coverage-x4eff.json` → `unreadable_catalogs` — or a document the builder failed to merge, write or copy, named in `failed_documents` — cannot support a negative claim |
 | **`staleness.py`** | 0 | fresh |
 | | 5 | stale |
 | | 6 | freshness undeterminable |

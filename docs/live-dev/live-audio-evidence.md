@@ -47,9 +47,9 @@ worker start, conservatively including activation and pipe buffering. It is an
 observation, never a future reservation or a clock alignment. A partial or invalid
 header, terminal worker, late header, expired publication window, source/identity
 drift or worker failure refuses and retains the consumed reservation/artifacts.
-The pipe reader can buffer 64 KiB before delivering the header, so a short capture
-can finish before readiness and must refuse. Use an explicitly costed duration;
-do not infer that all named triggers fit in the unchanged 16-record budget.
+The pipe reader hands over the header as soon as the helper writes it, however few
+packets follow. A short capture can still finish before readiness and must refuse.
+Use an explicitly costed duration; do not infer that all named triggers fit in the unchanged 16-record budget.
 
 Synthetic tests exercise split-header delivery and real SDK/router/client calls
 between begin and finish, cancellation, deadline/refusal and tampered settlement.

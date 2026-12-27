@@ -14,7 +14,9 @@ Rules (from the original packet's gate, which survived four review rounds):
 - a kill counts only when pytest reports a FAILED test, not a crash, a collection error or "no tests ran";
 - pytest runs with cwd = the temp folder and the test file named, because on the Windows runner
   `pytest <tempdir>` collected nothing and the old gate counted that as a kill;
-- an anchor that is not found exactly once is a stale mutant: the gate refuses (exit 2) before running any trial.
+- an anchor that is not found exactly once is a stale mutant: the gate refuses (exit 2) before running any trial;
+- so is a mutant of the Python hook that does not compile: every test fails on a file that cannot load, and that
+  says nothing about the clause it was meant to change.
 
 Exit 0 when every mutant is killed, 1 when one survived, 2 when the gate could not run (baseline red, stale anchor,
 no mutant matched). The f-string mutant is skipped where the hook's interpreter has no f-string tokens (tokenize
@@ -46,7 +48,7 @@ M = [
     # names
     ("named-check", HOOK, "    for m in NAMED.finditer(bare):", "    for m in []:"),
     ("named-needs-use", HOOK, "        if named_use(bare, m):", "        if True:"),
-    ("named-mask-skip", HOOK, "        return False  # flags & ~DETACHED_PROCESS removes it", "        pass"),
+    ("named-mask-skip", HOOK, "        return False  # flags & ~DETACHED_PROCESS removes it; flags & DETACHED_PROCESS tests it", "        pass"),
     ("named-definition-skip", HOOK, "        return False  # the constant's own definition", "        pass  # the constant's own definition"),
     ("use-or-before", HOOK, r'(?<!\\)\|\s*\(?\s*$|', ""),
     ("use-assign-rhs", HOOK, r'|(?<![=!<>])=\s*$", before)', '", before)'),
@@ -163,6 +165,14 @@ def bash_available():
     return bool(path) or os.path.isfile(r"C:\Program Files\Git\bin\bash.exe")
 
 
+def compiles(source):
+    try:
+        compile(source, HOOK, "exec")
+    except SyntaxError:
+        return False
+    return True
+
+
 def pytest_in(d):
     # cwd=d + the file by name: on the Windows runner `pytest <tempdir>` collected nothing ("no tests ran")
     return subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", TEST],
@@ -180,7 +190,7 @@ def stage(d, sources, mutant=None):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    ap.add_argument("--check-anchors", action="store_true", help="only check every anchor appears exactly once")
+    ap.add_argument("--check-anchors", action="store_true", help="only check every anchor appears exactly once and every hook mutant compiles")
     ap.add_argument("--only", metavar="REGEX", help="run only the mutants whose name matches (never a release pass)")
     args = ap.parse_args()
 
@@ -201,8 +211,12 @@ def main():
     if bad:
         print("mutant anchors not found exactly once: " + ", ".join(bad))
         return 2
+    broken = [name for name, f, a, b in mutants if f == HOOK and not compiles(sources[f].replace(a, b))]
+    if broken:
+        print("mutants that do not compile, so their tests fail for the wrong reason: " + ", ".join(broken))
+        return 2
     if args.check_anchors:
-        print("{} mutant anchors, each found exactly once".format(len(mutants)))
+        print("{} mutant anchors, each found exactly once; every hook mutant compiles".format(len(mutants)))
         return 0
     if args.only:
         mutants = [m for m in mutants if re.search(args.only, m[0])]

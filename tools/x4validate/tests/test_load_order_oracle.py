@@ -211,6 +211,15 @@ def test_a_manifest_newer_than_the_log_refuses_even_with_0_inversions(
     assert "manifest" in _rc(capsys)
 
 
+@pytest.mark.parametrize("log_age, rc", [(-1000, 2), (+1000, 1)])
+def test_inversions_are_printed_only_for_a_log_of_the_current_modlist(
+        tmp_path, monkeypatch, capsys, log_age, rc):
+    """Stdout alone used to read as a measured failure beside a refusal on stderr."""
+    _world(tmp_path, monkeypatch, active=["a", "b"], log_lines=_AGREE[::-1], log_age=log_age)
+    assert g.main() == rc
+    assert ("inverted" in capsys.readouterr().out) == (rc == 1)
+
+
 def test_a_profile_content_xml_newer_than_the_log_refuses(tmp_path, monkeypatch, capsys):
     _world(tmp_path, monkeypatch, active=["a", "b"], log_lines=_AGREE, profile_age=+1000)
     assert g.main() == 2

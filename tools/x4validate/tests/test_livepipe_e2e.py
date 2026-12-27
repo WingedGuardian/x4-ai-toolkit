@@ -351,6 +351,43 @@ def test_the_three_messages_are_ACTUALLY_DIFFERENT(monkeypatch):
     assert len(set(msgs)) == 3, "two of the three states are worded identically"
 
 
+def _connect_and_hang_up(path):
+    win32file.CloseHandle(win32file.CreateFile(
+        path, win32file.GENERIC_READ | win32file.GENERIC_WRITE, 0, None, win32file.OPEN_EXISTING, 0, None))
+
+
+@pytest.mark.parametrize("kind", ["live", "startup"])
+def test_a_client_that_hangs_up_at_once_does_not_block_the_next_one(kind):
+    from x4validate._livestartmenu import UIStartPipe
+
+    if kind == "live":
+        pipe = lp.LivePipe(name=_unique("hangup"), timeout=5.0)
+    else:
+        pipe = UIStartPipe(timeout=5.0)
+        pipe.name = _unique("hangup_startup")
+        pipe.path = r"\\.\pipe" + "\\" + pipe.name
+    pipe.open()
+    try:
+        _connect_and_hang_up(pipe.path)
+        FakeGame(pipe.path).start()
+        pipe.wait_for_game()
+        if kind == "live":
+            assert pipe.ask("ping").status == "OK"
+    finally:
+        pipe.close()
+
+
+def test_a_client_that_only_hung_up_is_named_when_the_wait_ends():
+    pipe = lp.LivePipe(name=_unique("hangup_only"), timeout=0.3)
+    pipe.open()
+    try:
+        _connect_and_hang_up(pipe.path)
+        with pytest.raises(LiveQueryUnavailable, match="connected and hung up"):
+            pipe.wait_for_game()
+    finally:
+        pipe.close()
+
+
 def test_CONNECTED_THEN_SILENT_is_reported_as_not_executing_not_as_not_loaded():
     """The distinction a sibling project's probe collapsed, and was wrong about for
     three releases: it hung in exactly the case it existed to detect.
@@ -368,6 +405,22 @@ def test_CONNECTED_THEN_SILENT_is_reported_as_not_executing_not_as_not_loaded():
         assert "The mod IS loaded" in msg
         assert "hung" in msg and "minimized" in msg.lower()
         assert "It is paused" not in msg, "the refuted paused-silence cause is back"
+    finally:
+        pipe.close()
+
+
+@pytest.mark.parametrize("minimized, wanted, unwanted", [
+    (True, "X4's window is MINIMIZED", "or hung"),
+    (False, "X4's window is NOT minimized", "It is minimized"),
+])
+def test_a_silent_game_is_explained_by_the_measured_window_state_only(
+        monkeypatch, minimized, wanted, unwanted):
+    monkeypatch.setattr(lp, "game_is_minimized", lambda: minimized)
+    pipe, _ = run(f"silent_{minimized}", behaviour="silent", timeout=0.3)
+    try:
+        with pytest.raises(LiveQueryUnavailable) as caught:
+            pipe.ask("ping")
+        assert wanted in str(caught.value) and unwanted not in str(caught.value), str(caught.value)
     finally:
         pipe.close()
 
@@ -519,6 +572,56 @@ def test_the_ramp_reports_TRUNCATION_as_a_NON_ANSWER_not_a_cap_of_zero():
     assert rc == 2, out
     assert "NOTHING round-tripped" in out
     assert "does not bound the cap" in out
+
+
+class _GameWithACeiling(FakeGame):
+    """Echoes up to 1024 bytes. Asked for more, it closes the pipe or goes silent; then it
+    connects again and answers, or never comes back."""
+
+    def __init__(self, path, *, fails, comes_back):
+        super().__init__(path)
+        self.fails, self.comes_back = fails, comes_back
+
+    def _run(self):
+        while True:
+            h = self._connect(time.monotonic() + 10)
+            try:
+                while True:
+                    _err, data = win32file.ReadFile(h, 64 * 1024)
+                    _tag, _proto, seq, _verb, size = data.decode("utf-8").split("\t")
+                    if int(size) > 1024:
+                        break
+                    win32file.WriteFile(h, self._frame(seq, "OK", "x" * int(size)).encode("utf-8"))
+                if self.fails == "silent":
+                    win32file.ReadFile(h, 64 * 1024)       # returns only when the server hangs up
+            except win32file.error:
+                pass  # silent-ok: the server hung up, which is the event waited for
+            finally:
+                win32file.CloseHandle(h)
+            if not self.comes_back:
+                return
+
+
+@pytest.mark.parametrize("fails", ["closes", "silent"])
+@pytest.mark.parametrize("comes_back", [True, False])
+def test_the_ramp_states_a_ceiling_only_if_a_smaller_size_still_passes(
+        monkeypatch, capsys, fails, comes_back):
+    """An over-long message closes the pipe, and so does a game that quit. Only asking again for
+    a size that passed tells the two apart."""
+    from x4validate import _livecli as C
+
+    monkeypatch.setattr(lp, "CONNECT_WINDOW_MIN_S", 1.0)
+    name = _unique(f"rampceiling_{fails}_{comes_back}")
+    _GameWithACeiling(lp.LivePipe(name=name).path, fails=fails, comes_back=comes_back).start()
+    rc = C.main(["ramp", "--pipe", name, "--timeout", "1"])
+    out = capsys.readouterr().out
+    if comes_back:
+        assert rc == 0, out
+        assert "the ceiling lies in (1024, 1536]" in out, out
+    else:
+        assert rc == 2, out
+        assert "ceiling lies in" not in out and "Chunk any reply" not in out, out
+        assert "INTERRUPTED" in out, out
 
 
 def test_a_WRITE_subcommand_round_trips_over_a_REAL_pipe(capsys):

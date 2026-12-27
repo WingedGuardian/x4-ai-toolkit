@@ -32,10 +32,13 @@ def referenced_part(world, part, geometry):
     current = part
     while current.get("ref"):
         ref = current.get("ref")
-        if ref in chain or len(chain) >= MAX_DEPTH or "." not in ref:
-            raise GeometryError("cyclic/excessive/invalid render-part reference")
+        # One message per cause: `_geometry_graph.reason` derives the finding code from it.
+        if ref in chain:
+            raise GeometryError("cyclic render-part reference")
+        if len(chain) >= MAX_DEPTH:
+            raise GeometryError("render-part reference depth budget exceeded")
         chain.append(ref)
-        owner, name = ref.split(".", 1)
+        owner, _, name = ref.partition(".")
         if not owner or not name:
             raise GeometryError(f"render-part reference {ref!r} names no component or part")
         path = world.component_path(owner)
@@ -92,8 +95,10 @@ class Frames:
 
     def frame(self, connection, seen=()):
         key = id(connection)
-        if key in seen or len(seen) >= MAX_INSTANCES:
-            raise GeometryError("cyclic/excessive render hierarchy")
+        if key in seen:
+            raise GeometryError("cyclic render hierarchy")
+        if len(seen) >= MAX_INSTANCES:
+            raise GeometryError("render hierarchy depth budget exceeded")
         if key in self.cache:
             return self.cache[key]
         parent = connection.get("parent")

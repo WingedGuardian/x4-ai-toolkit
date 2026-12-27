@@ -393,7 +393,10 @@ def test_a_USABLE_store_lets_the_sql_hardening_section_pass(monkeypatch, capsys,
     c.execute("CREATE TABLE attrs(a)")
     c.commit()
     c.close()
-    monkeypatch.setattr(cross_tool, "run", lambda *a, **k: (1, "refused"))
+    # A working `sql`: it answers the plain SELECT and refuses every hostile payload.
+    monkeypatch.setattr(cross_tool, "run",
+                        lambda *a, **k: (0, "0") if a[2] == cross_tool.SQL_CONTROL
+                        else (1, "refused"))
     monkeypatch.setattr(cross_tool, "failures", [])
     monkeypatch.setattr(cross_tool, "cannot", [])
     monkeypatch.setattr(_effective, "_connect",
@@ -402,6 +405,48 @@ def test_a_USABLE_store_lets_the_sql_hardening_section_pass(monkeypatch, capsys,
     cross_tool.check_sql_hardening()
     assert not cross_tool.cannot and not cross_tool.failures, (cross_tool.cannot,
                                                                 cross_tool.failures)
+    capsys.readouterr()
+
+
+def test_an_sql_command_that_refuses_EVERYTHING_is_not_counted_as_hardened(monkeypatch,
+                                                                           capsys):
+    from x4validate import _effective
+    monkeypatch.setattr(cross_tool, "run", lambda *a, **k: (2, "broken"))
+    monkeypatch.setattr(cross_tool, "failures", [])
+    monkeypatch.setattr(cross_tool, "cannot", [])
+
+    def boom(db):
+        raise ValueError("not under test")
+    monkeypatch.setattr(_effective, "_connect", boom)
+    monkeypatch.setattr(cross_tool._env, "effective_db", lambda: Path("effective.sqlite"))
+    cross_tool.check_sql_hardening()
+    assert any("plain SELECT" in c for c in cross_tool.cannot), cross_tool.cannot
+    assert "ok   rejects" not in capsys.readouterr().out
+
+
+def test_a_FAILED_x4xref_build_is_not_run_not_a_note(monkeypatch, capsys, tmp_path):
+    """Through main(): the store builds work, `x4xref build` fails -> exit 2, never 0."""
+    import sqlite3 as _sq
+    for name in ("check_sensitivity", "check_cross_tool_agreement",
+                 "check_sql_hardening", "check_path_edges"):
+        monkeypatch.setattr(cross_tool, name, lambda *a, **k: None)
+    monkeypatch.setattr(cross_tool, "failures", [])
+    monkeypatch.setattr(cross_tool, "cannot", [])
+
+    def run(tool, *argv):
+        if tool == "x4xref":
+            return 1, "Traceback (most recent call last)\nKeyError: 'boom'\n"
+        con = _sq.connect(argv[1])
+        con.execute("CREATE TABLE entities(kind, name, klass, vpath, origin)")
+        con.execute("CREATE TABLE attrs(prop, value, origin)")
+        con.commit()
+        con.close()
+        return 0, ""
+    monkeypatch.setattr(cross_tool, "run", run)
+    assert cross_tool.main() == 2
+    assert not cross_tool.failures, cross_tool.failures
+    assert any("x4xref" in c and "exit 1" in c and "KeyError" in c
+               for c in cross_tool.cannot), cross_tool.cannot
     capsys.readouterr()
 
 

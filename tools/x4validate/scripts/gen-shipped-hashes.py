@@ -134,17 +134,17 @@ def main(argv: list[str] | None = None) -> int:
     a = ap.parse_args(argv)
     repo = pathlib.Path(a.repo)
     try:
+        n_tags = len(tags(repo))
+        if n_tags == 0:                 # BEFORE the write: without tags it would empty the list
+            print("ERROR: no %s tags in %s -- a shallow clone? Nothing was checked and nothing was written."
+                  % (TAG_GLOB, repo), file=sys.stderr)
+            return 2
         if a.write:
             write(repo)
         rows = expected(repo)
         bad = check(repo)
-        n_tags = len(tags(repo))
     except (RuntimeError, ValueError, OSError) as e:
         print("ERROR: %s" % e, file=sys.stderr)
-        return 2
-    if n_tags == 0:
-        print("ERROR: no %s tags in %s -- a shallow clone? Nothing was checked." % (TAG_GLOB, repo),
-              file=sys.stderr)
         return 2
     print(count_line(rows, n_tags))
     if bad:

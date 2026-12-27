@@ -139,6 +139,17 @@ def test_a_PARTIAL_baseline_names_the_file_it_does_not_check(monkeypatch, tmp_pa
     assert "NOT CHECKED  " + files[1][0] in capsys.readouterr().out
 
 
+def test_the_clean_line_counts_only_the_files_it_compared(monkeypatch, tmp_path, capsys):
+    files = [(n, _write(tmp_path / f"{n}.md", "x")) for n in ("one", "two", "three")]
+    bl = tmp_path / "b.json"
+    bl.write_text(json.dumps({"_counting": b_.COUNTING, "one": 10, "two": 10}), encoding="utf-8")
+    monkeypatch.setattr(b_, "BASELINE", bl)
+    monkeypatch.setattr(b_, "budget_files", lambda: files)
+    assert b_.main() == 0
+    out = capsys.readouterr().out
+    assert "2 of 3 file(s) compared, all within their recorded floor" in out, out
+
+
 def test_a_baseline_from_the_OLD_counting_method_is_a_REFUSAL(monkeypatch, tmp_path, capsys):
     """A pre-F120 baseline counted raw CRs, so on a CRLF checkout it is too HIGH by the line
     count and would pass that much growth in silence. It must be re-recorded, not read."""

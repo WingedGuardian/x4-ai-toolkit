@@ -90,6 +90,8 @@ def run(argv: list[str], env: dict | None = None, timeout: int = 900,
 #: Exit-code sets. 0 = answered clean, 1 = findings / a reported error, 2 = refused
 #: (usage, missing input), 3 = DEGRADED (a requested check could not run).
 REFUSE = frozenset({2})
+#: The subcommand the "bad subcommand" cells ask for on purpose.
+NO_SUCH_COMMAND = "nosuchcmd"
 HELP = frozenset({0})
 
 
@@ -114,6 +116,13 @@ def check(label: str, argv: list[str], env: dict | None = None,
     if "Traceback (most recent call last)" in out:
         tail = [ln for ln in out.strip().splitlines() if ln.strip()][-1:]
         return "FAIL", f"traceback: {tail[0][:90] if tail else '?'}"
+    # A missing program (uv) and an unknown subcommand (argparse) also exit 2, so without
+    # this a renamed command would score as having refused its hostile input.
+    if "Failed to spawn" in out:
+        return "FAIL", f"{argv[0]} could not be started"
+    command = argv[1] if len(argv) > 1 else ""
+    if command != NO_SUCH_COMMAND and f"invalid choice: {command!r}" in out:
+        return "FAIL", f"{argv[0]} has no subcommand {command!r}, so the cell tested nothing"
     if rc not in expect:
         tail = [ln for ln in out.strip().splitlines() if ln.strip()][-1:]
         return "FAIL", (f"exit {rc}, expected one of {sorted(expect)}: "
@@ -192,8 +201,8 @@ def main() -> int:
             ("x4xref who-calls empty",   ["x4xref", "who-calls", ""], None, None, REFUSE),
             ("x4similar bad threshold",  ["x4similar", "--threshold", "9"], None, None, REFUSE),
             ("x4similar neg threshold",  ["x4similar", "--threshold", "-1"], None, None, REFUSE),
-            ("x4compat bad subcommand",  ["x4compat", "nosuchcmd"], None, None, REFUSE),
-            ("x4modlist bad subcommand", ["x4modlist", "nosuchcmd"], None, None, REFUSE),
+            ("x4compat bad subcommand",  ["x4compat", NO_SUCH_COMMAND], None, None, REFUSE),
+            ("x4modlist bad subcommand", ["x4modlist", NO_SUCH_COMMAND], None, None, REFUSE),
         ]
         # Every tool must survive a fully unconfigured environment — the state a
         # NEW USER is in. These barriers are required:

@@ -8,7 +8,7 @@ from x4validate._liveactions import ActionRefused,ActionUncertain,request_digest
 from x4validate._liveautomation import AutomationClient
 from x4validate import _liveautomationcli as cli
 from x4validate._livecli import cmd_query
-from x4validate._livepipe import Reply
+from x4validate._livepipe import LiveQueryUnavailable,Reply
 from x4validate._livesession import SessionUnavailable
 
 REQUEST=dict(version=1,id="a"*32,session="b"*32,provider="fixture",action="start",
@@ -139,3 +139,36 @@ def test_post_dispatch_output_failure_preserves_receipt_and_uncertainty(capsys,t
     assert calls==["a"*32] and result["may_have_acted"] is True
     assert result["returned_receipt"]=={"status":"completed"} and result["status"]=="UNKNOWN"
 
+
+
+@pytest.mark.parametrize("game_there",[True,False])
+def test_cli_repeating_a_lost_execute_still_says_it_may_have_acted(capsys,tmp_path,game_there):
+    c,b=client(tmp_path);c.prepare(REQUEST);b.lose=True
+    base=list(BASE);base[1]=str(tmp_path)
+    c.output=lambda **kw:kw
+    @contextlib.contextmanager
+    def pipe(*args):yield object()
+    @contextlib.contextmanager
+    def no_game(*args):
+        raise LiveQueryUnavailable("X4 is not running")
+        yield
+    def execute(opener):
+        code=cli.main(base+["execute",REQUEST["id"]],open_pipe=opener,connect=lambda *a,**kw:c)
+        return code,json.loads(capsys.readouterr().out)
+    code,first=execute(pipe)
+    assert code==3 and first["may_have_acted"] is True
+    code,again=execute(pipe if game_there else no_game)
+    assert code==2 and again["may_have_acted"] is True, again
+    assert "already dispatched" in again["reason"] and "status" in again["reason"], again
+    assert b.calls.count("action_execute")==1
+
+
+def test_cli_execute_that_was_never_dispatched_says_it_did_not_act(capsys,tmp_path):
+    c,b=client(tmp_path);c.prepare(REQUEST)
+    base=list(BASE);base[1]=str(tmp_path)
+    @contextlib.contextmanager
+    def no_game(*args):
+        raise LiveQueryUnavailable("X4 is not running")
+        yield
+    assert cli.main(base+["execute",REQUEST["id"]],open_pipe=no_game)==2
+    assert json.loads(capsys.readouterr().out)["may_have_acted"] is False

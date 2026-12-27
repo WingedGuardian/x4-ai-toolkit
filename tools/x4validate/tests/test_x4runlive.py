@@ -6,6 +6,8 @@ answers `gametime` with ERR "unknown verb: gametime".
 """
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
 
 from x4validate import _x4runlive as live
@@ -147,3 +149,22 @@ def test_liveness_never_calls_a_focus_show_unpause_or_input_api():
     assert "IsHungAppWindow" in names
     strings = {n.value for n in ast.walk(tree) if isinstance(n, ast.Constant) and isinstance(n.value, str)}
     assert not {"pause", "unpause"} & strings          # never sends a pause write verb
+
+
+def test_a_helper_whose_game_time_can_never_load_is_not_waited_for():
+    """live_query.lua answers this for the life of the game when the engine function could not be declared. Read as a
+    failed read that may work next time, x4run waited out its whole timeout and failed the run."""
+    asked = []
+
+    class World:
+        def ask(self, verb):
+            asked.append(verb)
+            if verb == "gametime":
+                return Reply(1, "ERR", "the GetCurrentGameTime ffi declaration did not load")
+            return Reply(1, "OK", "paused=false")
+
+    seen = live.observe(World(), flags=lambda: {"hung": False, "minimized": False}, clock=lambda: 0.0,
+                              sleep=lambda _s: None)
+    assert seen.state == live.UNKNOWN and seen.ready, seen
+    lua = (Path(__file__).resolve().parents[3] / "mods/x4_toolkit_helper/ui/live_query.lua").read_text(encoding="utf-8")
+    assert lua.count('"' + live.GAMETIME_NEVER + '"') == 1, "the helper's wording and the driver's must be one text"

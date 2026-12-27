@@ -7,6 +7,8 @@ One falsification twin per clause: each test flips exactly one input and asserts
 
 from pathlib import Path
 
+import pytest
+
 from x4validate import _check, _merge
 
 
@@ -392,4 +394,34 @@ def test_diff_adding_a_ref_attribute_to_a_connection_is_a_skip_and_elsewhere_is_
     mod, cfg = _world(tmp_path / "twin")
     _w(mod / "assets/u/ship_new_patch.xml",
        "<diff><add sel=\"//macro[@name='ship_new_macro']/component\" type=\"@ref\">ship_x</add></diff>")
+    assert _frag_skips(_run(mod, cfg)) == []
+
+
+_LOADOUT_SEL = "//macro[@name='ship_new_macro']/properties/loadouts/loadout[@id='default']"
+
+
+@pytest.mark.parametrize("op", [
+    f'<replace sel="{_LOADOUT_SEL}/macros/engine[@path=\'../con_engine_01\']/@macro">other_macro</replace>',
+    f'<replace sel="{_LOADOUT_SEL}/groups/turrets[1]/@group">group_front</replace>',
+    f'<replace sel="{_LOADOUT_SEL}/macros/*[1]/@path">../con_engine_02</replace>',
+    f'<add sel="{_LOADOUT_SEL}/macros/engine[1]" type="@macro">other_macro</add>',
+], ids=["leaf macro", "group name", "wildcard step", "added attribute"])
+def test_diff_changing_a_loadout_attribute_is_a_skip_not_silent(tmp_path, op):
+    """A swap made on the attribute inserts no element, so it used to leave no trace at all."""
+    mod, cfg = _world(tmp_path)
+    _w(mod / "assets/u/ship_new_patch.xml", f"<diff>{op}</diff>")
+    rep = _run(mod, cfg)
+    hits = _frag_skips(rep)
+    assert len(hits) == 1 and "ship_new_patch.xml" in hits[0].why and "1 loadout attribute edit(s)" in hits[0].why
+    assert "1 diff file(s)" in _note(rep)
+
+
+@pytest.mark.parametrize("sel", [
+    f"{_LOADOUT_SEL}/macros/engine[1]/@optional",      # not an attribute the fit depends on
+    f"{_LOADOUT_SEL}/software[1]/@macro",               # not a fitting leaf
+    "//macro[@name='ship_new_macro']/*[1]/@macro",      # a wildcard outside any loadout
+])
+def test_diff_changing_an_unrelated_attribute_is_not_a_loadout_fragment(tmp_path, sel):
+    mod, cfg = _world(tmp_path)
+    _w(mod / "assets/u/ship_new_patch.xml", f'<diff><replace sel="{sel}">x</replace></diff>')
     assert _frag_skips(_run(mod, cfg)) == []

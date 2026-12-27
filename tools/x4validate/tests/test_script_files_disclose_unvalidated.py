@@ -233,15 +233,9 @@ def test_a_nested_script_file_is_counted(tmp_path):
     assert "nested" in why.lower(), why
 
 
-def test_a_nested_file_is_NOT_advertised_as_fixable_by_update(tmp_path):
-    """The reason the naive count-them fix would have been WORSE than the bug.
-
-    Both halves of `_xsd.validate_mod` filter `count("/") != 1` -- direct children
-    only, deliberately, so the loose and packed halves check the same population.
-    So `--update` does NOT validate a nested script file either. Counting nested
-    files into a message that says "runs only under `--update`" would have made the
-    count complete and the ADVICE false.
-    """
+def test_a_nested_file_is_told_that_update_validates_it(tmp_path):
+    """`--update` reaches a nested patch through `_xsd.validate_nested_scripts`, which
+    validates the merged script. The default run must name that remedy, not deny it."""
     d = tmp_path / "nested2"
     inner = d / "extensions" / "someothermod" / "md"
     inner.mkdir(parents=True)
@@ -252,7 +246,43 @@ def test_a_nested_file_is_NOT_advertised_as_fixable_by_update(tmp_path):
         encoding="utf-8")
     nested = [s for s in _run(d).skipped if "nested" in s.why.lower()]
     assert nested, "expected a nested-specific disclosure"
-    assert "not validated by anything" in nested[0].why.lower(), nested[0].why
+    assert "`--update` validates them" in nested[0].why, nested[0].why
+    assert "merged" in nested[0].why, nested[0].why
+
+
+def _md_patch_mod(tmp_path):
+    """A mod whose only script is a `<diff>`; its payload omits find_ship's required @space."""
+    return _script_mod(tmp_path, "<?xml version='1.0' encoding='utf-8'?><diff>"
+                       "<add sel=\"//cue[@name='C']/actions\"><find_ship name=\"$s\"/></add></diff>")
+
+
+def test_a_top_level_script_PATCH_is_not_sent_to_update(tmp_path):
+    """`--update` lists a `<diff>` as a file no script schema covers, so it is no remedy,
+    and the required-attribute class is not "COMPLETE" for a file that pass skips."""
+    skips = _run(_md_patch_mod(tmp_path)).skipped
+    why = " ".join(s.why for s in skips)
+    assert "1 md/aiscripts <diff> patch file(s)" in why, why
+    assert "`--update` does not check it either" in why, why
+    assert "COMPLETE" not in why and "schema compile" not in why, why
+
+
+def test_required_attributes_of_a_script_patch_are_not_reported_as_checked(tmp_path):
+    report = _check.Report()
+    _check.check_required_attrs(_md_patch_mod(tmp_path), _merge.Config(), report)
+    note = next(n for n in report.notes if n.startswith("required-attrs"))
+    assert "0 script file(s) checked" in note and "1 <diff> patch file(s) NOT checked" in note, note
+
+
+def test_a_mod_with_a_script_and_a_patch_counts_each_as_what_it_is(tmp_path):
+    mod = _md_patch_mod(tmp_path)
+    (mod / "md" / "whole.xml").write_text(MD, encoding="utf-8")
+    report = _run(mod)
+    _check.check_required_attrs(mod, _merge.Config(), report)
+    note = next(n for n in report.notes if n.startswith("required-attrs"))
+    assert "1 script file(s) checked" in note and "1 <diff> patch file(s) NOT checked" in note, note
+    why = {s.what: s.why for s in report.skipped}
+    assert why["script-schema"].startswith("1 md/aiscripts file(s)"), why
+    assert why["script-schema-patch"].startswith("1 md/aiscripts <diff>"), why
 
 
 def test_a_TOP_LEVEL_script_file_still_says_run_update(tmp_path):
@@ -282,7 +312,7 @@ def test_a_NESTED_ONLY_mod_is_told_nothing_was_examined(tmp_path):
     """A mod whose sole payload is a nested patch never reaches the top-level branch.
 
     Without the clause on BOTH branches it is never told that nothing was examined
-    -- and it is the stronger case, because not even `--update` would examine it.
+    by this run.
 
     Caught by a prediction that disagreed: the corrected tool reported 17
     script-only mods where 18 were predicted, and the missing one

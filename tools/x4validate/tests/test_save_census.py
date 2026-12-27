@@ -278,3 +278,56 @@ def test_streaming_keeps_only_groups(tmp_path):
     r = _census(tmp_path, by=["class"])
     assert not hasattr(r, "rows")
     assert len(r.groups) == len({k for k in _groups(r)})
+
+
+# --------------------------------------------------------------------------- --class names
+
+
+def test_cli_class_takes_the_module_alias(tmp_path, capsys):
+    rc = _savecli.main(["census", str(_save(tmp_path)), "--class", "@module", "--by", "class"])
+    out = capsys.readouterr().out
+    assert rc == 0 and f"3 of {_TOTAL:,} components matched" in out
+    assert "defencemodule" in out and "dockarea" in out and "production" in out
+
+
+def test_cli_unknown_class_alias_is_refused(tmp_path, capsys):
+    rc = _savecli.main(["census", str(_save(tmp_path)), "--class", "@modules"])
+    err = capsys.readouterr().err
+    assert rc == 2 and "--class: unknown alias @modules" in err and "@module" in err
+
+
+def test_cli_a_class_the_save_does_not_hold_is_named_with_the_nearest(tmp_path, capsys):
+    rc = _savecli.main(["census", str(_save(tmp_path)), "--class", "ship"])
+    out = capsys.readouterr().out
+    assert rc == 1
+    assert "no component in this save has class ship" in out
+    assert "ship_l" in out and "ship_s" in out
+    assert "this is an absence" not in out
+
+
+def test_cli_one_unknown_class_among_several_is_named_beside_the_count(tmp_path, capsys):
+    argv = ["census", str(_save(tmp_path)), "--class", "station,turet"]
+    assert _savecli.main(argv) == 0
+    out = capsys.readouterr().out
+    assert "no component in this save has class turet" in out and "nearest: turret" in out
+    assert _savecli.main([*argv, "--json"]) == 0
+    cap = capsys.readouterr()
+    json.loads(cap.out)
+    assert "class turet" in cap.err
+
+
+def test_cli_a_known_class_filtered_to_nothing_is_still_an_absence(tmp_path, capsys):
+    rc = _savecli.main(["census", str(_save(tmp_path)), "--class", "station", "--owner", "argon"])
+    out = capsys.readouterr().out
+    assert rc == 1 and "this is an absence" in out and "has class" not in out
+
+
+def test_cli_a_zero_names_the_elements_it_did_not_count(tmp_path, capsys):
+    """Other elements carry macros too: a missile in flight or an item is no <component>."""
+    doc = _DOC.replace(b"<md/>", b'<md/><item macro="missile_arg_light_macro"/>')
+    rc = _savecli.main(["census", str(_save(tmp_path, doc)), "--macro", "missile_*"])
+    out = capsys.readouterr().out
+    assert rc == 1 and f"NO MATCH: 0 of {_TOTAL:,} components" in out
+    assert "Only <component> elements are counted" in out
+    for element in ("item", "unit", "launched", "entry", "field"):
+        assert element in out.split("Only <component>")[1]

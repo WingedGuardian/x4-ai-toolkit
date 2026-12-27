@@ -21,6 +21,7 @@ re-unpack, which the build id catches exactly.
 from __future__ import annotations
 
 import re
+import os
 import time
 from pathlib import Path
 
@@ -283,3 +284,21 @@ def test_removing_the_directory_mtime_did_not_cost_DETECTION(tmp_path):
     os.utime(root / "libraries" / "wares.xml", (1, 1))
     assert _freshness._reference_survey(root) != base, (
         "an in-place edit to a depth-2 FILE must still move it — file mtimes are kept")
+
+
+def test_the_build_id_comes_from_the_lock_file_inside_the_tree(ref):
+    """A marker beside the tree can be left over from another unpack, so it does not count
+    once the tree's own lock file names a build."""
+    lock = ref / ".unpacked-and-locked"
+
+    def survey(build: str) -> str:
+        lock.write_text(f"Unpacked (steam buildid {build}) on 2026-10-04.", encoding="utf-8")
+        os.utime(lock, (1_700_000_000, 1_700_000_000))   # only the build id may move the survey
+        return _freshness._reference_survey(ref)
+    cfg = ref.parent / ".claude"
+    cfg.mkdir()
+    (cfg / ".reference-buildid").write_text("11111111", encoding="utf-8")
+    first = survey("23660954")
+    assert survey("27093066") != first
+    (cfg / ".reference-buildid").write_text("22222222", encoding="utf-8")
+    assert survey("23660954") == first, "the leftover marker still reaches the survey"

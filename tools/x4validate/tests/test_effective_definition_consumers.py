@@ -167,3 +167,23 @@ def test_TWIN_a_lone_mod_on_mod_FULL_file_is_merged_never_read_raw(tmp_path):
     merged_only = _check.EntityDefs(config)
     merged_only._direct_root = lambda data: None          # the pre-V2 behaviour
     assert before == merged_only.all_names()
+
+
+def test_collected_definition_names_do_not_keep_their_documents_in_memory(tmp_path):
+    """An lxml XPath string holds its element, and through it the whole document: cached
+    names then cost gigabytes over a real install. Plain strings hold nothing.
+
+    One name per route: a library, a file only one source ships, and a patched file."""
+    ref, mod = tmp_path / "reference", tmp_path / "overlay"
+    put(ref / "libraries/character_macros.xml", '<macros><macro name="from_library"/></macros>')
+    put(ref / "assets/single.xml", '<macros><macro name="from_single"/></macros>')
+    put(ref / "assets/patched.xml", '<macros><macro name="from_patched"/></macros>')
+    put(mod / "assets/patched.xml", '<diff><add sel="/macros"><macro name="from_patch"/></add></diff>')
+    defs = _check.EntityDefs(_merge.Config(reference=ref, overlays=(mod,), include_packed_dlc=False))
+    names = defs.all_names()
+    assert names == {"from_library", "from_single", "from_patched", "from_patch"}
+    assert defs.direct_documents and defs.merged_documents, "both document routes must run"
+    assert "from_patched" in defs
+    assert "from_library" in defs._index
+    cached = set.union(names, defs._index, *defs._document_names.values())
+    assert [n for n in cached if hasattr(n, "getparent")] == []

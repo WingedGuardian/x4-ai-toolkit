@@ -28,7 +28,8 @@ options:
   --base BASE        COMMON ANCESTOR of OLD and NEW: makes this a THREE-WAY diff separating the
                      author's edits from upstream drift (repeatable, merged in order)
 
-exit: 0 every file compared; 1 a --file answer that is not 'no differences' (not compared, or not
-in the comparison), or a three-way decision to make; 2 refused (a folder does not exist); 3
-answered, but some files or the manifest were NOT COMPARED (listed).
+exit: 0 every XML file compared (other files are counted, never compared); 1 a --file answer that
+is not 'no differences' (not compared, or not in the comparison), or a three-way decision to make;
+2 refused (a folder does not exist); 3 answered, but some files or the manifest were NOT COMPARED
+(listed).
 ```

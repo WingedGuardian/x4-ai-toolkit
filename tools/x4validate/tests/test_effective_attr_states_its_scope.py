@@ -97,6 +97,8 @@ def test_a_TRUE_zero_is_still_reported_as_zero(tmp_path, capsys):
     which would turn a real, correct absence into an error.
     """
     con = _store(tmp_path)
+    # The class must exist: a class nothing has is a misspelling, and is refused.
+    con.execute("INSERT INTO entities VALUES (4,'macro','ship_z_macro','ship_xl','a.xml','base',NULL)")
     rc = _effectivecli._cmd_attr(con, _args("macro", "hull.max", klass="ship_xl"))
     cap = capsys.readouterr()
     assert rc == 0, "no XL ship carries it is a genuine answer, not a bad query"

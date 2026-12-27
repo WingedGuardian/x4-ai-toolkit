@@ -254,8 +254,9 @@ def check(repo: Path, verbose: bool = False) -> tuple[list[str], list[str], int]
         else:
             rel = _unquote(rel)
         p = repo / rel
+        named = ("%s (was %s)" % (rel, was_rel)) if was_rel else rel
         if "D" in code or not p.exists():
-            losses.append("%s: DELETED (tracked, now missing)" % rel)
+            losses.append("%s: DELETED (tracked, now missing)" % named)
             continue
         # AN ALLOW-LIST OF FOUR STATUS CODES, WHERE THE QUESTION IS BINARY.
         # Anything git TRACKS has a HEAD blob to compare against; only "??"
@@ -293,7 +294,6 @@ def check(repo: Path, verbose: bool = False) -> tuple[list[str], list[str], int]
             # confirmed loss still lost to an unreadable neighbour, and rc is
             # what session-canary.sh reads. This is the canary's single job.
             return losses, drift, ["%s: cannot size %s -- %s" % (repo, rel, exc)]
-        named = ("%s (was %s)" % (rel, was_rel)) if was_rel else rel
         if was > 0 and now == 0:
             losses.append("%s: EMPTIED (%d bytes -> 0)" % (named, was))
         elif was > 0 and now < was * SHRINK_FLOOR:
@@ -468,7 +468,10 @@ def main(argv=None) -> int:
         # it" is specifically what stops the recoverable state being destroyed,
         # so it must survive a truncation that eats everything below it.
         print("Recover the file, do not re-run whatever wrote it:", file=sys.stderr)
-        print("   git -C <repo> checkout -- <path>", file=sys.stderr)
+        # HEAD, not the index: the losses above are measured against HEAD, and a
+        # loss that is already staged is in the index too.
+        print("   git -C <repo> checkout HEAD -- <path>   (a renamed file: its 'was' path)",
+              file=sys.stderr)
         print(file=sys.stderr)
         _emit(all_losses, sys.stderr)
         _report_unresolved(sys.stderr)

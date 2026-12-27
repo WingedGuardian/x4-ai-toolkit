@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import argparse
 import sys
+from collections import Counter
 from pathlib import Path, PurePosixPath
 
 from x4validate import _closedpipe, __version__, _diff, _input, _paths, _scan, _threeway
@@ -71,6 +72,16 @@ def _vpath_under(typed: str, roots: list[Path]) -> str:
     return typed
 
 
+def _print_uncompared(dirs: list[Path]) -> None:
+    """How many files the comparison above says nothing about, by type."""
+    left_out = _diff.uncompared_vpaths(dirs)
+    if left_out:
+        kinds = Counter(PurePosixPath(v).suffix or "no extension" for v in left_out)
+        print(f"  not compared: {len(left_out)} file(s) that are not XML ("
+              + ", ".join(f"{n} {k}" for k, n in sorted(kinds.items(), key=lambda i: (-i[1], i[0])))
+              + "); whether they differ is not known here")
+
+
 def _fmt_summary(md: ModDiff) -> str:
     ch, ad, rm = md.changed(), md.added(), md.removed()
     lines = [f"# diff  {Path(md.old).name}  ->  {Path(md.new).name}",
@@ -100,7 +111,7 @@ def main(argv: list[str] | None = None) -> int:
         # stays; it affects how output LOOKS, never what was examined.
     p = argparse.ArgumentParser(prog="x4diff",
                                 description="Semantic XML diff between two mod versions.",
-                                epilog="exit: 0 every file compared; 1 a --file answer that is not 'no differences' "
+                                epilog="exit: 0 every XML file compared (other files are counted, never compared); 1 a --file answer that is not 'no differences' "
                                        "(not compared, or not in the comparison), or a three-way decision to make; "
                                        "2 refused (a folder does not exist); 3 answered, but some files or the "
                                        "manifest were NOT COMPARED (listed).")
@@ -143,6 +154,7 @@ def main(argv: list[str] | None = None) -> int:
     baseline = [Path(args.old)] + [Path(o) for o in args.overlay]
     md = diff_mods(baseline, Path(args.new))
     print(_fmt_summary(md))
+    _print_uncompared([*baseline, Path(args.new)])
 
     if args.file and _names_manifest(args.file):
         return _print_manifest_file(md.manifest)
@@ -244,10 +256,6 @@ def _print_file(fd: FileDiff, indent: str = "  ") -> None:
         print(f"{indent}- {path}")
 
 
-if __name__ == "__main__":
-    raise SystemExit(main())
-
-
 def _three_way(args) -> int:
     """Render a three-way classification. OLD = archived, NEW = current."""
     base = [Path(b) for b in args.base]
@@ -265,10 +273,12 @@ def _three_way(args) -> int:
     print(f"    author edits ....... {len(r.author_edits)}")
     print(f"    upstream drift ..... {len(r.upstream_drift)}")
     print(f"    converged .......... {len(r.converged)}   (both sides, same change)")
-    print(f"    BOTH-MOVED ......... {len(r.both_moved)}   <-- the decisions")
+    print(f"    BOTH-MOVED ......... {len(r.both_moved)}   <-- decisions")
+    print(f"  edited on one side, deleted on the other: {len(r.edited_and_deleted)}   <-- decisions")
     print(f"  manifest {MANIFEST} base -> archived: {_manifest_text(r.manifest_archived)}")
     print(f"  manifest {MANIFEST} base -> current: {_manifest_text(r.manifest_current)}")
     print("    (the manifest is reported here and never classified above)")
+    _print_uncompared([*base, Path(args.old), Path(args.new)])
 
     # A rewritten vpath is a transforming step and says so. Reported BEFORE the
     # exclusions, because it is what moves a document out of them.
@@ -305,6 +315,14 @@ def _three_way(args) -> int:
             print(f"    {v}")
         if len(r.dropped_by_author) > args.top:
             print(f"    ... {len(r.dropped_by_author) - args.top} more (raise --top)")
+    if r.deleted_upstream:
+        print()
+        print(f"  DELETED UPSTREAM ({len(r.deleted_upstream)}): in the base and the archive, "
+              f"absent from the current version")
+        for v in r.deleted_upstream[:args.top]:
+            print(f"    {v}")
+        if len(r.deleted_upstream) > args.top:
+            print(f"    ... {len(r.deleted_upstream) - args.top} more (raise --top)")
     if r.unreadable:
         print()
         print(f"  NOT COMPARED ({len(r.unreadable)}) - absent from every section above, "
@@ -345,6 +363,13 @@ def _three_way(args) -> int:
             print(f"      {c.node}@{c.attr}:  base {c.base}  ->  archived {c.archived}"
                   f"  |  upstream {c.current}")
 
+    _ed = _keep(r.edited_and_deleted)
+    if _ed:
+        print()
+        print("  EDITED AND DELETED - one side changed these, the other deleted them:")
+        for c in _ed:
+            print(f"    {c.vpath}{'  ' + c.node if c.node else ''}: {c.what}")
+
     if args.detail:
         for title, allrows in (("author edits", r.author_edits),
                                ("upstream drift", r.upstream_drift),
@@ -365,7 +390,8 @@ def _three_way(args) -> int:
                 print(f"    ... {len(rows) - args.top} more (raise --top)")
 
     if want and not wants_manifest and not any(_keep(rows) for rows in
-                        (r.both_moved, r.author_edits, r.upstream_drift, r.converged)):
+                        (r.both_moved, r.edited_and_deleted, r.author_edits,
+                         r.upstream_drift, r.converged)):
         print()
         print(f"  --file {args.file}: no classified attribute in that document. "
               f"That is an ABSENCE only if the file is in the comparison - check the "
@@ -389,4 +415,8 @@ def _three_way(args) -> int:
         print(f"  {excluded} document(s) were NOT compared (see the exclusion lists "
               f"above). Exit is non-zero: a port cannot be called mechanical over "
               f"documents nobody read.")
-    return 1 if (_keep(r.both_moved) or excluded) else 0
+    return 1 if (_bm or _ed or excluded) else 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
