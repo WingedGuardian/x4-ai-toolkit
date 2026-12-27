@@ -226,7 +226,15 @@ $MAX_VALUES = 256
 function IsFreshName($ast) {
     if ($null -eq $ast -or $ast.Extent.Text -match '\.\.|[/\\]') { return $false }
     foreach ($s in $ast.FindAll({ param($x) $x -is [StringConstantExpressionAst] -or $x -is [VariableExpressionAst] }, $true)) {
-        if ($s -is [VariableExpressionAst]) { if ($s.VariablePath.UserPath -ne 'pid') { return $false } }      # a format not written here
+        if ($s -is [VariableExpressionAst]) {
+            if ($s.VariablePath.UserPath -eq 'pid') { continue }
+            $call = $s.Parent                                                    # `.AddDays(-$days)` stays a date
+            while ($null -ne $call -and $call -isnot [InvokeMemberExpressionAst] -and $call -ne $ast) { $call = $call.Parent }
+            if ($call -is [InvokeMemberExpressionAst] -and $call.Expression -ne $s -and (MemberName $call) -like 'add*') { continue }
+            foreach ($v in @(Vals $s)) {                                         # a format: as if written here
+                if (-not (IsResolved ([string]$v)) -or [string]$v -match "\.\.|[/\\'`"]") { return $false }
+            }
+        }
         elseif ($s.StringConstantType -ne 'BareWord' -and $s.Value -match "['`"]") { return $false }
     }
     if ($ast -is [ParenExpressionAst]) { return (IsFreshName $ast.Pipeline) }
@@ -238,12 +246,13 @@ function IsFreshName($ast) {
     if ($ast -is [MemberExpressionAst]) {      # method calls included
         if ($ast.Expression -isnot [TypeExpressionAst]) {
             # Only what keeps it a date, a number or a GUID: `.Replace('2026', 'reference')` does not.
-            $keeps = '^(add(days|hours|minutes|seconds|months|years|milliseconds|ticks)|tostring|touniversaltime|tolocaltime|tounixtime(milli)?seconds|' +
+            $keeps = '^(add(days|hours|minutes|seconds|months|years|milliseconds|ticks)|tostring|touniversaltime|tolocaltime|tounixtime(milli)?seconds|tofiletime(utc)?|remove|' +
                      'date|year|month|day|hour|minute|second|millisecond|ticks|dayofyear|dayofweek|guid|substring|toupper|tolower)$'
             if ((MemberName $ast) -notmatch $keeps) { return $false }
-            if ((MemberName $ast) -eq 'substring') {
+            if ((MemberName $ast) -in 'substring', 'remove') {                   # at least one character is left
                 $n = @($ast.Arguments)[-1]
-                if (@($ast.Arguments).Count -ne 2 -or $n -isnot [ConstantExpressionAst] -or $n.Value -isnot [int] -or $n.Value -lt 1) { return $false }
+                $need = if ((MemberName $ast) -eq 'remove') { 1 } else { 2 }
+                if (@($ast.Arguments).Count -ne $need -or $n -isnot [ConstantExpressionAst] -or $n.Value -isnot [int] -or $n.Value -lt 1) { return $false }
             }
             return (IsFreshName $ast.Expression)
         }
@@ -253,6 +262,14 @@ function IsFreshName($ast) {
                 ($t -eq 'path' -and $m -eq 'getrandomfilename'))
     }
     return $false
+}
+
+# May this replacement put a word in place of a fresh name? Not when it writes only digits, `-` or `_`, and not when
+# what it looks for is plain text with a letter no number, GUID or short date holds (`\.txt$`).
+function MayRewriteFresh([string]$text, [string]$find, [string]$with) {
+    if ($text -notlike '*x4fresh*' -or $with -match '^[-_0-9]*$') { return $false }
+    $plain = ($find -replace '\\[.\-]', '') -replace '[$^]', ''
+    return ($plain -match '[.*+?\[\](){}|\\]' -or $plain -notmatch '[g-z]')
 }
 
 # Every way to pick one value from each list, as arrays; $null when a list is empty or there are too many.
@@ -391,7 +408,7 @@ function ExactVals($ast) {
             $out = @()
             foreach ($row in $rows) {
                 $with = if ($row.Count -gt 2) { $row[2] } else { '' }
-                if ($row[0] -like '*x4fresh*' -and $with -notmatch '^[-_0-9]*$') { return $unknown }       # it may put a word there
+                if (MayRewriteFresh $row[0] $row[1] $with) { return $unknown }
                 try { $out += [regex]::Replace($row[0], $row[1], $with, $opt, [TimeSpan]::FromMilliseconds(200)) } catch { return $unknown }
             }
             return $out
@@ -428,7 +445,7 @@ function ExactVals($ast) {
                 $out = @()
                 foreach ($row in $rows) {
                     $a = @($row | Select-Object -Skip 1)
-                    if ($m -eq 'replace' -and $row[0] -like '*x4fresh*' -and [string]$a[1] -notmatch '^[-_0-9]*$') { return $unknown }
+                    if ($m -eq 'replace' -and $a.Count -eq 2 -and (MayRewriteFresh $row[0] ([regex]::Escape([string]$a[0])) ([string]$a[1]))) { return $unknown }
                     if ($m -eq 'replace' -and $a.Count -eq 2 -and $a[0] -ne '') { $out += $row[0].Replace([string]$a[0], [string]$a[1]) }
                     elseif ($m -like 'trim*' -and $a.Count -le 1) {
                         $cs = if ($a.Count) { ([string]$a[0]).ToCharArray() } else { [char[]](' ', "`t", "`r", "`n") }
