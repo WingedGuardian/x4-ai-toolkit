@@ -39,6 +39,15 @@ def test_the_canonical_form_one_twin_per_clause():
     assert c(b"x\xef\xbb\xbfa") != c(b"xa")           # a BOM is stripped only at the start
 
 
+def test_the_list_covers_every_top_level_file_the_installers_copy():
+    """A shipped file the list does not know reads as the user's own, and an upgrade would keep the old one."""
+    line = next(l for l in (ROOT / "install.sh").read_text(encoding="utf-8").splitlines() if l.startswith("X4_COPY_ITEMS="))
+    items = line.split('"')[1].split()
+    files = {i for i in items if (ROOT / i).is_file() and i != "BUILD-INFO"}       # BUILD-INFO is made per release
+    assert len(files) > 10
+    assert files - set(_gen().NAMES) == set()
+
+
 def _git(repo, *a):
     subprocess.run(["git", "-C", str(repo), "-c", "user.email=t@t.invalid", "-c", "user.name=t",
                     "-c", "core.autocrlf=false", *a], check=True, capture_output=True)

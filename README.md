@@ -708,7 +708,8 @@ possible and overridable (`--game`, `--profile`, `--toolkit`, `--mods`, `--refer
 > Without it the installer refuses, names what it found, and tells you what to type. Installing
 > over a toolkit replaces shipped reference files, skills and agents. A changed
 > `KNOWLEDGEBASE.md` is independently retained before replacement; local notes,
-> `x4-paths.env` and `.claude/settings.local.json` stay in place.
+> `x4-paths.env` and `.claude/settings.local.json` stay in place; a path you set there is kept unless you name another.
+> A `README.md`, `LICENSE` or `.gitignore` of your own (one no toolkit release shipped) is kept and named.
 >
 > **Upgrading from 3.x: an edited `CLAUDE.md` is kept on disk, but no longer loaded.** If your
 > `CLAUDE.md` is not one the toolkit ever shipped (it is compared, by hash, with the `CLAUDE.md`

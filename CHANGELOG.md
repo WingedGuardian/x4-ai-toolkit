@@ -167,6 +167,8 @@
     - Freshness: switching off a mod without a manifest id now marks stores stale, and the reference build is read from the reference folder's own lock file. Existing stores may need one rebuild.
     - x4modlist ingest: a mod whose manifest another program holds open stays recorded as installed.
   - **Installers, scripts and docs**
+    - Installers: a first install into a folder with its own README.md, LICENSE, .gitignore or other top-level file no longer overwrites it. Yours is kept and named, and the toolkit's is not copied. A folder without the toolkit that has its own setup.sh, install.sh or install.ps1 is refused before anything is written.
+    - Installers: an upgrade keeps the custom X4_REFERENCE, X4_EXTENSIONS, X4_PROFILE, X4_DEBUGLOG, X4_GAME and XRCATTOOL of your x4-paths.env unless you give another. Before, they were set back to defaults or detected folders. Default paths still follow the toolkit and game folders.
     - Installers: a relative path such as `--game .` is made absolute, so the write guards protect the game and reference folders. This also works under Windows PowerShell 5.1 from a folder with `[ ]` in its name; install.sh refuses `C:game` (no slash), which Git Bash cannot resolve.
     - install.ps1: refuses an x4-paths.env that is not saved as UTF-8 instead of writing its accented letters back damaged.
     - install.ps1: accented letters in skills, settings.json and x4-paths.env survive an install under Windows PowerShell 5.1.
