@@ -62,7 +62,7 @@ REFUSED = {
     "a computed path added to a list": r"$l = @('<safe>\a'); $l += '{0}\save' -f '<profile>'; foreach ($x in $l) { Remove-Item -Recurse $x }",
     "a command's output added to a list": r"$l = @('<safe>\a'); $l += Join-Path '<profile>' 'save'; foreach ($x in $l) { Remove-Item -Recurse $x }",
     "a listing added to a list": r"$l = @(Get-ChildItem '<safe>' -Filter *.gz); $l += Get-ChildItem '<save>' -Filter *.gz; $l | Remove-Item",
-    "a new name in a loop": r"foreach ($n in 'a', 'reference\x') { Rename-Item '<safe>\a' ""<base>\$n"" }".replace('""', '"'),
+    "a new name in a loop": r'''foreach ($n in 'a', 'reference\x') { Rename-Item '<safe>\a' "<base>\$n" }''',
     "a write to a path made by Replace": r"Set-Content -Path ('<base>\zz\a.xml'.Replace('zz', 'reference')) -Value x",
     "a write to one element of a list": r"$l = '<safe>\a', '<reference>\a.xml'; Set-Content -Path $l[1] -Value x",
     "[string]::Join": r"$p = [string]::Join('\', '<base>', 'reference'); Set-Content \"$p\a.xml\" x".replace(chr(92) + '"', '"'),
@@ -75,6 +75,23 @@ REFUSED = {
     "a word put into a date": "Remove-Item -Recurse \"<base>\\$((Get-Date).ToString('yyyy').Replace('2026', 'reference'))\"",
     "quoted words in a date format": 'Remove-Item -Recurse "<base>\\$(Get-Date -Format "\'reference\'")"',
     "a copy into the second value of a loop": r"foreach ($d in '<safe>\a', '<reference>\a') { Copy-Item '<safe>\b' $d }",
+    # A date format prints any other text as it is, and a call that fails prints nothing: the path is then <base> itself.
+    "a word as the date format, one of two values": "if ($x) { $f = 'yyyy' } else { $f = 'reference' }; Remove-Item -Recurse \"<base>\\$(Get-Date -UFormat $f)\"",
+    "a word as the date format, in a loop": "foreach ($f in 'yyyy', 'reference') { Remove-Item -Recurse \"<base>\\$(Get-Date -UFormat $f)\" }",
+    "a word as the date format, in two parts": "$a = 'ref'; Remove-Item -Recurse \"<base>\\$(Get-Date -UFormat ($a + 'erence'))\"",
+    "a date format set by name": "$f = 'yyyy'; Set-Variable f reference; Remove-Item -Recurse \"<base>\\$(Get-Date -UFormat $f)\"",
+    "a date format that is a parameter": "$f = 'yyyy'; function g($f) { Remove-Item -Recurse \"<base>\\$(Get-Date -UFormat $f)\" }; g reference",
+    "a date format read from a file": "Remove-Item -Recurse \"<base>\\$(Get-Date -UFormat (Get-Content name.txt))\"",
+    "a word as a number format": "$a = 'ref'; Remove-Item -Recurse \"<base>\\$((Get-Date).Year.ToString($a + 'erence'))\"",
+    "a date cut down to a word in its format": "Remove-Item -Recurse \"<base>\\$((Get-Date -UFormat 'reference%Y').Remove(9))\"",
+    "a date cut down to a dot": "Remove-Item -Recurse \"<base>\\$((Get-Date -Format '.yyyy').Remove(1))\"",
+    "a cut past the end of a date": "Remove-Item -Recurse \"<base>\\$((Get-Date -Format yyyy).Remove(9))\"",
+    "a date that does not exist": "$n = 99999999; $d = (Get-Date).AddDays(-$n).ToString('yyyy'); Remove-Item -Recurse \"<base>\\$d\"",
+    "days that may not be a number": "Remove-Item -Recurse \"<base>\\$((Get-Date).AddDays(-$env:KEEP).ToString('yyyy'))\"",
+    "the digits taken off a date": "Remove-Item -Recurse \"<base>\\$((Get-Date -Format yyyy) -replace '\\d', '')\"",
+    "a year and the text before it replaced": "$p = \"<base>\\log-$(Get-Date -Format yyyy)\"; Remove-Item -Recurse ($p -replace 'log-2026', 'reference')",
+    "the same with Replace": "$p = \"<base>\\log-$(Get-Date -Format yyyy)\"; $q = $p.Replace('log-2026', 'reference'); Remove-Item -Recurse $q",
+    "a day's name replaced": "Remove-Item -Recurse \"<base>\\$((Get-Date -Format dddd) -replace 'Sunday', 'reference')\"",
 }
 
 
@@ -120,6 +137,12 @@ ALLOWED = {
     "part of a GUID": "Remove-Item \"<safe>\\x-$([guid]::NewGuid().ToString('N').Substring(0,8))\" -Recurse",
     "two harmless names that start alike": '$p = \'<safe>\'; $path = \'x\'; Remove-Item -Recurse "$p\\$path"',
     "a -f message": "git commit -m ('fix {0}' -f 'x')",
+    "a date some days back, days not known here": "Remove-Item \"<safe>\\$((Get-Date).AddDays(-$env:KEEP).ToString('yyyyMMdd'))\" -Recurse",
+    "a date formatted from a variable": "$old = (Get-Date).AddDays(-7); Remove-Item \"<safe>\\$($old.ToString('yyyyMMdd'))\" -Recurse",
+    "a date in a -f name": "Remove-Item ('<safe>\\log-{0:yyyyMMdd}.txt' -f (Get-Date))",
+    "one of two extensions on a dated name": "$p = \"<safe>\\log-$(Get-Date -Format yyyyMMdd).txt\"; Remove-Item ($p -replace '\\.(txt|log)$', '.old')",
+    "a date format with a quoted T": "$f = \"yyyy-MM-dd'T'HHmm\"; Remove-Item \"<safe>\\log-$(Get-Date -Format $f).txt\"",
+    "the start of a random name": "Remove-Item \"<safe>\\$([IO.Path]::GetRandomFileName().Substring(0, 8))\" -Recurse",
 }
 
 

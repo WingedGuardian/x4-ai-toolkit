@@ -120,6 +120,7 @@ $script:AssignAll = @{}   # variable name (lower) -> EVERY assigned AST (for tar
 $script:AmbiguousBindings = @{}
 $script:BindingDestination = $null
 $script:Mutated = @{}
+$script:Parameters = @{}    # names a function or script block takes as a parameter: a call may set them
 
 # WHAT COULD NOT BE RESOLVED. A write or delete whose TARGET this script cannot name --
 # an unresolvable splat, a method on an unknown object, Invoke-Expression of computed
@@ -220,56 +221,169 @@ $script:Resolving = @{}       # variables being worked out now: one that needs i
 $script:Working = New-Object 'Collections.Generic.HashSet[object]'     # expressions ExactVals is asking Resolve-Target about
 $MAX_VALUES = 256
 
-# A value made fresh at run time (a date, a GUID, a number) used as PART of a name: plain text here, since it is not
-# the name of a protected folder; otherwise every `backup-$(Get-Date -Format yyyyMMdd)` would be refused. Not when the
-# text around it could make it one: `..` or a slash, quoted words in a date format, a cut to no characters at all.
-function IsFreshName($ast) {
-    if ($null -eq $ast -or $ast.Extent.Text -match '\.\.|[/\\]') { return $false }
-    foreach ($s in $ast.FindAll({ param($x) $x -is [StringConstantExpressionAst] -or $x -is [VariableExpressionAst] }, $true)) {
-        if ($s -is [VariableExpressionAst]) {
-            if ($s.VariablePath.UserPath -eq 'pid') { continue }
-            $call = $s.Parent                                                    # `.AddDays(-$days)` stays a date
-            while ($null -ne $call -and $call -isnot [InvokeMemberExpressionAst] -and $call -ne $ast) { $call = $call.Parent }
-            if ($call -is [InvokeMemberExpressionAst] -and $call.Expression -ne $s -and (MemberName $call) -like 'add*') { continue }
-            foreach ($v in @(Vals $s)) {                                         # a format: as if written here
-                if (-not (IsResolved ([string]$v)) -or [string]$v -match "\.\.|[/\\'`"]") { return $false }
-            }
-        }
-        elseif ($s.StringConstantType -ne 'BareWord' -and $s.Value -match "['`"]") { return $false }
+# A value made fresh at run time (a date, a GUID, a number) used as PART of a name is plain text here, `x4fresh`: it is
+# not the name of a protected folder, and otherwise every `backup-$(Get-Date -Format yyyyMMdd)` would be refused.
+# Only what is KNOWN to print such a value counts. A format prints any other text as it is (`-UFormat 'reference'`), and
+# a call that fails prints nothing, so the path is then its own parent folder (`<folder>\$((Get-Date).AddDays('x'))`).
+#
+# FreshKind answers $null, or @{ kind = date|num|guid|text; min = characters it always has; plain = no dot, space or
+# colon in it; empty = it may print nothing }.
+function Fresh([string]$kind, [int]$min = 1, [bool]$plain = $true, [bool]$empty = $false) {
+    return @{ kind = $kind; min = $min; plain = $plain; empty = $empty }
+}
+
+# The values of an expression that only this text decides, as @{ vals }, or $null: no command, no property, and no
+# variable that something other than a plain assignment may set.
+function FixedVals($ast) {
+    if (-not (IsFixed $ast 0)) { return $null }
+    $v = @(Vals $ast)
+    if (-not $v.Count -or @($v | Where-Object { -not (IsResolved ([string]$_)) -or $_ -like '*x4fresh*' }).Count) { return $null }
+    return @{ vals = $v }
+}
+function IsFixed($ast, [int]$depth) {
+    if ($null -eq $ast -or $depth -gt 8) { return $false }
+    if ($null -ne $ast.Find({ param($x) $x -is [CommandAst] -or $x -is [MemberExpressionAst] -or $x -is [HashtableAst] -or $x -is [ScriptBlockAst] }, $true)) { return $false }
+    foreach ($v in $ast.FindAll({ param($x) $x -is [VariableExpressionAst] }, $true)) {
+        if (-not (IsPlainVariable $v)) { return $false }
+        foreach ($a in $script:AssignAll[(VarKey $v.VariablePath.UserPath)]) { if (-not (IsFixed $a ($depth + 1))) { return $false } }
     }
-    if ($ast -is [ParenExpressionAst]) { return (IsFreshName $ast.Pipeline) }
-    if ($ast -is [SubExpressionAst]) { return ($ast.SubExpression.Statements.Count -eq 1 -and (IsFreshName $ast.SubExpression.Statements[0])) }
-    if ($ast -is [PipelineAst]) { return ($ast.PipelineElements.Count -eq 1 -and (IsFreshName $ast.PipelineElements[0])) }
-    if ($ast -is [CommandExpressionAst]) { return (IsFreshName $ast.Expression) }
-    if ($ast -is [CommandAst]) { return ($ast.GetCommandName() -in 'get-date', 'new-guid') }
-    if ($ast -is [VariableExpressionAst]) { return ($ast.VariablePath.UserPath -eq 'pid') }
-    if ($ast -is [MemberExpressionAst]) {      # method calls included
-        if ($ast.Expression -isnot [TypeExpressionAst]) {
-            # Only what keeps it a date, a number or a GUID: `.Replace('2026', 'reference')` does not.
-            $keeps = '^(add(days|hours|minutes|seconds|months|years|milliseconds|ticks)|tostring|touniversaltime|tolocaltime|tounixtime(milli)?seconds|tofiletime(utc)?|remove|' +
-                     'date|year|month|day|hour|minute|second|millisecond|ticks|dayofyear|dayofweek|guid|substring|toupper|tolower)$'
-            if ((MemberName $ast) -notmatch $keeps) { return $false }
-            if ((MemberName $ast) -in 'substring', 'remove') {                   # at least one character is left
-                $n = @($ast.Arguments)[-1]
-                $need = if ((MemberName $ast) -eq 'remove') { 1 } else { 2 }
-                if (@($ast.Arguments).Count -ne $need -or $n -isnot [ConstantExpressionAst] -or $n.Value -isnot [int] -or $n.Value -lt 1) { return $false }
-            }
-            return (IsFreshName $ast.Expression)
+    return $true
+}
+function IsPlainVariable([VariableExpressionAst]$v) {
+    $k = VarKey $v.VariablePath.UserPath
+    return (-not $v.Splatted -and $script:AssignAll.ContainsKey($k) -and -not $script:Mutated.ContainsKey($k) -and
+            -not $script:AmbiguousBindings.ContainsKey($k) -and -not $script:Parameters.ContainsKey($k))
+}
+
+# What a value of this kind prints with this format: Fresh text, or $null when one of the formats may print a word.
+function FormattedKind([string]$kind, $format) {
+    $f = FixedVals $format
+    if ($null -eq $f) { return $null }
+    $min = 99; $plain = $true
+    foreach ($v in $f.vals) {
+        $n = 0
+        if ($kind -eq 'uformat') {
+            if ($v -cmatch '^\+?(?![. ])(%[YymdHMSjsVGuwaAbBhIF]|[-_:. TZ])+$') { $n = $v.Split('%').Count - 1 }
+        } elseif ($kind -eq 'num') {
+            if ($v -match '^([dnx]\d{0,2}|0{1,20})$') { $n = 1 }
+        } elseif ($kind -eq 'guid') {
+            if ($v -match '^[ndbp]$') { $n = 32 }
+        } elseif ($v -match '^FileDate(Time)?(Universal)?$') { $n = 8 }
+        elseif ($v -cmatch '^[osu]$') { $n = 8; $plain = $false }
+        elseif ($v.Length -gt 1 -and $v -cmatch '[yMdHhmsf]' -and
+                $v -cmatch "^(?![. ])(yy(yy)?|M{1,4}|d{1,4}|HH?|hh?|mm?|ss?|f{1,7}|tt|'[TZ]'|\\[TZ]|[-_:. TZ])+$") {
+            $n = ($v -creplace "['\\]|tt", '' -creplace 'M{3,4}|d{3,4}', 'x').Length
         }
-        $t = TypeTail $ast.Expression.TypeName.FullName
-        $m = MemberName $ast
-        return (($t -eq 'guid' -and $m -eq 'newguid') -or ($t -in 'datetime', 'datetimeoffset' -and $m -in 'now', 'utcnow', 'today') -or
-                ($t -eq 'path' -and $m -eq 'getrandomfilename'))
+        if ($n -lt 1) { return $null }
+        if ($n -lt $min) { $min = $n }
+        if ($v -match '[:. ]') { $plain = $false }
     }
+    return (Fresh 'text' $min $plain)
+}
+
+# Can adding this to a date fail? Not a whole number of ordinary size; anything not known here can.
+function MayFailToAdd([string]$member, $arg) {
+    while ($arg -is [ParenExpressionAst] -and $arg.Pipeline -is [PipelineAst] -and $arg.Pipeline.PipelineElements.Count -eq 1 -and
+           $arg.Pipeline.PipelineElements[0] -is [CommandExpressionAst]) { $arg = $arg.Pipeline.PipelineElements[0].Expression }
+    if ($arg -is [UnaryExpressionAst] -and $arg.TokenKind -eq [TokenKind]::Minus) { $arg = $arg.Child }
+    $f = FixedVals $arg
+    if ($null -eq $f) { return $true }
+    $most = switch ($member) { 'addyears' { 100 } 'addmonths' { 1200 } default { 36500 } }
+    foreach ($v in $f.vals) { if ($v -notmatch '^-?\d{1,6}$' -or [Math]::Abs([int]$v) -gt $most) { return $true } }
     return $false
 }
 
-# May this replacement put a word in place of a fresh name? Not when it writes only digits, `-` or `_`, and not when
-# what it looks for is plain text with a letter no number, GUID or short date holds (`\.txt$`).
-function MayRewriteFresh([string]$text, [string]$find, [string]$with) {
-    if ($text -notlike '*x4fresh*' -or $with -match '^[-_0-9]*$') { return $false }
-    $plain = ($find -replace '\\[.\-]', '') -replace '[$^]', ''
-    return ($plain -match '[.*+?\[\](){}|\\]' -or $plain -notmatch '[g-z]')
+function FreshKind($ast) {
+    if ($ast -is [ParenExpressionAst]) { return (FreshKind $ast.Pipeline) }
+    if ($ast -is [SubExpressionAst]) {
+        if ($ast.SubExpression.Statements.Count -ne 1) { return $null }
+        return (FreshKind $ast.SubExpression.Statements[0])
+    }
+    if ($ast -is [PipelineAst]) {
+        if ($ast.PipelineElements.Count -ne 1) { return $null }
+        return (FreshKind $ast.PipelineElements[0])
+    }
+    if ($ast -is [CommandExpressionAst]) { return (FreshKind $ast.Expression) }
+    if ($ast -is [CommandAst]) {
+        $name = $ast.GetCommandName()
+        if ($name -eq 'new-guid') { if ($ast.CommandElements.Count -eq 1) { return (Fresh 'guid' 36) } else { return $null } }
+        if ($name -ne 'get-date') { return $null }
+        if ($ast.CommandElements.Count -eq 1) { return (Fresh 'date' 8 $false) }
+        if (@($ast.CommandElements | Where-Object { $_ -is [VariableExpressionAst] -and $_.Splatted }).Count) { return $null }
+        $b = Bind-Static $ast
+        if ($null -eq $b) { return $null }
+        $k = Fresh 'date' 8 $false
+        if ($b.BoundParameters.ContainsKey('Format')) { $k = FormattedKind 'date' $b.BoundParameters['Format'].Value }
+        elseif ($b.BoundParameters.ContainsKey('UFormat')) { $k = FormattedKind 'uformat' $b.BoundParameters['UFormat'].Value }
+        if ($null -eq $k) { return $null }
+        # `-Date $x`, `-Year $y`, a wrong argument: the command may fail.
+        if ($b.BindingExceptions.Count -or @($b.BoundParameters.Keys | Where-Object { $_ -notin 'Format', 'UFormat', 'AsUTC' }).Count) { $k.empty = $true }
+        return $k
+    }
+    if ($ast -is [VariableExpressionAst]) {
+        $key = VarKey $ast.VariablePath.UserPath
+        if ($key -eq 'pid') { return (Fresh 'num') }
+        if (-not (IsPlainVariable $ast) -or $script:AssignAll[$key].Count -ne 1 -or $script:Resolving.ContainsKey($key)) { return $null }
+        $script:Resolving[$key] = $true
+        try { return (FreshKind $script:AssignAll[$key][0]) } finally { $script:Resolving.Remove($key) }
+    }
+    if ($ast -isnot [MemberExpressionAst]) { return $null }
+    $m = MemberName $ast
+    $call = $ast -is [InvokeMemberExpressionAst]
+    if ($ast.Expression -is [TypeExpressionAst]) {
+        $t = TypeTail $ast.Expression.TypeName.FullName
+        if ($t -eq 'guid' -and $m -eq 'newguid') { return (Fresh 'guid' 36) }
+        if ($t -in 'datetime', 'datetimeoffset' -and $m -in 'now', 'utcnow', 'today') { return (Fresh 'date' 8 $false) }
+        if ($t -eq 'path' -and $m -eq 'getrandomfilename') { return (Fresh 'text' 8) }      # 8 characters, then a dot
+        return $null
+    }
+    # Only what keeps it a date, a number or a GUID: `.Replace('2026', 'reference')` does not.
+    $on = FreshKind $ast.Expression
+    if ($null -eq $on) { return $null }
+    $given = @($ast.Arguments | Where-Object { $null -ne $_ })
+    $out = $null
+    if (-not $call) {
+        if ($on.kind -eq 'date') {
+            if ($m -eq 'date') { return $on }
+            if ($m -match '^(year|month|day|hour|minute|second|millisecond|ticks|dayofyear)$') { $out = Fresh 'num' }
+            elseif ($m -eq 'dayofweek') { $out = Fresh 'text' }
+        } elseif ($on.kind -eq 'guid' -and $m -eq 'guid') { $out = Fresh 'text' 36 }
+    } elseif ($on.kind -eq 'date' -and $m -match '^add(days|hours|minutes|seconds|months|years|milliseconds|ticks)$' -and $given.Count -eq 1) {
+        $out = Fresh 'date' 8 $false
+        # Several in a row may add up to a date that does not exist.
+        if ((MayFailToAdd $m $given[0]) -or [regex]::Matches($ast.Extent.Text, '\.add', 'IgnoreCase').Count -gt 4) { $out.empty = $true }
+    } elseif ($on.kind -eq 'date' -and $m -in 'touniversaltime', 'tolocaltime' -and -not $given.Count) { $out = Fresh 'date' 8 $false }
+    elseif ($on.kind -eq 'date' -and $m -match '^(tounixtime(milli)?seconds|tofiletime(utc)?)$' -and -not $given.Count) { $out = Fresh 'num' }
+    elseif ($m -eq 'tostring' -and -not $given.Count) { $out = Fresh 'text' $on.min $on.plain }
+    elseif ($m -eq 'tostring' -and $on.kind -ne 'text' -and $given.Count -eq 1) { $out = FormattedKind $on.kind $given[0] }
+    elseif ($on.kind -eq 'text' -and $m -in 'toupper', 'tolower' -and -not $given.Count) { $out = Fresh 'text' $on.min $on.plain }
+    elseif ($on.kind -eq 'text' -and $m -in 'substring', 'remove' -and $on.plain) {
+        # At least one character is left, and the cut is inside what is always there: otherwise the call fails.
+        $n = @($given | ForEach-Object { if ($_ -is [ConstantExpressionAst] -and $_.Value -is [int] -and $_.Value -ge 0) { $_.Value } else { -1 } })
+        if ($n -contains -1) { return $null }
+        if ($m -eq 'remove' -and $n.Count -eq 1 -and $n[0] -ge 1 -and $n[0] -lt $on.min) { $out = Fresh 'text' $n[0] }
+        elseif ($m -eq 'substring' -and $n.Count -eq 1 -and $n[0] -lt $on.min) { $out = Fresh 'text' ($on.min - $n[0]) }
+        elseif ($m -eq 'substring' -and $n.Count -eq 2 -and $n[1] -ge 1 -and $n[0] + $n[1] -le $on.min) { $out = Fresh 'text' $n[1] }
+    }
+    if ($null -ne $out -and $on.empty) { $out.empty = $true }
+    return $out
+}
+
+# A replacement in text that holds a fresh name works on what the name prints, which is not known here. Two kinds are
+# known to leave it one: separators (or everything but digits) changed to `-`, `_` or nothing, and a file extension
+# written in the text after it changed to another. Answers the texts it may become, or $null.
+function ReplaceFresh([string]$text, [string]$find, [string]$with, $opt) {
+    $after = $text.Substring($text.LastIndexOf('x4fresh') + 7)
+    if ($with -match '^[-_]?$' -and $find -match '^(\\?[-_:. ]|\[(\\?[:. _]|\\?-)+\]\+?|\\s\+?)$' -and $find -ne '.') {
+        return @([regex]::Replace($text, $find, $with, $opt))
+    }
+    if ($with -match '^[-_]?$' -and $find -match '^(\\D|\[\^0-9\])\+?$') {                 # a month's name has no digit
+        return @([regex]::Replace($text.Replace('x4fresh', '0'), $find, $with, $opt), [regex]::Replace($text.Replace('x4fresh', ''), $find, $with, $opt))
+    }
+    if ($find -match '^\\?\.(\(\??:?)?[a-z0-9]+(\|[a-z0-9]+)*\)?\$?$' -and $with -match '^(\.[a-z0-9]+)?$' -and [regex]::IsMatch($after, $find, $opt)) {
+        return @($text.Substring(0, $text.Length - $after.Length) + [regex]::Replace($after, $find, $with, $opt))
+    }
+    return $null
 }
 
 # Every way to pick one value from each list, as arrays; $null when a list is empty or there are too many.
@@ -367,7 +481,8 @@ function Combine-Parts($bits, [bool]$rooted) {
 # The values of an expression Vals does not know, or one UNKNOWN value.
 function ExactVals($ast) {
     $unknown = @(UVar 'PS_COMPUTED')
-    if (IsFreshName $ast) { return @('x4fresh') }
+    $fresh = FreshKind $ast
+    if ($null -ne $fresh) { if ($fresh.empty) { return @('x4fresh', '') } else { return @('x4fresh') } }
     $list = ListParts $ast
     if ($null -ne $list) { return @($list.parts | ForEach-Object { $_ }) }
     if ($ast -is [ConvertExpressionAst]) { return @(Vals $ast.Child) }
@@ -390,9 +505,17 @@ function ExactVals($ast) {
             if ($null -ne $rows) { return @($rows | ForEach-Object { $_ -join '' }) }
             return $unknown
         }
-        # A number: no path. `'x' * 1` is text, so there the left side has to be one.
-        if ($op -in [TokenKind]::Minus, [TokenKind]::Divide, [TokenKind]::Rem -or
-            ($op -eq [TokenKind]::Multiply -and -not @(@(Vals $ast.Left) | Where-Object { $_ -notmatch '^[0-9]+$' }).Count)) { return @('x4fresh') }
+        # A number, or nothing where the sum fails. `'x' * 1` is text, so there the left side has to be a number.
+        if ($op -in [TokenKind]::Minus, [TokenKind]::Divide, [TokenKind]::Rem, [TokenKind]::Multiply) {
+            $rows = Picks @(@(Vals $ast.Left), @(Vals $ast.Right))
+            if ($null -eq $rows -or ($op -eq [TokenKind]::Multiply -and @($rows | Where-Object { $_[0] -notmatch '^\d+$' }).Count)) { return $unknown }
+            return @(foreach ($row in $rows) {
+                if ($row[0] -notmatch '^-?\d{1,9}$' -or $row[1] -notmatch '^-?\d{1,9}$') { 'x4fresh'; ''; continue }
+                $l = [long]$row[0]; $r = [long]$row[1]
+                if ($op -eq [TokenKind]::Minus) { [string]($l - $r) } elseif ($op -eq [TokenKind]::Multiply) { [string]($l * $r) }
+                elseif ($r -eq 0) { '' } elseif ($op -eq [TokenKind]::Rem) { [string]($l % $r) } else { [string]($l / $r) }
+            })
+        }
         if ($op -eq [TokenKind]::Format) { return @(FormatVals $ast.Left (ArgParts $ast.Right).parts) }
         if ($op -eq [TokenKind]::Join) {
             $l = ListParts $ast.Left
@@ -408,7 +531,13 @@ function ExactVals($ast) {
             $out = @()
             foreach ($row in $rows) {
                 $with = if ($row.Count -gt 2) { $row[2] } else { '' }
-                if (MayRewriteFresh $row[0] $row[1] $with) { return $unknown }
+                if ($row[1] -like '*x4fresh*') { return $unknown }                        # what it looks for is not known
+                if ($row[0] -like '*x4fresh*') {
+                    $made = ReplaceFresh $row[0] $row[1] $with $opt
+                    if ($null -eq $made) { return $unknown }
+                    $out += $made
+                    continue
+                }
                 try { $out += [regex]::Replace($row[0], $row[1], $with, $opt, [TimeSpan]::FromMilliseconds(200)) } catch { return $unknown }
             }
             return $out
@@ -445,7 +574,16 @@ function ExactVals($ast) {
                 $out = @()
                 foreach ($row in $rows) {
                     $a = @($row | Select-Object -Skip 1)
-                    if ($m -eq 'replace' -and $a.Count -eq 2 -and (MayRewriteFresh $row[0] ([regex]::Escape([string]$a[0])) ([string]$a[1]))) { return $unknown }
+                    if ($row[0] -like '*x4fresh*' -and $m -ne 'replace' -and [string]$a[0] -match '[^-_:. ]') { return $unknown }     # Trim('0123456789')
+                    if ($m -eq 'replace' -and $a.Count -eq 2 -and ($row -join '') -like '*x4fresh*') {
+                        if ([string]$a[0] -like '*x4fresh*') { return $unknown }
+                        if ($row[0] -like '*x4fresh*') {
+                            $made = ReplaceFresh $row[0] ([regex]::Escape([string]$a[0])) ([string]$a[1]) ([Text.RegularExpressions.RegexOptions]::None)
+                            if ($null -eq $made) { return $unknown }
+                            $out += $made
+                            continue
+                        }
+                    }
                     if ($m -eq 'replace' -and $a.Count -eq 2 -and $a[0] -ne '') { $out += $row[0].Replace([string]$a[0], [string]$a[1]) }
                     elseif ($m -like 'trim*' -and $a.Count -le 1) {
                         $cs = if ($a.Count) { ([string]$a[0]).ToCharArray() } else { [char[]](' ', "`t", "`r", "`n") }
@@ -476,12 +614,23 @@ function ExactVals($ast) {
     return $unknown
 }
 
+# `{0:yyyyMMdd}` given a fresh name, as `{0}`: the format is one that prints a date, or on a number its own letters.
+function DateItems($row) {
+    return [regex]::Replace($row[0], '\{(\d):([^{}]+)\}', {
+        param($m)
+        $i = 1 + [int]$m.Groups[1].Value; $f = $m.Groups[2].Value
+        $date = $f.Length -gt 1 -and $f -cmatch '[yMdHhmsf]' -and $f -cmatch '^(?![. ])(yy(yy)?|MM|dd|HH|hh|mm|ss|f{1,7}|[-_. ])+$'
+        if ($date -and $i -lt $row.Count -and $row[$i] -ceq 'x4fresh') { '{' + $m.Groups[1].Value + '}' } else { $m.Value }
+    }.GetNewClosure())
+}
+
 function FormatVals($format, $parts) {
     $rows = Picks (@(, @(Vals $format)) + @($parts))
     if ($null -eq $rows) { return (UVar 'PS_COMPUTED') }
     $out = @()
     foreach ($row in $rows) {
         # `{0:text}` prints words of its own for a number; only the plain number and width forms are worked out.
+        $row[0] = DateItems $row
         if ($row[0] -match '\{\d+(,-?\d+)?:(?![DdXxNnFfGg0#.,]*\d*\})') { return (UVar 'PS_COMPUTED') }
         try { $out += [string]::Format([Globalization.CultureInfo]::InvariantCulture, $row[0], [object[]]@($row | Select-Object -Skip 1)) }
         catch { return (UVar 'PS_COMPUTED') }
@@ -1980,6 +2129,7 @@ function Translate-Member([InvokeMemberExpressionAst]$m) {
 }
 
 function Collect-Assignments($ast) {
+    foreach ($pm in $ast.FindAll({ param($x) $x -is [ParameterAst] }, $true)) { $script:Parameters[(VarKey $pm.Name.VariablePath.UserPath)] = $true }
     # A `foreach ($f in <collection>)` loop variable holds each item of <collection>:
     # `foreach ($f in gci <S>) { Remove-Item $f.FullName }` deletes <S>'s entries, and read
     # as an unassigned `$f` it named nothing (the reviewer's pre-arc note). FIRST, because an
@@ -2204,7 +2354,7 @@ function Translate-Text([string]$src) {
 # Every reading starts from an empty table of variables and the same working directory. What is unknown adds up.
 function Reset-Reading {
     $script:Assign = @{}; $script:Tables = @{}; $script:AssignAst = @{}; $script:AssignAll = @{}
-    $script:AmbiguousBindings = @{}
+    $script:AmbiguousBindings = @{}; $script:Parameters = @{}
     $script:SplatNow = @{}; $script:SplatFor = $null; $script:Depth = 0; $script:RDepth = 0
     $script:LocPushes = New-Object Collections.Generic.List[string]; $script:LocDefault = 'default'; $script:LocLost = $false
 }
