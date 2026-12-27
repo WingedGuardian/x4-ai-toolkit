@@ -1028,6 +1028,8 @@ jobs:
     # (REPO-ONLY here: an install has no agent/ to generate from). DERIVED for the rest of this branch, +6, the same
     # six Windows-only cases the `tests` ubuntu leg itemises (installer link test under `ps51` 3, .cmd launcher 2,
     # junction 1). 1223 + 6 = 1229, + 3 = 1232. READ on run 51867244938 (0524328f): 1229, as derived.
+    # +4, counted in an install of this branch: test_x4_guarded_update's earlier-release health checks 2 and release
+    # folder list 1, test_gen_codex_tree's two-hook check 1 (all REPO-ONLY). 1229 + 4 = 1233. Ceiling 1233 + 3 = 1236.
     runs-on: ubuntu-latest
     timeout-minutes: 120
     steps:
@@ -1112,7 +1114,7 @@ jobs:
           python3 .github/scripts/installed_suite_verdict.py \
             --junit "$RUNNER_TEMP/installed-suite.xml" \
             --root "$RUNNER_TEMP/installed-toolkit" \
-            --min-tests 6000 --min-passed 5300 --max-skips 1232
+            --min-tests 6000 --min-passed 5300 --max-skips 1236
 
   hook-mutation:
     name: hook mutation (${{ matrix.os }}, shard ${{ matrix.shard }}/8)
