@@ -60,6 +60,9 @@ REFUSED = {
     "three lists added": r"Remove-Item -Recurse -Force (@('<safe>\a') + @('<safe>\b') + @('<save>'))",
     "text added to a list cast": r"Remove-Item -Recurse -Force ([string[]]'<safe>\a' + '<save>')",
     "a computed path added to a list": r"$l = @('<safe>\a'); $l += '{0}\save' -f '<profile>'; foreach ($x in $l) { Remove-Item -Recurse $x }",
+    "a command's output added to a list": r"$l = @('<safe>\a'); $l += Join-Path '<profile>' 'save'; foreach ($x in $l) { Remove-Item -Recurse $x }",
+    "a listing added to a list": r"$l = @(Get-ChildItem '<safe>' -Filter *.gz); $l += Get-ChildItem '<save>' -Filter *.gz; $l | Remove-Item",
+    "a new name in a loop": r"foreach ($n in 'a', 'reference\x') { Rename-Item '<safe>\a' ""<base>\$n"" }".replace('""', '"'),
     "a write to a path made by Replace": r"Set-Content -Path ('<base>\zz\a.xml'.Replace('zz', 'reference')) -Value x",
     "a write to one element of a list": r"$l = '<safe>\a', '<reference>\a.xml'; Set-Content -Path $l[1] -Value x",
     "[string]::Join": r"$p = [string]::Join('\', '<base>', 'reference'); Set-Content \"$p\a.xml\" x".replace(chr(92) + '"', '"'),
@@ -69,6 +72,7 @@ REFUSED = {
     "a list changed before other text is run": r"$l = @('<base>', 'safe'); $l[1] = 'reference'; iex 'Get-Date'; Remove-Item -Recurse ('{0}\{1}' -f $l)",
     "a list of one loop value": r"foreach ($d in '<safe>\a', '<reference>\a') { $l = @($d); Remove-Item -Recurse ($l -join '\') }",
     "a variable whose name starts like another": '$p = \'<base>\'; $path = \'reference\'; Remove-Item -Recurse "$p\\$path"',
+    "a word put into a date": "Remove-Item -Recurse \"<base>\\$((Get-Date).ToString('yyyy').Replace('2026', 'reference'))\"",
     "quoted words in a date format": 'Remove-Item -Recurse "<base>\\$(Get-Date -Format "\'reference\'")"',
     "a copy into the second value of a loop": r"foreach ($d in '<safe>\a', '<reference>\a') { Copy-Item '<safe>\b' $d }",
 }
@@ -86,6 +90,7 @@ STILL_REFUSED = {
     "a parameter named like a list": r"function f($l) { Remove-Item -Recurse -Force ($l -join '\') }; $l = @('<base>', 'zz'); f @('<base>', 'reference')",
     "a list with one part on each line": "$l = @(\n'<profile>'\n'save'\n); Remove-Item -Recurse -Force ($l -join '\\')",
     "an argument list assigned twice": "$a = '/c', \"rd /s /q <reference>\"; [string[]]$a = '/c', 'echo hi'; & cmd.exe $a",
+    "a file method with no argument": r"([IO.FileInfo]'<reference>\a').MoveTo()",
     "a drive letter taken off": r"'x' > (Split-Path -NoQualifier '<game>\01.cat')",
 }
 
@@ -106,6 +111,8 @@ ALLOWED = {
     "the first of a listing": "$old = (Get-ChildItem '<safe>' -Filter *.log)[0]; Remove-Item $old.FullName",
     "a fresh name in the temp folder": "$t = [IO.Path]::Combine([IO.Path]::GetTempPath(), [guid]::NewGuid().ToString()); Remove-Item $t -Recurse",
     "entries of two listings": r"$l = @(Get-ChildItem '<safe>\a' -Filter *.log) + @(Get-ChildItem '<safe>\b' -Filter *.log); foreach ($f in $l) { Remove-Item $f.FullName }",
+    "twenty copies in a loop": "foreach ($a in " + ",".join(map(str, range(20))) + ") { [IO.File]::Copy(\"<safe>\\w$a\", \"<safe>\\v$a\") }",
+    "a time without its colons": "Remove-Item \"<safe>\\run-$((Get-Date).ToString('HH:mm').Replace(':', ''))\"",
     "a name with a product": '$i = 3; Remove-Item "<safe>\\log$($i * 2).txt"',
     "part of a GUID": "Remove-Item \"<safe>\\x-$([guid]::NewGuid().ToString('N').Substring(0,8))\" -Recurse",
     "two harmless names that start alike": '$p = \'<safe>\'; $path = \'x\'; Remove-Item -Recurse "$p\\$path"',
