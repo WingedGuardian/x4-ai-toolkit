@@ -867,7 +867,8 @@ function Show-HHashCaveat {
 $X4OwnScripts = @('setup.sh','install.sh','install.ps1')
 function Save-UserTopFiles($dest) {   # BEFORE the first precheck that reads $X4Items
   $rest = @(); $kept = @(); $mine = @()
-  $inToolkit = Test-Path -LiteralPath (Join-Path $dest 'tools\x4validate') -PathType Container
+  $inToolkit = (Test-Path -LiteralPath (Join-Path $dest 'tools\x4validate') -PathType Container) -or
+               (Test-Path -LiteralPath (Join-Path $dest 'x4-paths.env'))
   foreach ($i in $X4Items) {
     if (($X4CopyItems -contains $i) -and $i -ne 'KNOWLEDGEBASE.md' -and $i -ne 'BUILD-INFO' -and
         (Test-Path -LiteralPath (Join-Path $SRC $i) -PathType Leaf) -and

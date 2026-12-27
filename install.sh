@@ -1107,7 +1107,7 @@ keep_user_files() {   # DEST -- BEFORE the first precheck that reads X4_ITEMS
     if [ -f "$SRC/$item" ] && [ -f "$dest/$item" ] && ! cmp -s "$SRC/$item" "$dest/$item" && ! _h_is_shipped "$dest" "$item"; then
       case " $X4_OWN_SCRIPTS " in
         # In a toolkit's folder these are the toolkit's, whichever build they came from.
-        *" $item "*) [ -d "$dest/tools/x4validate" ] || mine="$mine $item" ;;
+        *" $item "*) [ -d "$dest/tools/x4validate" ] || [ -e "$dest/x4-paths.env" ] || mine="$mine $item" ;;
         *) X4_KEPT_FILES="$X4_KEPT_FILES $item"; continue ;;
       esac
     fi
