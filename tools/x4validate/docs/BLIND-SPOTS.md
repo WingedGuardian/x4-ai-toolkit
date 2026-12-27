@@ -8229,9 +8229,11 @@ the bare-python unit tests).
 **2026-12-27 (issue #82): a computed path was judged by the names in it.** `[IO.Path]::Combine`, `-f`, `-replace` and added
 lists were flattened into one text, and a delete or write of that text was allowed. The translator now makes one more
 reading in which a computed value is worked out or unknown, and the guard judges both; the second can only add a refusal.
-Replayed over 24,374 commands (3,627 from past sessions): none became looser, 5 of the past ones stricter. **Still open:**
-a list or variable changed in a way the text does not show (a method, a function that receives it) is judged by its first
-value; a relative delete after `Set-Location` to an unreadable folder is allowed, as in the Bash half.
+Replayed over 25,519 command
+texts (3,627 from past sessions): none became looser, 6 of the past ones are now refused or asked about, all deletes in a
+loop. **Still open:** a list or variable changed in a way the text does not show (a method, a function that receives it) is
+judged by its first value; a relative delete after `Set-Location` to an unreadable folder, or to the second folder of a
+loop, is allowed, as in the Bash half; `robocopy`/other programs get only what their words say.
 
 ## F146 — Grep and Glob honour `.gitignore`, so a git-ignored search root is INVISIBLE, and the packed-archive advisory explained the zero wrongly · **DEFECT (measured)** · confidence 95% · ✅ FIXED 2026-10-02 (hook + agent text)
 

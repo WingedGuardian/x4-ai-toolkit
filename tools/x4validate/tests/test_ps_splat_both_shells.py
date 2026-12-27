@@ -221,3 +221,11 @@ def test_a_named_value_after_a_splat_is_still_named(translate):
     """The positional rule must not swallow a NAMED value: -Destination's value stays the destination."""
     sh, unknown = translate("$p=@{Path='" + FILE + "'}; Move-Item @p -Destination 'C:" + chr(92) + "y'")
     assert "mv '" + FILE + "' 'C:" + chr(92) + "y'" in sh and unknown == [], (sh, unknown)
+
+
+def test_a_long_literal_does_not_cost_the_grown_path_its_reading(translate):
+    """The `+=` reading has a text budget. Reading a list twice spent it, and the reading that names the path was dropped."""
+    long = "x" * 45000
+    _sh, unknown, more = translate(f"$j = @('{long}' + 'b') + 'c'; $t = 'C:/base/refer'; $t += 'ence'; Remove-Item $t",
+                                   include_alternate=True)
+    assert "C:/base/reference" in more and not unknown, unknown

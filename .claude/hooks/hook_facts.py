@@ -10734,7 +10734,7 @@ def _facts(payload: dict, roots: dict, *, evidence: list | None = None, executio
     result = {
         # The shell backend uses this text for diagnostics and to detect when
         # it must re-check the protected path config. Path analysis above
-        # walks the two readings independently.
+        # walks every reading independently.
         "command": chr(10).join((cmd, *alternates)),
         "timeout": timeout,
         "background": background,
