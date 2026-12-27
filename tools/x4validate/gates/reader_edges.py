@@ -10,9 +10,10 @@ The bar is the same as everywhere else: **fail loudly or succeed correctly,
 never silently return something wrong.**
 
 Covered: UTF-8 BOM · UTF-16 with BOM · latin-1 bytes in a UTF-8 file · CRLF ·
-zero-byte .cat · truncated .cat index · .cat pointing past the end of .dat ·
-wrong MD5 in the index · a .dat with no .cat · non-XML content in an .xml file ·
-a mod folder that is a file · unreadable/locked path.
+a valid archive, read back byte for byte · zero-byte .cat · truncated .cat index ·
+.cat pointing past the end of .dat · wrong MD5 in the index · a .dat with no .cat ·
+non-XML content in an .xml file · a mod folder that is a file. A locked file is
+not covered.
 
 Run:  uv run python gates/reader_edges.py [--verbose]
 Exit: 0 all handled, 1 any crash or silent-wrong result.
@@ -112,6 +113,22 @@ def main() -> int:
         good_body = b"<diff/>"
         import hashlib
         md5 = hashlib.md5(good_body).hexdigest()
+
+        def valid_archive():
+            # Without it, a reader that refuses everything passes every cell below. The
+            # second member sits at a non-zero offset, where a wrong offset shows.
+            bodies = {"libraries/jobs.xml": b"<jobs/>", "libraries/wares.xml": b"<wares></wares>"}
+            d = tmp / "valid"
+            d.mkdir()
+            (d / "ext_01.dat").write_bytes(b"".join(bodies.values()))
+            (d / "ext_01.cat").write_text("".join(
+                f"{vp} {len(b)} 0 {hashlib.md5(b).hexdigest()}\n" for vp, b in bodies.items()),
+                encoding="utf-8")
+            vfs = _cat.mod_vfs(d, packed_only=True)  # packed-ok: exercising the catalog reader itself
+            got = {vp: _cat.read_member(mem, verify=True) for vp, mem in vfs.items()}
+            return got == bodies, f"{len(got)} member(s) read, {len(bodies)} written"
+        check("valid archive", valid_archive)
+
         # Expectations are the reader's MEASURED behaviour today, and every one of
         # them is the right answer: a malformed index yields NO members, and an
         # index that points at bad bytes yields a member that REFUSES on read.

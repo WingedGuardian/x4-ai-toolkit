@@ -679,6 +679,10 @@ HARNESS_MISSING_NOTE = ("X4 SAVE PROTECTION UNAVAILABLE: the pinned save harness
                         "your X4 profile or saves will ask until this is fixed. " + _HARNESS_FIX)
 
 
+#: Ends both time-budget refusals: the refusal is about this machine at this moment, not the command.
+RETRY_UNCHANGED = "; nothing was judged. The machine was probably busy: retry the same command unchanged"
+
+
 class _Answered(Exception):
     def __init__(self, text):
         super().__init__("answered")
@@ -783,12 +787,12 @@ def main(argv=None):
                 data = str(ipc[0]).encode("ascii") + b"\n" + data + b"\n" + ipc[1]
             remaining = deadline - time.monotonic()
             if remaining <= 0:
-                raise TimeoutError("the hook's time budget was spent before the rule backend ran")
+                raise TimeoutError("the hook's time budget was spent before the rule backend ran" + RETRY_UNCHANGED)
             # Bounded with a process-tree kill: subprocess.run's Windows timeout path waits
             # on every grandchild holding the pipes (K5; see x4guard._run_bounded).
             rc, out, _err = x4guard._run_bounded(args, data, dict(os.environ), remaining)
             if rc is None:
-                raise TimeoutError("the rule backend did not finish within the hook's time budget")
+                raise TimeoutError("the rule backend did not finish within the hook's time budget" + RETRY_UNCHANGED)
             if rc:
                 raise ValueError("Bash rule backend did not complete")
             return x4guard.parse_hook_output(out.decode("utf-8"))

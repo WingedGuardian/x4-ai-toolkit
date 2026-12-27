@@ -319,3 +319,75 @@ def test_load_baseline_latest_says_so_when_that_registry_has_no_snapshot(tmp_pat
     vector, desc = _changed.load_baseline("latest", tmp_path)
     assert vector is None
     assert "none taken yet" in desc
+
+
+# --- the whole command, over a private install ----------------------------------------------
+
+@pytest.fixture
+def install(tmp_path, monkeypatch):
+    """One mod, a private registry folder and a baseline snapshot of it. Returns (mod, run)."""
+    from x4validate import _modlist, _registry
+    mod = tmp_path / "extensions" / "m"
+    mod.mkdir(parents=True)
+    (mod / "content.xml").write_text('<content id="m" version="1"/>', encoding="utf-8")
+    (mod / "ship.xmf").write_bytes(b"mesh")
+    monkeypatch.setattr(_registry, "PROFILE_CONTENT", None)
+    monkeypatch.setattr(_changed, "_dirs", lambda: [tmp_path / "extensions"])
+    monkeypatch.setattr(_changed._merge, "Config",
+                        lambda: types.SimpleNamespace(reference=tmp_path / "reference"))
+
+    def run(*argv):
+        return _modlist.main(["--registry", str(tmp_path / "modlist.yaml"), *argv])
+    assert run("snapshot") == 0
+    return mod, run
+
+
+def test_a_store_that_cannot_be_opened_is_a_non_answer(install, tmp_path, monkeypatch, capsys):
+    import sqlite3
+    from x4validate import _effective
+    db = tmp_path / "effective.sqlite"
+    db.write_bytes(b"")
+
+    def locked(*a, **k):
+        raise sqlite3.OperationalError("unable to open database file")
+    monkeypatch.setattr(_effective, "effective_db", lambda: db)
+    monkeypatch.setattr(sqlite3, "connect", locked)
+    assert install[1]("changed") == 3
+    assert "unable to open database file" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("body", [b'{"content": "caf\xe9"}', b"[1, 2]"])
+def test_a_snapshot_that_is_not_one_is_a_non_answer(install, tmp_path, capsys, body):
+    bad = tmp_path / "bad.json"
+    bad.write_bytes(body)
+    assert install[1]("changed", "--since", str(bad)) == 3
+    assert "bad.json" in capsys.readouterr().err
+
+
+def test_the_baseline_line_carries_the_date_of_the_baseline_file(install, tmp_path, capsys):
+    import os
+    snap = next((tmp_path / "snapshots").glob("*.json"))
+    os.utime(snap, (1_785_000_000, 1_785_000_000))
+    capsys.readouterr()
+    assert install[1]("changed", "--since", "latest") == 0
+    first = capsys.readouterr().out.splitlines()[0]
+    assert first.startswith("baseline: snapshot") and "written 2026-07-2" in first, first
+
+
+def test_no_change_names_what_was_compared_and_how_many_files_were_not(install, capsys):
+    mod, run = install
+    (mod / "ship.xmf").write_bytes(b"a longer mesh")
+    capsys.readouterr()
+    assert run("changed", "--since", "latest") == 0
+    out = capsys.readouterr().out
+    assert "every installed mod's .cat/.dat/.lua/.xml files match" in out
+    assert "NOT compared: 1 other file(s)" in out
+    assert "file-for-file" not in out
+
+
+def test_the_files_left_out_are_counted_when_something_changed_too(install, capsys):
+    mod, run = install
+    (mod / "new.xml").write_text("<x/>", encoding="utf-8")
+    capsys.readouterr()
+    assert run("changed", "--since", "latest") == 1
+    assert "NOT compared: 1 other file(s)" in capsys.readouterr().out

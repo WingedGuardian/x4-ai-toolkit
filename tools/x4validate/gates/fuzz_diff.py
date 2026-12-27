@@ -16,6 +16,7 @@ Invariants:
   I3  an op reported NOT applied must leave the tree byte-identical
   I4  every not-applied op carries a reason
   I5  applying the same op to the same tree twice gives the same result
+  I6  every op leaves a result record: an op dropped without one is lost silently
 
 Run:  uv run python gates/fuzz_diff.py [--n=2000] [--seed=N]
 Exit: 0 all invariants hold, 1 otherwise.
@@ -114,7 +115,8 @@ def main() -> int:
         if etree.tostring(t1) != etree.tostring(t2):                # I5
             fails.append((i, op, "I5 same op on same tree gave different results"))
             continue
-        if not r1:
+        if not r1:                                                  # I6
+            fails.append((i, op, "I6 the op left no result record"))
             continue
         rec = r1[0]
         changed = etree.tostring(t1) != before

@@ -20,7 +20,7 @@ MAX_GRAPH_INSTANCES = 2048
 def reason(exc, stage):
     """Classify at the operation boundary; no failure becomes an exclusion."""
     text = str(exc)
-    if "budget" in text or "excessive" in text:
+    if "budget" in text:
         return "budget_reached"
     if "cyclic" in text:
         return "cycle"

@@ -772,7 +772,7 @@ def _dirty_engine_sources() -> list[str]:
     # it defers (review 2026-11-01, finding 4 -- this returned "clean" on every git failure).
     try:
         out = subprocess.run(["git", "-C", str(TOOLKIT_ROOT), "status", "--porcelain", "--", *rels],
-                             capture_output=True, text=True, timeout=30)
+                             capture_output=True, text=True, errors="replace", timeout=30)
     except (OSError, subprocess.SubprocessError) as exc:
         return [f"<git could not check: {type(exc).__name__}>"]
     if out.returncode != 0:
@@ -784,12 +784,16 @@ def _running_deferring_processes() -> list[str] | None:
     # X4.exe on Windows, X4 for the native Linux build (review finding 9).
     # env-ok: a per-machine runtime switch (process names to defer for), not a configured location
     want = [p.strip().lower() for p in os.environ.get("X4_FRESH_DEFER_WHILE", "X4.exe;X4").split(";") if p.strip()]
+    # errors="replace": a process name can hold bytes the locale codec refuses, and one of those would
+    # otherwise leave stdout as None and stop the whole check.
     try:
         if os.name == "nt":
-            out = subprocess.run(["tasklist", "/FO", "CSV", "/NH"], capture_output=True, text=True, timeout=20)
+            out = subprocess.run(["tasklist", "/FO", "CSV", "/NH"], capture_output=True, text=True,
+                                 errors="replace", timeout=20)
             names = {ln.split('","')[0].strip('"').lower() for ln in out.stdout.splitlines() if ln.strip()}
         else:
-            out = subprocess.run(["ps", "-A", "-o", "comm="], capture_output=True, text=True, timeout=20)
+            out = subprocess.run(["ps", "-A", "-o", "comm="], capture_output=True, text=True,
+                                 errors="replace", timeout=20)
             names = {Path(ln.strip()).name.lower() for ln in out.stdout.splitlines() if ln.strip()}
     except (OSError, subprocess.SubprocessError):
         return None  # silent-ok: None = could not list processes; the caller DEFERS and says so in the note
@@ -1981,6 +1985,12 @@ ONLY_HELP = f"limit to these artifacts (default: all of {', '.join(ORDER)})"
 @_paths.refuses_unconfigured
 @_closedpipe.quiet_exit(finish=True)
 def main(argv: list[str] | None = None) -> int:
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.reconfigure(encoding="utf-8")
+        except (AttributeError, ValueError):
+            pass  # silent-ok: console encoding shim. Failure means the default codec
+            # stays; it affects how output LOOKS, never what was examined.
     p = argparse.ArgumentParser(prog="x4fresh", description=__doc__.split("\n\n")[0],
                                 formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--version", action="version", version=f"%(prog)s {__version__}")

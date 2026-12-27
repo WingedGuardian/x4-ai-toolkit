@@ -243,3 +243,26 @@ def test_KNOWN_GAP_the_ROOT_itself_can_be_renamed(protected, tmp_path):
     assert x4refguard.main(["status"]) == 2
     _try(os.remove, old / "libraries" / "wares.xml")
     assert (old / "libraries" / "wares.xml").read_text(encoding="utf-8") == ORIG
+
+
+def test_remove_says_when_objects_below_a_writable_root_are_read_only(tmp_path, monkeypatch, capsys):
+    """The chmod way clears the root first. Stopped there, the next remove read the writable root alone and answered
+    "nothing to remove" with exit 0 while every file was still read-only."""
+    import stat
+    spec = importlib.util.spec_from_file_location("x4refguard_remove_test", Path(__file__).resolve().parents[3] / "scripts/x4refguard.py")
+    g = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(g)
+    root = tmp_path / "reference"
+    (root / "libraries").mkdir(parents=True)
+    held = root / "libraries" / "wares.xml"
+    held.write_text("<w/>", encoding="utf-8")
+    monkeypatch.setattr(g, "_flags", lambda paths: {str(p): False for p in paths})
+    assert g._posix_remove(root, yes=True) == 0 and "nothing to remove" in capsys.readouterr().out     # the control
+    held.chmod(stat.S_IREAD)
+    try:
+        assert g._posix_remove(root, yes=True) == 1
+        said = capsys.readouterr().err
+        assert "wares.xml" in said and "chmod -R u+w" in said, said
+        assert not held.stat().st_mode & stat.S_IWUSR, "remove reports these; it may not own them"
+    finally:
+        held.chmod(stat.S_IREAD | stat.S_IWRITE)

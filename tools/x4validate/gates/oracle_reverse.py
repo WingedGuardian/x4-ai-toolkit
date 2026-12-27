@@ -72,12 +72,12 @@ def effective(vpath: str):
 def log_path() -> Path:
     if len(sys.argv) > 1 and not sys.argv[1].startswith("-"):
         p = Path(sys.argv[1])
-        if p.is_file():
-            return p
-    try:
-        return _env.oracle_log()
-    except SystemExit:
-        raise
+        if not p.is_file():
+            # Never fall back to the configured log: that answers about another file.
+            _env.skip(f"the log given on the command line is not a file: {p}",
+                      "check the path, or leave it out to use $X4_ORACLE_LOG")
+        return p
+    return _env.oracle_log()
 
 
 def main() -> int:

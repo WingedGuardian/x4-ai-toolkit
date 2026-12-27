@@ -57,7 +57,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import _env  # noqa: E402
-from x4validate import _compat, _merge, _registry  # noqa: E402
+from x4validate import _compat, _merge, _paths, _registry  # noqa: E402
 
 # NOTE: `EXT = _env.extensions()` used to live here, resolved at IMPORT.
 # `_env` reports "no install" by raising SystemExit, so importing this module
@@ -898,20 +898,22 @@ def check_builder_idempotence(tmp: Path) -> None:
          f"{len(r1[1])} vs {len(r2[1])} rows")
 
     t1, t2 = tmp / "x1.tsv", tmp / "x2.tsv"
-    ok = True
+    label = "x4xref index byte-identical across builds"
     for t in (t1, t2):
         rc, out = run("x4xref", "build", "--out", str(t))
         if rc != 0 or not t.is_file():
-            ok = False
-            break
-    if ok:
-        note(t1.read_bytes() == t2.read_bytes(), "x4xref index byte-identical across builds",
-             f"{t1.stat().st_size} vs {t2.stat().st_size} bytes")
-    else:
-        print("     note  x4xref build --out not available in this form; index idempotence skipped")
+            last = (out.strip().splitlines() or ["no output"])[-1]
+            not_run(label, f"`x4xref build --out` wrote no index (exit {rc}): {last[:300]}")
+            return
+    note(t1.read_bytes() == t2.read_bytes(), label,
+         f"{t1.stat().st_size} vs {t2.stat().st_size} bytes")
 
 
 # ------------------------------------------------------ 4. read-only hardening
+
+#: Must be ANSWERED before a refusal counts: a broken `sql` command refuses everything.
+SQL_CONTROL = "SELECT COUNT(*) FROM entities"
+
 
 def check_sql_hardening() -> None:
     print("\n4. READ-ONLY HARDENING — `x4effective sql` beyond DELETE")
@@ -924,6 +926,11 @@ def check_sql_hardening() -> None:
         ("CREATE", "CREATE TABLE zzz(a)"),
         ("comment-hidden write", "/* SELECT */ DELETE FROM attrs"),
     ]
+    rc, _out = run("x4effective", "sql", SQL_CONTROL)
+    if rc != 0:
+        not_run("x4effective sql rejects writes",
+                f"a plain SELECT failed too (exit {rc}), so a refusal proves nothing")
+        payloads = []
     for label, sql in payloads:
         rc, out = run("x4effective", "sql", sql)
         # Must refuse: non-zero exit, and never an unhandled traceback.
@@ -998,6 +1005,11 @@ def main(argv: list[str] | None = None) -> int:
     # None = no arguments (a caller importing the gate), never this process's sys.argv.
     args = ap.parse_args([] if argv is None else argv)
     DB_OVERRIDE = args.db
+    try:
+        _merge.Config()
+    except _paths.Unconfigured as exc:
+        # Unconfigured, every tool below refuses, and each refusal would read as a violation.
+        _env.skip("the tools under test have no base game to read", str(exc))
     tmp = Path(tempfile.mkdtemp(prefix="x4gate_cross_"))
     try:
         print("=" * 88)

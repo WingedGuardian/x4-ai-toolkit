@@ -4,6 +4,7 @@ from __future__ import annotations
 import hashlib
 import os
 from pathlib import Path
+import re
 import shutil
 import sys
 import tempfile
@@ -80,6 +81,34 @@ def restore(backup_dir, name, destination):
     return retained
 
 
+NEWEST = 40
+
+
+def listing(directory, pattern):
+    """Print the newest backups, or every one matching `pattern`; 1 when a pattern matches none."""
+    paths = [p for p in Path(directory).iterdir() if p.is_file() and p.name != "AUDIT_LOG.txt"]
+    paths.sort(key=lambda p: p.stat().st_mtime_ns, reverse=True)
+    if not pattern:
+        note = f"showing the newest {NEWEST} of {len(paths)}; add part of a name to search them all" \
+            if len(paths) > NEWEST else f"{len(paths)} backup(s)"
+        shown = paths[:NEWEST]
+    else:
+        # A backup is named after its path with each separator and drive colon written as `_` and
+        # none in front (backup-before-edit.sh), so a typed path is flattened the same way.
+        needle = re.sub(r"[/\\:]", "_", pattern).casefold()
+        needle = needle.lstrip("_") if pattern[0] in "/\\" else needle
+        shown = [p for p in paths if needle in p.name.casefold()]
+        note = f"{len(shown)} of {len(paths)} backup(s) match"
+        if not shown:
+            print(f"no backup matches {pattern!r} in {directory} ({len(paths)} backup(s) searched); "
+                  f"try the file name alone", file=sys.stderr)
+            return 1
+    print(f"# {directory}: {note}")
+    for p in shown:
+        print(p.name)
+    return 0
+
+
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else argv
     if len(argv) < 2:
@@ -93,11 +122,7 @@ def main(argv=None):
                 print(f"Current destination preserved and verified: {retained}")
             print(f"Restored and verified: {args[1]}")
         elif command == "list" and len(args) <= 1:
-            needle = args[0].casefold() if args else ""
-            paths = [p for p in Path(directory).iterdir() if p.is_file() and p.name != "AUDIT_LOG.txt"
-                     and needle in p.name.casefold()]
-            for p in sorted(paths, key=lambda p: p.stat().st_mtime_ns, reverse=True)[:40]:
-                print(p.name)
+            return listing(directory, args[0] if args else "")
         else:
             raise ValueError("expected list [pattern] or restore <literal backup name> <destination>")
     except (OSError, ValueError) as exc:

@@ -16,6 +16,8 @@ proves nothing until you make it fail on purpose.
 """
 from __future__ import annotations
 
+import sys
+
 import pytest
 
 from x4validate import _livedump as L
@@ -238,6 +240,41 @@ def test_game_is_running_returns_FALSE_when_the_query_works_and_finds_nothing(mo
 
     monkeypatch.setattr(L.subprocess, "run", lambda *a, **k: _Empty())
     assert L.game_is_running() is False
+
+
+@pytest.mark.parametrize("running, wanted, unwanted", [
+    (True, ("X4 is running right now", "Quit the game"), ("clean exit",)),
+    (False, ("without a clean exit", "Start the game and quit it normally"),
+     ("so nothing has ever been saved", "Quit the game and read it again")),
+    (None, ("either X4 is running", "without a clean exit"), ()),
+])
+def test_an_empty_uidata_names_only_what_the_process_check_supports(
+        monkeypatch, running, wanted, unwanted):
+    """X4 empties the file when it starts, so a killed game leaves the same stub as a new profile."""
+    monkeypatch.setattr(L, "game_is_running", lambda: running)
+    with pytest.raises(L.LiveDumpUnavailable) as caught:
+        L.parse(STUB)
+    said = str(caught.value)
+    assert all(text in said for text in wanted), said
+    assert not any(text in said for text in unwanted), said
+
+
+def test_a_tasklist_answer_python_cannot_decode_still_answers(tmp_path, monkeypatch, capsys):
+    """tasklist prints in the console code page, which need not be Python's own: a German
+    'no tasks' line carries byte 0x81, which cp1252 does not define."""
+    from x4validate import _livecli
+
+    real_run = L.subprocess.run
+    child = [sys.executable, "-c",
+             r"import sys; sys.stdout.buffer.write(b'INFORMATION: Es werden keine Aufgaben "
+             r"ausgef\x81hrt.')"]
+    monkeypatch.setattr(L.subprocess, "run", lambda argv, **kw: real_run(child, **kw))
+    assert L.game_is_running() is False
+    assert L.game_pids() == []
+    stub = tmp_path / "uidata.xml"
+    stub.write_text(STUB, encoding="utf-8")
+    assert _livecli.main(["--file", str(stub), "dump"]) == 2
+    assert "holds no saved data" in capsys.readouterr().err
 
 
 def test_extensions_returns_nothing_rather_than_inventing_column_names():

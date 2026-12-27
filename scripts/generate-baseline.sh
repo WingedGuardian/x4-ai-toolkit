@@ -137,13 +137,20 @@ for d in "$EXT"/*/; do
   # An `if` whose condition is false returns 0, so there is nothing for pipefail to
   # propagate. Proven in isolation both ways before the edit.
   cnt=$(printf '%s' "$_files" | grep -c . || true)
-  bytes=$(printf '%s\n' "$_files" | while IFS= read -r _f; do if [ -n "$_f" ]; then wc -c < "$_f"; fi; done | awk '{s+=$1} END{print s+0}')
+  # `|| exit 1` INSIDE both loops: a loop's status is its last pass, so without it a file that
+  # could not be read was noticed only when it came last, and the row was written without it.
+  if ! bytes=$(printf '%s\n' "$_files" | while IFS= read -r _f; do if [ -n "$_f" ]; then wc -c < "$_f" || exit 1; fi; done | awk '{s+=$1} END{print s+0}'); then
+    echo "ERROR: could not read every file of $name (named above) -- refusing to write a row" >&2
+    echo "       that would call this mod changed when it is not. Close whatever holds the file" >&2
+    echo "       (the game, an editor, a sync client) and re-run." >&2
+    exit 2
+  fi
   # NB the rollup hashes sha256sum's output INCLUDING each absolute path, so a
   # baseline is tied to the install location. Left as it is deliberately: changing
   # it would silently invalidate the existing baselines on disk, and comparing
   # across two different install paths is not a workflow this tool has. Recorded
   # rather than fixed, so the next reader does not rediscover it as a surprise.
-  if ! roll=$(printf '%s\n' "$_files" | while IFS= read -r _f; do if [ -n "$_f" ]; then sha256sum "$_f"; fi; done | sort | sha256sum | cut -d' ' -f1); then
+  if ! roll=$(printf '%s\n' "$_files" | while IFS= read -r _f; do if [ -n "$_f" ]; then sha256sum "$_f" || exit 1; fi; done | sort | sha256sum | cut -d' ' -f1); then
     echo "ERROR: could not hash $name -- refusing to write a row that cannot" >&2
     echo "       detect a change." >&2
     exit 2

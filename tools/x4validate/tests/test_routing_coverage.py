@@ -129,3 +129,18 @@ def test_TWIN_an_AGENTS_md_missing_a_row_turns_the_gate_red(tmp_path, monkeypatc
     assert rc_.main() == 1
     err = capsys.readouterr().err
     assert "UNROUTED in shipped AGENTS.md" in err and "x4live" in err, err
+
+
+@pytest.mark.parametrize("clis, rc", [(["x4validate"], 2), (["x4validate", "x4live"], 1)])
+def test_a_missing_shipped_CLAUDE_md_is_named_and_never_a_pass(tmp_path, monkeypatch, capsys,
+                                                               clis, rc):
+    """AGENTS.md alone cannot answer for it; an unrouted CLI found there still wins (rc 1)."""
+    (tmp_path / "AGENTS.md").write_text(TABLE, encoding="utf-8")
+    monkeypatch.setattr(rc_, "REPO_ROOT", tmp_path)
+    monkeypatch.setattr(rc_._paths, "game_root", lambda: None)
+    monkeypatch.setattr(rc_, "roster", lambda: clis)
+    monkeypatch.setattr(rc_._surface, "subcommands", lambda c: ([], ""))
+    assert rc_.main() == rc
+    out, err = capsys.readouterr()
+    assert str(tmp_path / "CLAUDE.md") in err
+    assert "routed in every file checked" not in out

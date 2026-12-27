@@ -5,6 +5,8 @@ Uses a tiny synthetic schema so tests stay fast (the real md.xsd/common.xsd take
 
 from pathlib import Path
 
+import pytest
+
 from x4validate import _check, _merge, _migration, _xsd
 
 _TINY_XSD = '''<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
@@ -87,6 +89,29 @@ def test_migration_flags_dead_apis_only(tmp_path):
     assert any("Lua_Loader" in m.note for m in out)
     clone = [m for m in out if "use .keys.list" in m.note]
     assert len(clone) == 1  # only the .clone, not the plain .keys.list in ok.lua
+
+
+def _lua_loader_notes(tmp_path, event):
+    mod = tmp_path / "mod"
+    (mod / "md").mkdir(parents=True)
+    (mod / "md" / "s.xml").write_text(f"<x><raise_lua_event name={event}/></x>", encoding="utf-8")
+    return [m.note for m in _migration.scan_mod(mod)]
+
+
+@pytest.mark.parametrize("event", [
+    "\"'Lua_Loader.Send_Ready'\"",      # the form every MD script uses: a quoted string expression
+    "'\"Lua_Loader.Send_Ready\"'",
+    '"Lua_Loader.Send_Ready"',
+])
+def test_a_lua_loader_event_is_flagged_in_the_quoting_scripts_use(tmp_path, event):
+    notes = _lua_loader_notes(tmp_path, event)
+    assert len(notes) == 1 and "event no longer fires" in notes[0], notes
+
+
+def test_a_lua_loader_LOAD_call_is_flagged_once(tmp_path):
+    """The dedicated Load rule covers it; the general event rule must not repeat it."""
+    notes = _lua_loader_notes(tmp_path, "\"'Lua_Loader.Load'\"")
+    assert len(notes) == 1 and "is DEAD" in notes[0], notes
 
 
 # --------------------------------------------------------------------------

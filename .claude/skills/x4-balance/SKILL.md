@@ -25,8 +25,8 @@ makes a misroute visible in the conversation instead of buried in a tool result.
 | the question you are actually asking | reach for | what a ZERO / empty result means |
 |---|---|---|
 | what does the game **currently** use for this value? | `x4effective show <kind> <id>` · `x4effective attr <kind> <prop>` (that prop across every entity of the kind) | the entity is not in the effective tree — check the kind, then whether anything supplies it |
-| **who set it**, and did a mod win? | `x4effective who-sets <kind> <id> <prop>` | nothing overrides it; the value is vanilla |
-| what does **vanilla** ship, independent of the modlist? | `x4effective` built with no overlays, or read the base file | a claim about vanilla is NOT refuted by the effective tree disagreeing — different tiers |
+| **who set it**, and did a mod win? | `x4effective who-sets <kind> <id> <prop>` | `no prop ...` is never "vanilla": the property is misspelled, absent, or removed by a mod (the `removed` table via `x4effective sql` lists removals). An unpatched value still prints, with `base` or a DLC as its only source |
+| what does **vanilla** ship, independent of the modlist? | read the base or DLC file under `reference\` | a claim about vanilla is NOT refuted by the effective tree disagreeing — different tiers |
 | how does this value sit against **comparable content**? | `x4stats wares <mod>` · `x4stats macro <path/to/*_macro.xml>` | ⚠ advisory, never a verdict — it grounds the discussion, it does not settle it |
 | is this entity a **near-duplicate** of one already installed? | `x4similar --candidate <mod>` | no near-duplicate found *within its class+purpose filter* — not "nothing similar exists" |
 | does the change **collide** with the installed set? | `x4compat check <mod>` | no collision over the effective tree; load order is the engine's MEASURED rule (signature and apply order, in-game probe 2026-09-26; the profile root applies after the game root, and a dependency does not cross between them) -- the Steam Workshop root is unmeasured |

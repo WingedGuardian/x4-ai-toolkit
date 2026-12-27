@@ -118,3 +118,30 @@ def test_a_store_vs_merge_disagreement_is_rc1_even_when_dump_contributed_nothing
 def test_TWIN_no_disagreement_and_no_dump_is_still_rc3(ca, monkeypatch, capsys):
     _one_row(ca, monkeypatch, merged="100")
     assert ca.main() == 3
+
+
+# --- component entities: identity and connection slots, as the store keys them ----------
+
+_COMPONENT = """<components><component name="ship_a" class="ship_s"><connections>
+  <connection name="con_cover" group="con_engine.01" tags="cover"/>
+  <connection name="con_engine.01" tags="engine medium"/>
+  <connection name="con_shield" tags="shield"/>
+  <connection name="con_shield" tags="shield spare"/>
+</connections></component></components>"""
+
+
+@pytest.mark.parametrize("prop, value", [
+    ("@class", "ship_s"), ("connection[con_engine.01].tags", "engine medium"),
+    ("connection[con_shield].tags", "shield"),
+    ("connection[con_shield#1].tags", "shield spare"),
+    ("connection[con_shield#2].tags", None), ("connection[con_gone].tags", None)])
+def test_a_component_value_is_read_from_the_merged_tree(ca, monkeypatch, prop, value):
+    """The second slot is NAMED like the first one's group: the name decides."""
+    from types import SimpleNamespace
+
+    from lxml import etree
+    monkeypatch.setattr(ca, "_overlays_for", lambda vpath: [])
+    monkeypatch.setattr(ca._merge, "Config", lambda: None)
+    monkeypatch.setattr(ca._merge, "build_effective",
+                        lambda *a, **k: SimpleNamespace(tree=etree.fromstring(_COMPONENT)))
+    assert ca.from_merge("assets/ship_a.xml", "ship_a", prop) == value

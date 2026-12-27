@@ -34,6 +34,8 @@ _CUE_EDGE_TAGS = frozenset({
     "signal_cue", "signal_cue_instantly", "cancel_cue", "reset_cue",
     "enable_cue", "disable_cue", "complete_cue",
 })
+# Elements whose `ref=` names an MD library (or, on a cue, the cue it copies).
+_LIBRARY_REF_TAGS = frozenset({"run_actions", "include_actions", "cue"})
 _SCRIPT_DIRS = ("md/", "aiscripts/")
 #: WHICH script files an index covers, recorded in its freshness sidecar. An index built
 #: before nested patches were enumerated reads FRESH on the content axis (no mod changed).
@@ -45,13 +47,13 @@ SCRIPT_SCOPE = "md+aiscripts; mods and DLC also behind extensions/<owner>/ (v2)"
 
 @dataclass(frozen=True)
 class XrefRow:
-    kind: str     # event | signal | cuedef | action
-    name: str     # event tag / action tag / cue name
+    kind: str     # event | signal | cuedef | libdef | libref | action
+    name: str     # event tag / action tag / cue name / library name
     source: str   # base | dlc:<name> | <mod folder>
     file: str     # virtual path
     cue: str      # enclosing cue (MD) or aiscript name
     line: int
-    target: str = ""  # signal -> cue=; event -> object=/by= if present
+    target: str = ""  # signal -> cue=; libref -> ref=; event -> object=/by= if present
 
 
 #: A `<diff>` document's operation elements. Patch STRUCTURE, not behaviour -- but
@@ -217,7 +219,14 @@ def _walk(root: etree._Element, source: str, vpath: str, out: list[XrefRow]) -> 
         if not isinstance(tag, str):
             return
         here_cue = cue
-        if tag == "cue" and el.get("name"):
+        # Beside the element's own row, not instead of it: `<cue name= ref=>` is both a
+        # definition and a use of what it copies.
+        if tag in _LIBRARY_REF_TAGS and el.get("ref"):
+            out.append(XrefRow("libref", tag, source, vpath, cue, el.sourceline or 0,
+                               el.get("ref")))
+        if tag == "library" and el.get("name"):
+            out.append(XrefRow("libdef", el.get("name"), source, vpath, cue, el.sourceline or 0))
+        elif tag == "cue" and el.get("name"):
             here_cue = el.get("name")
             out.append(XrefRow("cuedef", here_cue, source, vpath, cue, el.sourceline or 0))
         elif tag.startswith("event_"):

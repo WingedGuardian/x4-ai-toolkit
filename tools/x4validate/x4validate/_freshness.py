@@ -107,6 +107,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 from collections.abc import Sized
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -374,7 +375,8 @@ def content_detail(reference: Path, dirs, profile=_UNSET) -> list[dict]:
             # probe case a). Defaulting an absent entry to True hashed "no entry" and
             # "enabled=true" identically for a manifest-disabled mod -- which the engine
             # does NOT load in the first case and DOES in the second.
-            rec["enabled_in_profile"] = decisions.get(rec["manifest_id"],
+            # A manifest with no id is known by its folder name, as in `scan_installed`.
+            rec["enabled_in_profile"] = decisions.get(rec["manifest_id"] or d.name,
                                                       rec.get("manifest_enabled", True))
             rec["entries"] = entries
             out.append(rec)
@@ -568,7 +570,17 @@ def _reference_survey(reference: Path) -> str:
         h.update(b"marker:<absent>")
     # The build the tree was unpacked FROM. A game update under an old reference is the
     # staleness that matters most, and it is the one an mtime survey can miss entirely
-    # if the unpack preserved timestamps.
+    # if the unpack preserved timestamps. The lock file is written INSIDE the tree it describes, so
+    # it answers first (as in check-reference-version.sh); the detached files are only for a tree
+    # whose lock file names no build, because they can be left over from another unpack.
+    try:
+        locked = re.search(rb"buildid[^0-9]*([0-9]+)",
+                           (reference / ".unpacked-and-locked").read_bytes())
+    except OSError:
+        locked = None  # silent-ok: no lock file; the detached files below are the fallback
+    if locked:
+        h.update(b"build:" + locked[1])
+        return h.hexdigest()[:16]
     for cand in (reference.parent / ".claude" / ".reference-buildid",
                  reference / ".reference-buildid"):
         try:
@@ -794,7 +806,7 @@ def compare(stored: dict | None, current: dict, engine_dependent: bool) -> Verdi
         split = ref_then is not None and ref_now is not None
         if split and ref_then != ref_now:
             reasons.append("reference changed: the unpacked base game (reference\\) moved "
-                           "-- a game update or a re-unpack "
+                           "-- a game update, a re-unpack or a toolkit update "
                            f"[{ref_then} -> {ref_now}]")
         # Mods are named unless the split PROVES the whole move was the reference: with
         # the reference unchanged, or with no reference digest to compare, the content

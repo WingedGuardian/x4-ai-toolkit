@@ -145,6 +145,20 @@ def test_a_marker_makes_the_probe_REFUSE_with_2(fake_tree, monkeypatch, capsys):
     assert "--recover" in capsys.readouterr().err
 
 
+def test_recovery_without_the_saved_copy_keeps_the_marker_and_fails(fake_tree, capsys):
+    """The marker's recorded hash is the only proof left that the file is still mutated."""
+    _tmp, pkg = fake_tree
+    mp.take_pristine()
+    (pkg / "_merge.py").write_text("BROKEN\n", encoding="utf-8")
+    (mp.PRISTINE / "_merge.py").unlink()
+    assert mp.recover() == 1
+    assert mp.MARKER.is_file()
+    out, err = capsys.readouterr()
+    assert "_merge.py" in err and "tree is clean" not in out
+    (pkg / "_merge.py").write_bytes(b"GOOD\n")      # put back by hand
+    assert mp.recover() == 0 and not mp.MARKER.exists()
+
+
 def test_recover_on_a_clean_tree_is_a_no_op(fake_tree):
     assert mp.recover() == 0
 

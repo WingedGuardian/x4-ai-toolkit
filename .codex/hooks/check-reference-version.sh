@@ -71,6 +71,12 @@ if [ -z "$STORED" ] && [ -f "$STORE" ]; then
   STORED=$(tr -d '[:space:]' < "$STORE")
   [ -n "$STORED" ] && SRC=".claude/.reference-buildid"
 fi
+# A locked tree whose unpack recorded no build id (bin/unpack-reference.sh found no Steam manifest) has
+# nothing to compare: say so, because printing nothing is how this hook says the builds agree.
+if [ -z "$STORED" ] && [ -f "$SENTINEL" ]; then
+  echo "[x4 stale-reference] CANNOT DETERMINE which build reference/ ($X4_REFERENCE) was unpacked from: reference/.unpacked-and-locked records no build id, so the freshness check did NOT run. The game is build $CUR. Treat line numbers in reference/ as unverified until it is re-unpacked."
+  exit 0
+fi
 # FX-Z (FX-B4 lead): every step is an ABSOLUTE command with --toolkit and --reference. The
 # relative forms ran only from the toolkit folder, and the bare ones refuse under an exported
 # X4_REFERENCE/X4_TOOLKIT that differs from the config -- in the very shell this hook judged.

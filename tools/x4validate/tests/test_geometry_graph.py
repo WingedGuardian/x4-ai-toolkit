@@ -83,6 +83,19 @@ def test_scene_moments_bounds_and_distances_match_concatenation(tmp_path):
     assert a.report()['triangles'] == 8 and a.scene is None
 
 
+@pytest.mark.parametrize('face', [[0, 0, 1], [0, 1, 0], [2, 2, 2]])
+def test_a_zero_area_face_does_not_refuse_the_pair(face):
+    """The nearest-point query returns no number for some zero-area faces, so one such face in
+    the target surface used to refuse a comparison the other scorer answers."""
+    from x4validate._geometry_mesh import Mesh
+    from x4validate._geometry_scene import Scene
+    a = tetra()
+    b = Mesh(a.vertices, np.concatenate([a.faces, [face]]))
+    result = compare_scenes(Scene.from_mesh(a), Scene.from_mesh(b), 256)
+    assert result['geometry_score'] == 100
+    assert result['discarded_zero_area_faces_b'] == 1
+
+
 def test_repeated_payload_instances_contribute_separately(tmp_path):
     world, put = fixture(tmp_path)
     p = tmp_path/'assets/hull.xml'
@@ -321,6 +334,44 @@ def test_a_render_reference_with_no_part_name_is_refused_not_a_traceback(tmp_pat
     put("assets/hull.xml", '<components><component name="hull"><source geometry="assets/hull_data"/><connections><connection name="c"><parts><part name="main" ref="prov."/></parts></connection></connections></component></components>')
     rc, report = _audit(tmp_path, monkeypatch, capsys)
     assert rc == 3 and "names no component or part" in json.dumps(report), report["assemblies"][0].get("findings")
+
+
+@pytest.mark.parametrize("ref,code", [("nodot", "reference_unresolved"), ("hull.main", "cycle"),
+                                      ("prov.", "reference_unresolved")])
+def test_a_bad_part_reference_is_not_reported_as_a_spent_budget(tmp_path, monkeypatch, capsys, ref, code):
+    _, put = fixture(tmp_path)
+    put("index/components.xml", '<index><entry name="hull" value="assets/hull"/></index>')
+    put("assets/hull.xml", '<components><component name="hull"><source geometry="assets/hull_data"/><connections><connection name="c"><parts>'
+                           f'<part name="main" ref="{ref}"/></parts></connection></connections></component></components>')
+    rc, report = _audit(tmp_path, monkeypatch, capsys)
+    assert rc == 3
+    assert {f["code"] for f in report["assemblies"][0]["findings"]} == {code}
+
+
+def test_a_reference_chain_at_the_depth_limit_is_a_spent_budget(tmp_path, monkeypatch, capsys):
+    from x4validate import _geometry_assembly
+    monkeypatch.setattr(_geometry_assembly, "MAX_DEPTH", 1)
+    _, put = fixture(tmp_path)
+    part = '<components><component name="{}"><source geometry="assets/hull_data"/><connections><connection name="c"><parts><part name="main" ref="{}"/></parts></connection></connections></component></components>'
+    put("index/components.xml", '<index><entry name="hull" value="assets/hull"/><entry name="two" value="assets/two"/></index>')
+    put("assets/hull.xml", part.format("hull", "two.main"))
+    put("assets/two.xml", part.format("two", "three.main"))
+    _, report = _audit(tmp_path, monkeypatch, capsys)
+    assert {f["code"] for f in report["assemblies"][0]["findings"]} == {"budget_reached"}
+
+
+@pytest.mark.parametrize("limit,code", [(512, "cycle"), (1, "budget_reached")])
+def test_a_looping_frame_and_a_deep_one_have_different_codes(monkeypatch, limit, code):
+    from x4validate import _geometry_assembly
+    from x4validate._geometry_graph import reason
+    monkeypatch.setattr(_geometry_assembly, "MAX_INSTANCES", limit)
+    c = etree.fromstring('<component><connections>'
+                         '<connection name="a" parent="pb"><parts><part name="pa"/></parts></connection>'
+                         '<connection name="b" parent="pa"><parts><part name="pb"/></parts></connection>'
+                         '</connections></component>')
+    with pytest.raises(GeometryError) as exc:
+        Frames(c).port("a")
+    assert reason(exc.value, "placement") == code
 
 
 def test_text_audit_states_its_verdict(tmp_path, monkeypatch, capsys):

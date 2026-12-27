@@ -18,6 +18,7 @@ from __future__ import annotations
 import json as _json
 import argparse
 import json
+import re
 import sqlite3
 import sys
 from pathlib import Path
@@ -529,6 +530,20 @@ def _reject_unknown_kind(con, kind: str) -> bool:
     return True
 
 
+def _reject_unknown_class(con, kind: str, klass: str | None) -> bool:
+    """True (and prints) if *klass* was given and no entity of *kind* has it: a misspelled
+    class read as "0 macro(s)", a zero about the name rather than about the game."""
+    if not klass:
+        return False
+    have = [r[0] for r in con.execute(
+        "SELECT DISTINCT klass FROM entities WHERE kind=? ORDER BY klass", (kind,)) if r[0]]
+    if klass in have:
+        return False
+    print(f"no {kind} has class {klass!r} — stored classes are: "
+          f"{', '.join(have) or '(none: this kind has no class)'}", file=sys.stderr)
+    return True
+
+
 def _reject_unknown_prop(con, kind: str, prop: str) -> bool:
     """True (and prints) if no entity of *kind* carries *prop*.
 
@@ -574,6 +589,26 @@ def _reject_unknown_prop(con, kind: str, prop: str) -> bool:
     return True
 
 
+def _repeated_element_note(con, kind: str, prop: str, klass: str | None) -> str | None:
+    """Who holds *prop* under a bracketed key, or None.
+
+    An element with same-named siblings is stored as `production[<name>].time`, so asking
+    for `production.time` counts only the entities that have one <production>."""
+    if "[" in prop:
+        return None    # the caller named one of the repeated elements
+    rows = con.execute(
+        "SELECT a.prop, a.entity_id FROM attrs a JOIN entities e ON e.id=a.entity_id "
+        "WHERE e.kind=? AND a.prop LIKE '%[%' AND a.prop LIKE ?"
+        + (" AND e.klass=?" if klass else ""),
+        (kind, "%." + prop.rsplit(".", 1)[-1], *([klass] if klass else []))).fetchall()
+    hits = [(p, ent) for p, ent in rows if re.sub(r"\[[^\]]*\]", "", p) == prop]
+    if not hits:
+        return None
+    return (f"NOT in this count: {len({ent for _p, ent in hits})} {kind}(s) hold it under a "
+            f"repeated element, stored with a bracketed key such as {hits[0][0]!r} "
+            f"({len(hits)} value(s))")
+
+
 def _prop_suggestions(con, kind: str, prop: str, limit: int = 3) -> list[str]:
     """Stored props for *kind* a caller plausibly meant. Store-derived, never a rule."""
     out: list[str] = []
@@ -583,6 +618,11 @@ def _prop_suggestions(con, kind: str, prop: str, limit: int = 3) -> list[str]:
                     "WHERE e.kind=? AND a.prop=? LIMIT 1", (kind, cand)).fetchone()
     if r is not None:
         out.append(cand)
+    # The same key in another case is the closest guess, so it comes before keys that
+    # merely end alike (`Hull.Max` suggested `cargo.max` and never `hull.max`).
+    out += [p for (p,) in con.execute(
+        "SELECT DISTINCT a.prop FROM attrs a JOIN entities e ON e.id=a.entity_id "
+        "WHERE e.kind=? AND a.prop = ? COLLATE NOCASE", (kind, prop)) if p not in out]
     # last-segment match catches the other half of the guesses (`max` for `hull.max`)
     tail = prop.rsplit(".", 1)[-1]
     for (p,) in con.execute(
@@ -651,7 +691,7 @@ def _sql_limit(limit: int) -> int:
 
 
 def _cmd_ls(con, args) -> int:
-    if _reject_unknown_kind(con, args.kind):
+    if _reject_unknown_kind(con, args.kind) or _reject_unknown_class(con, args.kind, args.klass):
         return 2
     q = "SELECT id, name, klass, vpath, origin, chain FROM entities WHERE kind=?"
     params: list = [args.kind]
@@ -843,7 +883,7 @@ def _cmd_show(con, args) -> int:
 def _cmd_attr(con, args) -> int:
     # Both arguments can be individually plausible while the PAIR matches nothing.
     # Without these, `attr zzznotakind hull.max` printed "0 value(s)" and exited 0.
-    if _reject_unknown_kind(con, args.kind):
+    if _reject_unknown_kind(con, args.kind) or _reject_unknown_class(con, args.kind, args.klass):
         return 2
     if _reject_unknown_prop(con, args.kind, args.prop):
         return 1
@@ -865,6 +905,9 @@ def _cmd_attr(con, args) -> int:
         mod = "" if r["chain"] is None else f"  ← {r['origin']}"
         print(f"{r['name']:<44} {r['value']:>14}{mod}")
     print(f"\n{_count_line(len(rows), total, f'value(s) for {args.prop}')}  ·  {_ADVISORY}")
+    repeated = _repeated_element_note(con, args.kind, args.prop, args.klass)
+    if repeated:
+        print(repeated)
     return 0
 
 
@@ -968,19 +1011,22 @@ def _reject_unknown_origin(con, folder: str) -> bool:
 
     Origins are trivially enumerable (base 294,940 / vro 62,673 / ... on this store),
     so there is no excuse for guessing at one.
+
+    A mod the store merged is a real name even when no stored value is its own: one that
+    only removes nodes, or only patches files the store does not index.
     """
-    have = [r[0] for r in con.execute(
-        "SELECT DISTINCT origin FROM attrs ORDER BY origin").fetchall() if r[0]]
-    if folder in have:
+    have = [r[0] for r in con.execute("SELECT origin, COUNT(*) FROM attrs GROUP BY origin "
+                                      "ORDER BY 2 DESC, 1").fetchall() if r[0]]
+    if folder in have or con.execute("SELECT 1 FROM mods WHERE folder=?", (folder,)).fetchone():
         return False
-    print(f"{folder!r} is not a stored origin, so '0 values won' would be a "
-          f"statement about the NAME, not about the mod.", file=sys.stderr)
+    print(f"{folder!r} is neither a stored origin nor an active mod, so '0 values won' would "
+          f"be a statement about the NAME, not about the mod.", file=sys.stderr)
     near = [o for o in have if folder.lower() in o.lower() or o.lower() in folder.lower()]
     if near:
         print("  did you mean: " + ", ".join(sorted(near)[:8]), file=sys.stderr)
     else:
         print(f"  {len(have)} stored origin(s); the largest are: "
-              + ", ".join(sorted(have)[:8]), file=sys.stderr)
+              + ", ".join(have[:8]), file=sys.stderr)
     return True
 
 
@@ -999,6 +1045,18 @@ def _cmd_diff_mod(con, args) -> int:
     # printing the LIMIT as if it were the total makes that number wrong, not
     # merely the list incomplete.
     print(f"\n{_count_line(len(rows), total, f'value(s) won by {args.folder}')}  ·  {_ADVISORY}")
+    # A removal is not a value, so it is in no row above.
+    n_removed = con.execute("SELECT COUNT(*) FROM removed WHERE source=?",
+                            (args.folder,)).fetchone()[0]
+    removed = con.execute("SELECT vpath, node_path, op_line FROM removed WHERE source=? "
+                          "ORDER BY vpath, op_line, node_path LIMIT ?",
+                          (args.folder, _sql_limit(args.limit))).fetchall()
+    for r in removed:
+        print(f"removed {r['vpath']}  {r['node_path']}  (patch line {r['op_line']})")
+    print(_count_line(len(removed), n_removed, f"removal(s) by {args.folder}"))
+    if not total:
+        print("The store holds library entries, macros and components. Changes to md/, aiscripts/ "
+              "and t/ files are not recorded, so a mod that makes only those shows nothing here.")
     return 0
 
 
@@ -1024,6 +1082,10 @@ def _cmd_sql(con, args) -> int:
         return 0
     for r in rows:
         print("\t".join(tsv_cell(v) for v in r))
+    if not rows:
+        # On stderr, so the data stays empty for a pipe while a reader sees it ran.
+        print("0 row(s). Stored kinds, classes and property keys are case-sensitive in SQL.",
+              file=sys.stderr)
     return 0
 
 
@@ -1099,6 +1161,9 @@ def dlc_owned_vpath(vpath: str, sources: list[str], dlc_folders: set[str]) -> st
 
 
 def _cmd_dump(args) -> int:
+    # The spelling `_merge.build_effective` reads. The mod lookup below compares paths as
+    # text, so a backslash found the game's file but none of the mods that patch it.
+    args.vpath = args.vpath.replace("\\", "/").lstrip("/")
     cfg = _merge.Config(reference=Path(args.reference))
     mods = active_mods()
     # Not in the tree below, correctly -- and NAMED, or a value only that mod sets

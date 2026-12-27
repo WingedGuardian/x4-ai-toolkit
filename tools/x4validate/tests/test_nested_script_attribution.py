@@ -120,3 +120,17 @@ def test_target_present_but_FILE_missing_is_a_DISTINCT_reason(tmp_path):
     _vpath, reason = r.skips[0]
     assert "does not supply" in reason.lower(), reason
     assert "not installed" not in reason.lower(), "must not read as an absent mod"
+
+
+@pytest.mark.parametrize("target_doc, expected", [
+    ('<diff><add sel="/root"><allowed/></add></diff>', "as a <diff>"),
+    ("<root><unclosed></root>", "could not be read"),
+], ids=["a patch", "malformed"])
+def test_a_target_that_ships_the_file_is_never_said_not_to_supply_it(tmp_path, target_doc, expected):
+    """No merged script can be built from either, but the file is there: the reader must be
+    told what is wrong with it, not sent to look for a stale patch."""
+    cfg, dirs = _world(tmp_path, target_doc, '<add sel="/root"><allowed/></add>')
+    r = _xsd.validate_nested_scripts(tmp_path / "exts" / "patcher", cfg, dirs)
+    assert r.checked == 0 and len(r.skips) == 1
+    reason = r.skips[0][1]
+    assert "does not supply" not in reason and expected in reason, reason

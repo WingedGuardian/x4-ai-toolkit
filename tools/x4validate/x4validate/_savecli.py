@@ -378,6 +378,14 @@ def _resolve_mod(name: str) -> tuple[list[dict], list[dict]]:
     return [m for m in installed if key in (str(m.get("folder", "")).lower(), str(m.get("id", "")).lower())], installed
 
 
+def _say_model_note(mods, out) -> None:
+    """What the set of active mods rests on, e.g. a profile that could not be read: a mod switched
+    off there would then count as loaded, and hide a reference it should not resolve."""
+    note = _registry.model_note(mods)
+    if note:
+        print(f"note: {note}", file=out)
+
+
 def _cmd_check_without(path: Path, name: str, limit: int, out) -> int:
     """`x4save check --without MOD`: what would vanish from THIS save if MOD were removed (or switched off).
 
@@ -398,6 +406,7 @@ def _cmd_check_without(path: Path, name: str, limit: int, out) -> int:
               "clean save", file=out)
         return 3
     base_mods = _registry.mods("active")
+    _say_model_note(base_mods, out)
     without_mods = _registry.mods("active", without=(target["id"],))
     base_folders = {m["folder"] for m in base_mods}
     cascade = sorted(base_folders - {m["folder"] for m in without_mods} - {target["folder"]})
@@ -466,6 +475,7 @@ def cmd_check(path: Path, limit: int = 40, out=None, *, without: str | None = No
     # for the engine, and NAMED here so it is not mistaken for a missing mod (F139).
     _check.note_not_loaded(mods, "definition set: a mod the engine does not load", report)
     cfg = _merge.Config(overlays=[p for _, p in _effective.ordered_overlays(mods)])
+    _say_model_note(mods, out)      # after the ordering, which adds its own notes
     _effective.require_base_documents(cfg, "check save references")
     defs = _check.EntityDefs(cfg, report=report)
     print(f"building the definition set over base + {len(cfg.dlc_dirs())} DLC + "
@@ -594,7 +604,7 @@ def main(argv: list[str] | None = None) -> int:
     pn.add_argument("save", nargs="?", help="save name, e.g. save_016, or a path (default: newest)")
     pn.add_argument("--class", dest="classes", action="append", metavar="GLOB",
                     help="component class glob(s), comma-separated or repeated, case-insensitive "
-                         "(e.g. 'ship_*', turret, station)")
+                         "(e.g. 'ship_*', turret, station); @module = the station-module classes")
     pn.add_argument("--owner", dest="owners", action="append", metavar="GLOB",
                     help="owner faction glob(s) (e.g. xenon); matched against the inherited owner")
     pn.add_argument("--macro", dest="macros", action="append", metavar="GLOB",
@@ -616,7 +626,10 @@ def main(argv: list[str] | None = None) -> int:
         try:
             by = _savecensus.parse_by(args.by)
             parents = _savecensus.split_list(args.parent_classes)
-            _savecensus.expand_parent(parents or list(_savecensus.DEFAULT_PARENT))
+            _savecensus.expand_classes(parents or list(_savecensus.DEFAULT_PARENT))
+            classes = _savecensus.split_list(args.classes)
+            if classes:
+                _savecensus.expand_classes(classes, "--class")
             if args.limit < 0:
                 raise _savecensus.CensusArgumentError("--limit must be 0 (all) or more")
         except _savecensus.CensusArgumentError as exc:
@@ -636,13 +649,18 @@ def main(argv: list[str] | None = None) -> int:
             return cmd_vars(path, args.pattern)
         if args.cmd == "census":
             return _savecensus.cmd_census(
-                path, classes=_savecensus.split_list(args.classes), owners=_savecensus.split_list(args.owners),
+                path, classes=classes, owners=_savecensus.split_list(args.owners),
                 macros=_savecensus.split_list(args.macros), parent_classes=parents,
                 parent_anywhere=args.parent_anywhere, by=by, limit=args.limit, as_json=args.json)
         return cmd_check(path, limit=args.limit, without=args.without)
     except (SaveUnreadable, _effective.EmptyReference) as exc:
         # rc 2, never 0: a save that could not be read is a NON-ANSWER.
         print(f"error: {exc}", file=sys.stderr)
+        return 2
+    except MemoryError:
+        # Uncaught, it exits 1 like a real finding.
+        print("error: ran out of memory before finishing; this is not a result about the save. Close other "
+              "programs and run it again.", file=sys.stderr)
         return 2
 
 
