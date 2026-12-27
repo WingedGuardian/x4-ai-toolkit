@@ -5283,8 +5283,9 @@ class TestLinkNamesGitBashSpellsDifferently(unittest.TestCase):
         H._LINKS_UNRESOLVED[0] = H._LINKS_DISAGREE[0] = False     # asked directly, not through facts(), which resets
         H._LINK_RESOLVED[0] = H._LINK_PROBED[0] = 0
         landed = H.link_resolved(self.W + "/d ./refj/libraries/wares.xml", literal=True, refuse=False)
+        # realpath: `landed` is the long spelling, and the temp folder can be given by its short one (`RUNNER~1`).
         self.assertEqual(os.path.normcase(os.path.normpath(landed)),
-                         os.path.normcase(str(self.ref / "libraries" / "wares.xml")))
+                         os.path.normcase(os.path.join(os.path.realpath(self.ref), "libraries", "wares.xml")))
         self.assertFalse(H._LINKS_UNRESOLVED[0] or H._LINKS_DISAGREE[0])
 
     def test_RED_a_stream_suffix_leaves_the_folder_name_before_it_as_written(self):
