@@ -331,7 +331,10 @@ comparison exists.
 Whenever an automatic save load fails, x4run takes one screenshot of the recorded game's window and adds the
 outcome to the message: `screenshot: <path>`, or `screenshot not taken: <why>`. `x4run screenshot` takes one on
 demand. Both capture only the process the run record names (pid and start time must match), use Win32
-`PrintWindow` on the window's client area, and never focus, restore or send input to the window. Pictures go to
+`PrintWindow` on the window's client area, and never focus, restore or send input to the window. The capture runs
+in a hidden child process with a limit of 10 seconds, because Windows makes it wait for the game's own window. A
+game that stopped responding gives `screenshot not taken: the game window did not answer within 10 s`, and x4run
+goes on to close the game. Pictures go to
 `screenshots/<run_id>/` in the x4run state folder, never overwrite each other, and only the last 10 runs keep
 theirs; older folders go to the Recycle Bin.
 

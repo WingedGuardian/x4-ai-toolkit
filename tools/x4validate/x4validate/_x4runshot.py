@@ -13,21 +13,32 @@ What it can answer, and what it cannot:
   minimized   the window is minimized; it is never restored to take a picture
   unavailable no unique visible game window for the recorded process, or a Win32 call failed (the reason says which)
 
+`PrintWindow` waits for the game's own window thread, without a limit of its own: a game that stopped responding would
+hold x4run here for good, with the game open and its queue turn kept. So `capture` does all window work in a hidden
+child process and kills it after `CAPTURE_LIMIT_S`; a thread could not be stopped. The child checks the process
+identity again itself, and hands the picture back as the file it wrote.
+
 Screenshots live in the run's own folder under the x4run state folder (`screenshots/<run_id>/`). The last
 `KEEP_RUNS` runs keep theirs; older runs' screenshot folders go to the Recycle Bin, never deleted outright.
 """
 from __future__ import annotations
 
 import ctypes
+import json
 import os
 import struct
+import subprocess
+import sys
+import tempfile
 import zlib
 from datetime import datetime, timezone
 from pathlib import Path
+from types import SimpleNamespace
 
 KEEP_RUNS = 10
 PW_CLIENTONLY, PW_RENDERFULLCONTENT = 0x1, 0x2
 FOLDER = "screenshots"
+CAPTURE_LIMIT_S = 10.0          # for the whole child: start, identity check, picture and PNG
 
 
 class ShotUnavailable(ValueError):
@@ -185,26 +196,71 @@ def prune(state_dir, *, keep=KEEP_RUNS, recycle=None):
     return {str(p): recycle(p) for p in runs[keep:]}
 
 
-def capture(process, state_dir, run_id, label, *, window=find_window, grabber=grab, recycle=None):
-    """Take one screenshot of the recorded game. Returns {"status", "path", "reason"}; never raises for the game's
-    state (a failure to capture is an answer, not an error), and never presents a blank frame as evidence."""
+def _unavailable(reason):
+    return {"status": "unavailable", "path": None, "reason": reason}
+
+
+def shoot(process, state_dir, run_id, label, *, window=find_window, grabber=grab):
+    """Take the picture in THIS process, which a game that stopped responding can block for good: only the child of
+    `capture` runs it. Returns {"status", "path", "reason"}."""
     try:
         row = window(process)
         if row.get("minimized"):
             return {"status": "minimized", "path": None, "reason": "the game window is minimized; not restored"}
         width, height = int(row["width"]), int(row["height"])
         if width <= 0 or height <= 0:
-            return {"status": "unavailable", "path": None, "reason": "the game window has no client area"}
+            return _unavailable("the game window has no client area")
         pixels = grabber(row["hwnd"], width, height)
         if is_blank(pixels):
             return {"status": "blank", "path": None,
                     "reason": "the capture returned a blank frame (this renderer path is not supported)"}
         path = _write_new(_run_folder(state_dir, run_id), label, png(pixels, width, height))
     except (ShotUnavailable, OSError, ValueError) as exc:
-        return {"status": "unavailable", "path": None, "reason": str(exc)}
+        return _unavailable(str(exc))
+    return {"status": "captured", "path": str(path), "reason": None}
+
+
+def _child_argv(request):
+    return [sys.executable, "-m", "x4validate._x4runshot", json.dumps(request)]
+
+
+def _shoot_in_child(process, state_dir, run_id, label):
+    """`shoot` in a hidden child process that is killed after `CAPTURE_LIMIT_S`."""
+    request = {"pid": int(process.pid), "path": str(process.path), "started": process.started,
+               "state_dir": os.path.abspath(state_dir), "run_id": run_id, "label": label}
+    # A file, not a pipe: reading a pipe could wait again for a child that is slow to die.
+    with tempfile.TemporaryFile() as out:
+        child = subprocess.Popen(_child_argv(request), stdin=subprocess.DEVNULL, stdout=out, stderr=out,
+                                 cwd=Path(__file__).resolve().parents[1],
+                                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        try:
+            child.wait(CAPTURE_LIMIT_S)
+        except subprocess.TimeoutExpired:
+            return _unavailable(f"the game window did not answer within {CAPTURE_LIMIT_S:g} s")
+        finally:
+            if child.poll() is None:
+                child.kill()
+        out.seek(0)
+        said = out.read().decode("utf-8", "replace").strip()
+    try:
+        shot = json.loads(said.splitlines()[-1])
+        return {key: shot[key] for key in ("status", "path", "reason")}
+    except (IndexError, ValueError, KeyError, TypeError):
+        return _unavailable(f"the capture process failed (exit {child.returncode}): {said[-500:] or 'no output'}")
+
+
+def capture(process, state_dir, run_id, label, *, shoot=_shoot_in_child, recycle=None):
+    """Take one screenshot of the recorded game. Returns {"status", "path", "reason"}; never raises for the game's
+    state (a failure to capture is an answer, not an error), never waits longer than `CAPTURE_LIMIT_S` for the game,
+    and never presents a blank frame as evidence."""
+    try:
+        result = shoot(process, state_dir, run_id, label)
+    except (OSError, ValueError) as exc:        # the child process could not be started
+        return _unavailable(str(exc))
+    if result["status"] != "captured":
+        return result
     pruned = prune(state_dir, recycle=recycle)
     failed = {k: v for k, v in pruned.items() if v}
-    result = {"status": "captured", "path": str(path), "reason": None}
     if failed:
         result["reason"] = "older screenshot folders could not be recycled: " + "; ".join(
             f"{k}: {v}" for k, v in failed.items())
@@ -216,3 +272,13 @@ def describe(shot):
     if shot["status"] == "captured":
         return f"screenshot: {shot['path']}" + (f" ({shot['reason']})" if shot.get("reason") else "")
     return f"screenshot not taken: {shot['reason']}"
+
+
+def _child_main(argument):
+    request = json.loads(argument)
+    process = SimpleNamespace(pid=request["pid"], path=request["path"], started=request["started"])
+    print(json.dumps(shoot(process, request["state_dir"], request["run_id"], request["label"])))
+
+
+if __name__ == "__main__":
+    _child_main(sys.argv[1])
