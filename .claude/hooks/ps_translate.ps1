@@ -575,7 +575,7 @@ function DateItems($row) {
     return [regex]::Replace($row[0], '\{(\d):([^{}]+)\}', {
         param($m)
         $i = 1 + [int]$m.Groups[1].Value; $f = $m.Groups[2].Value
-        $date = $f.Length -gt 1 -and $f -cmatch '[yMdHhmsf]' -and $f -cmatch '^(?![. ])(yy(yy)?|MM|dd|HH|hh|mm|ss|f{1,7}|[-_. ])+$'
+        $date = $f.Length -gt 1 -and $f -cmatch '[yMdHhmsf]' -and $f -cmatch '^(?![. ])(?>(yy(yy)?|MM|dd|HH|hh|mm|ss|f{1,7}|[-_. ])+)$'
         if ($date -and $i -lt $row.Count -and $row[$i] -cin $FRESH_VALUES) { '{' + $m.Groups[1].Value + '}' } else { $m.Value }
     }.GetNewClosure())
 }
@@ -602,11 +602,15 @@ function OneOrAll($vals) {
     $script:Guessed = $true
     return $vals[0]
 }
-# The same where only one can be written down (a folder to change to, text to run): several are UNKNOWN.
+# The same where only one can be written down (a folder to change to, text to run): several are UNKNOWN. Not when they
+# differ only in a fresh name being there or not: then it is the one with the name, so that `..` after it is followed.
 function OneOrUnknown($vals) {
     $v = @(OneOrAll $vals)
-    if ($v.Count -gt 1) { return (UVar 'PS_COMPUTED') }
-    return $v
+    if ($v.Count -le 1) { return $v }
+    if (@($v | ForEach-Object { ([string]$_).Replace('x4fresh', '') } | Select-Object -Unique).Count -eq 1) {
+        return ($v | Sort-Object { ([string]$_).Length } | Select-Object -Last 1)
+    }
+    return (UVar 'PS_COMPUTED')
 }
 
 # What Vals answers for an expression it does not evaluate.

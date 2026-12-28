@@ -98,6 +98,7 @@ REFUSED = {
     "a date format changed in a loop": "$f = '%Y'; foreach ($i in 1, 2) { $d = \"<base>\\$(Get-Date -UFormat $f)\"; Remove-Item -Recurse $d; $f = 'reference' }",
     "a date format set through the variable drive": "$f = '%Y'; Set-Item variable:f reference; Remove-Item -Recurse \"<base>\\$(Get-Date -UFormat $f)\"",
     "a list of days": "$n = 1, 2; Remove-Item -Recurse \"<base>\\$((Get-Date).AddDays($n).ToString('yyyy'))\"",
+    "a delete beside the dated folder it works in": "$d = (Get-Date).ToString('yyyyMMdd'); Set-Location \"<base>\\run-$d\"; Remove-Item -Recurse ..\\reference",
 }
 
 
@@ -150,6 +151,8 @@ ALLOWED = {
     "a date format with a quoted T": "$f = \"yyyy-MM-dd'T'HHmm\"; Remove-Item \"<safe>\\log-$(Get-Date -Format $f).txt\"",
     "the start of a random name": "Remove-Item \"<safe>\\$([IO.Path]::GetRandomFileName().Substring(0, 8))\" -Recurse",
     "a date format with a culture": "Remove-Item \"<safe>\\$((Get-Date).ToString('yyyyMMdd', [cultureinfo]::InvariantCulture)).log\"",
+    "a date in text that is run": "$d = (Get-Date).ToString('yyyyMMdd'); Invoke-Expression \"git tag v-$d\"",
+    "a dated folder it works in": "$d = (Get-Date).ToString('yyyyMMdd'); Set-Location \"<safe>\\run-$d\"; Remove-Item -Recurse .\\out",
 }
 
 
