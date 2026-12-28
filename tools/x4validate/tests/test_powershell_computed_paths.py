@@ -92,6 +92,12 @@ REFUSED = {
     "a year and the text before it replaced": "$p = \"<base>\\log-$(Get-Date -Format yyyy)\"; Remove-Item -Recurse ($p -replace 'log-2026', 'reference')",
     "the same with Replace": "$p = \"<base>\\log-$(Get-Date -Format yyyy)\"; $q = $p.Replace('log-2026', 'reference'); Remove-Item -Recurse $q",
     "a day's name replaced": "Remove-Item -Recurse \"<base>\\$((Get-Date -Format dddd) -replace 'Sunday', 'reference')\"",
+    "an extension taken off a folder before the date": "$p = \"<base>\\reference.old\\$(Get-Date -Format yyyy).old\"; Remove-Item -Recurse ($p -replace '\\.old', '')",
+    "a date that is not set yet": "if ($x) { $now = [DateTime]::Now }; Remove-Item -Recurse \"<base>\\$($now.ToString('yyyy'))\"",
+    "a date whose output is redirected": "Remove-Item -Recurse \"<base>\\$(Get-Date -Format yyyy > $null)\"",
+    "a date format changed in a loop": "$f = '%Y'; foreach ($i in 1, 2) { $d = \"<base>\\$(Get-Date -UFormat $f)\"; Remove-Item -Recurse $d; $f = 'reference' }",
+    "a date format set through the variable drive": "$f = '%Y'; Set-Item variable:f reference; Remove-Item -Recurse \"<base>\\$(Get-Date -UFormat $f)\"",
+    "a list of days": "$n = 1, 2; Remove-Item -Recurse \"<base>\\$((Get-Date).AddDays($n).ToString('yyyy'))\"",
 }
 
 
@@ -143,6 +149,7 @@ ALLOWED = {
     "one of two extensions on a dated name": "$p = \"<safe>\\log-$(Get-Date -Format yyyyMMdd).txt\"; Remove-Item ($p -replace '\\.(txt|log)$', '.old')",
     "a date format with a quoted T": "$f = \"yyyy-MM-dd'T'HHmm\"; Remove-Item \"<safe>\\log-$(Get-Date -Format $f).txt\"",
     "the start of a random name": "Remove-Item \"<safe>\\$([IO.Path]::GetRandomFileName().Substring(0, 8))\" -Recurse",
+    "a date format with a culture": "Remove-Item \"<safe>\\$((Get-Date).ToString('yyyyMMdd', [cultureinfo]::InvariantCulture)).log\"",
 }
 
 
