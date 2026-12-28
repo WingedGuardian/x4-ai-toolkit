@@ -93,9 +93,16 @@ def test_a_failed_recycle_step_gives_its_reason_and_the_state_of_the_folder(inst
     (dest / "tools" / "x4validate" / ".venv").mkdir(parents=True)
     (dest / "KNOWLEDGEBASE.md").write_text("kb\n", encoding="utf-8")
     (dest / "setup.sh").write_text("the old release's\n", encoding="utf-8")
+    # PowerShell 7 with colours on, as on the Linux runner: it cuts the text of a `throw` into short lines there.
+    script, step = src / "install.ps1", "function Recycle-BeforeCopy("
+    text = script.read_text(encoding="utf-8")
+    assert text.count(step) == 1
+    colours = "if ($PSVersionTable.PSVersion.Major -ge 7) { $PSStyle.OutputRendering = 'Ansi' }\n"
+    script.write_text(text.replace(step, colours + step), encoding="utf-8")
     r = _install(installer, tmp_path, dest, "--agent", "claude", source=src)
     said = " ".join((r.stdout + r.stderr).split())
-    assert r.returncode != 0, _ok(r)
+    assert r.returncode == 1, _ok(r)
+    assert "throw" not in said and "install.ps1:" not in said, said          # the message, not our source code
     assert "python.exe is held open" in said and "still the old version" in said and "run the same command again" in said, said
     assert (dest / "setup.sh").read_text(encoding="utf-8") == "the old release's\n"
 

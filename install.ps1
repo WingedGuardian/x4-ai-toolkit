@@ -1704,10 +1704,12 @@ function Recycle-CopyPrune($dest) {
 #: Before the copy, and says what a failure leaves behind. Mirror: recycle_before_copy in install.sh.
 function Recycle-BeforeCopy($dest) {
   try { Recycle-CopyPrune $dest } catch {
-    throw ($_.Exception.Message + "`n" +
-      "No toolkit file has been copied, so this folder is still the old version. A changed CLAUDE.md, AGENTS.md or`n" +
-      "KNOWLEDGEBASE.md may already be kept under the name given above. Another program may have a file open: close`n" +
-      "editors, terminals and agents that use this folder, then run the same command again. That is safe.")
+    # Printed, not thrown: PowerShell 7 wraps a thrown text and shows it inside a listing of this script.
+    Write-Host ('ERROR: ' + $_.Exception.Message) -ForegroundColor Red
+    Write-Host '  No toolkit file has been copied, so this folder is still the old version. A changed CLAUDE.md, AGENTS.md or' -ForegroundColor Red
+    Write-Host '  KNOWLEDGEBASE.md may already be kept under the name given above. Another program may have a file open: close' -ForegroundColor Red
+    Write-Host '  editors, terminals and agents that use this folder, then run the same command again. That is safe.' -ForegroundColor Red
+    exit 1
   }
 }
 
