@@ -87,11 +87,21 @@
         ]
       },
       {
-        "matcher": "Bash|PowerShell|Monitor|Edit|Write|NotebookEdit|mcp__.*",
+        "matcher": "Bash|PowerShell|Edit|Write|NotebookEdit|mcp__.*",
         "hooks": [
           {
             "type": "command",
             "command": "bash \"$CLAUDE_PROJECT_DIR/.claude/hooks/save-sentinel.sh\"",
+            "timeout": 30
+          }
+        ]
+      },
+      {
+        "matcher": "Monitor",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash \"${CLAUDE_PROJECT_DIR}/.claude/hooks/save-sentinel.sh\"",
             "timeout": 30
           }
         ]

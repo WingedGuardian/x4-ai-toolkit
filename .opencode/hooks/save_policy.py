@@ -313,6 +313,13 @@ def opaque_save_remedy(rows, extensions):
             "Copying a file INTO the save folder, or a known tool's save change, keeps its own verdict.")
 
 
+#: The two answers of the vendored save store that only mean "not in time" (tests/test_save_store_busy.py).
+STORE_BUSY = "preservation/policy failed: preservation/cache lock is busy"
+STORE_OUT_OF_TIME = "preservation/policy failed: preservation deadline reached"
+STORE_RETRY = (". The save backup did not finish in time, possibly because another one was running. This call did not run "
+               "and changed no save. It is safe to retry the same command unchanged.")
+
+
 def enforce(root, roots, evidence, action, backend, *, transcript="", preview=False, deadline=None,
             local_restrictions=(), helper=False):
     """backend(save_only) returns a v1 Result after all Bash/local rules ran."""
@@ -341,8 +348,21 @@ def enforce(root, roots, evidence, action, backend, *, transcript="", preview=Fa
                 result = replace(result, decision="deny", evaluation="partial", preservation="failed",
                                  reason="save scope refused: " + plan.unresolved)
             return dispatch.Evaluation(result, plan)
-        dispatcher = dispatch.Dispatcher(root, profile, evaluate, local_restrictions)
+        evaluated = []
+
+        def evaluate_once(request):
+            if not evaluated:
+                evaluated.append(evaluate(request))
+            return evaluated[0]
+        dispatcher = dispatch.Dispatcher(root, profile, evaluate_once, local_restrictions)
         outcome = dispatcher.pre(action, transcript, deadline, preserve=not preview)
+        # The store waits 5 s at most for another backup. Codex on Windows runs the guard twice at once for one call
+        # (agent/targets/codex/hooks.json.tmpl) and one refusal blocks it, so the second run keeps waiting while the
+        # call has time. It still makes its own backup; only the rules' answer is kept from the first attempt.
+        while outcome.result.reason == STORE_BUSY and deadline is not None and time.monotonic() < deadline:
+            outcome = dispatcher.pre(action, transcript, deadline, preserve=not preview)
+        if outcome.result.reason in (STORE_BUSY, STORE_OUT_OF_TIME):
+            outcome = replace(outcome, result=replace(outcome.result, reason=outcome.result.reason + STORE_RETRY))
         if not preview:
             core(root, "telemetry").Telemetry(root).record(action, "pre", outcome.result,
                                                           source="X4 profile bridge")
