@@ -11038,7 +11038,7 @@ class TestRound6FindExecAndCarriers(unittest.TestCase):
             H._ps_spent[0] = 0.0
             H._DEADLINE[0] = H._clock() + 1.0
             H.powershell_to_sh("Get-ChildItem round8-a-" + str(id(self)))
-            self.assertLessEqual(seen[-1], 1.0)
+            self.assertLessEqual(seen[-1], 1.001)      # `(t + 1.0) - t` can come out just above 1.0
             H._DEADLINE[0] = H._clock() - 1.0
             with self.assertRaises(H.AnalysisTimeout):
                 H.powershell_to_sh("Get-ChildItem round8-b-" + str(id(self)))
