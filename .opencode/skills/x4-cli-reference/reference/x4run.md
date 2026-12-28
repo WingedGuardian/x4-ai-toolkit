@@ -88,18 +88,22 @@ exit: 0 done; 2 refused before any launch call, nothing started (safe to retry);
 ## `x4run stop`
 
 ```text
-usage: x4run stop [-h] [--hold SECONDS]
+usage: x4run stop [-h] [--hold SECONDS] [--close-play-session]
 
 Close the game named by the run record: a window-close request, then, only if that same process is
-still there, a terminate request. Only the recorded process is ever touched. With no record it
-reads the X4.exe list: none running exits 0, any running exits 1 (close it by hand), a failed read
-exits 2.
+still there, a terminate request. Only the recorded process is ever touched. A game started with
+`x4run play` that may still be running is refused (exit 2) unless --close-play-session is given.
+With no record it reads the X4.exe list: none running exits 0, any running exits 1 (close it by
+hand), a failed read exits 2.
 
 options:
-  -h, --help      show this help message and exit
-  --hold SECONDS  extra seconds to wait before the terminate request (default 0: the terminate
-                  comes 60 s after the window-close request, which cuts short a crash dump in
-                  progress; use >= 600 when a dump writer such as procdump is attached)
+  -h, --help            show this help message and exit
+  --hold SECONDS        extra seconds to wait before the terminate request (default 0: the
+                        terminate comes 60 s after the window-close request, which cuts short a
+                        crash dump in progress; use >= 600 when a dump writer such as procdump is
+                        attached)
+  --close-play-session  also close a game the USER is playing (started with `x4run play`): unsaved
+                        progress is lost, so use it only when the user asked for it
 ```
 
 ## `x4run play`

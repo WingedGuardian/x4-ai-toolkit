@@ -142,6 +142,56 @@ def test_a_failed_restore_after_a_failed_run_reports_both(demo, monkeypatch, cap
     assert "NOT restored" in err and "x4run context recover" in err
 
 
+def _marker_appears_while_waiting(monkeypatch, store, content):
+    """Another run's marker is written after this run reserved its deployment and before its turn."""
+    turn = _x4runqueue.shared_turn
+    seen = []
+
+    @contextmanager
+    def shared_turn(*args, deployment, **kwargs):
+        try:
+            with turn(*args, deployment=deployment, **kwargs) as given:
+                write(store.folder / "test-context.json", content)
+                yield given
+        except AssertionError:
+            pass                            # the fixture's own check that nothing stays active; `seen` replaces it
+        finally:
+            seen.append(deployment.active)
+    monkeypatch.setattr(_x4runqueue, "shared_turn", shared_turn)
+    return seen
+
+
+def test_another_runs_marker_is_not_taken_for_this_runs_deployment(demo, monkeypatch, capsys):
+    game, store, args, _, _, current, _, _ = demo
+    foreign = b'{"owner": "another run"}'
+    seen = _marker_appears_while_waiting(monkeypatch, store, foreign)
+    assert _x4runcli.main(args, store=store, game_root=game) == 2
+    err = capsys.readouterr().err
+    assert "earlier temporary deployment still needs recovery" in err and "NOT restored" not in err
+    assert seen == [False] and current.read_bytes() == b"ordinary"
+    assert (store.folder / "test-context.json").read_bytes() == foreign
+
+
+def test_a_marker_that_cannot_be_read_counts_as_active(demo, monkeypatch):
+    game, store, args, *_ = demo
+    seen = _marker_appears_while_waiting(monkeypatch, store, b"{damaged")
+    assert _x4runcli.main(args, store=store, game_root=game) == 1
+    assert seen == [True]
+
+
+def test_a_staged_deployment_stays_active_when_its_marker_is_replaced(demo, monkeypatch):
+    game, store, args, _, _, current, _, _ = demo
+    deployment = _x4testdeploy.Deployment.from_file(args[args.index("--test-context") + 1], game, store.folder)
+    deployment.use_turn("this run", lambda: None)
+    deployment.stage()
+    own = deployment.marker.read_bytes()
+    deployment.marker.write_bytes(b'{"owner": "another run"}')
+    assert deployment.active and current.read_bytes() == b"temporary"
+    deployment.marker.write_bytes(own)
+    deployment.restore()
+    assert not deployment.active
+
+
 def test_recovery_finishes_an_interrupted_cleanable_deployment(demo, monkeypatch):
     game, store, args, journal, _, current, _, _ = demo
     _, front, manifest, *_ = args[-5:]

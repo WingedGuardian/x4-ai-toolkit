@@ -213,6 +213,21 @@ def _release_stale_turns(provider, owner, ledger, say):
                 f"stale-release rule ({done.get('why')})")
 
 
+#: A run record that exists and cannot be read. Never equal to another reading, so it always keeps the turn.
+_UNREADABLE = object()
+
+
+def _run_record(state_file):
+    """The run record at `state_file`, None when there is none, or `_UNREADABLE`."""
+    from . import _x4run
+    try:
+        return _x4run._state_from(json.loads(Path(state_file).read_bytes().decode("utf-8")))
+    except FileNotFoundError:
+        return None  # silent-ok: no record is the defined answer; anything unreadable is named below
+    except (OSError, ValueError, TypeError):
+        return _UNREADABLE  # silent-ok: the caller keeps the turn for a record it cannot read
+
+
 @contextmanager
 def shared_turn(approval, state_file, *, say, sleep, deployment=None, recovery=False):
     configured, required_ledger = configured_provider(Path(state_file).parent)
@@ -291,6 +306,7 @@ def shared_turn(approval, state_file, *, say, sleep, deployment=None, recovery=F
     if deployment is not None and not recovery:
         deployment.reserve(owner)
     claimed = False
+    earlier = _run_record(state_file)
     try:
         reason = "X4 temporary context recovery" if recovery else f"X4 {approval.mode} {approval.target}"
         ticket = provider.enqueue(owner, reason, os.getpid(), approval.desktop, approved_at=approval.recorded_at,
@@ -302,6 +318,7 @@ def shared_turn(approval, state_file, *, say, sleep, deployment=None, recovery=F
             turn = provider.take_turn(owner, path=ledger)
             if turn["turn"]:
                 claimed = True
+                earlier = _run_record(state_file)       # one that appeared during the wait is not this run's either
                 for slot in SLOTS:
                     provider.check(slot, owner, path=ledger)
                 provider.touch(owner, path=ledger)
@@ -344,7 +361,11 @@ def shared_turn(approval, state_file, *, say, sleep, deployment=None, recovery=F
             except Exception as exc:
                 say(f"could not verify cancelled X4 turn ownership for {owner}: {exc}")
             provider.dequeue(owner, path=ledger)
-        if claimed and not state_file.exists() and not (deployment is not None and deployment.active):
+        # A new or changed record means this run's game may still be running. An unchanged one was there before
+        # this run and says nothing about it: keeping the turn for it would block every session for nothing.
+        record = _run_record(state_file)
+        unfinished = record is _UNREADABLE or (record is not None and record != earlier)
+        if claimed and not unfinished and not (deployment is not None and deployment.active):
             for slot in reversed(SLOTS):
                 provider.release(slot, owner, path=ledger)
         elif claimed:

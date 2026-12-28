@@ -19,7 +19,8 @@ x4run status                      the recorded run (if any) and the live X4.exe 
 x4run run --approved-by WHO --exclusive-launch --mode MODE --target WHAT --desktop main [--no-ready-check] -- COMMAND...
 x4run play --approved-by WHO --exclusive-launch --desktop main
                                   start X4 through the queue for the user to play; returns at once, never closes it
-x4run stop                        close the recorded game (the recovery path after a crash)
+x4run stop [--close-play-session] close the recorded game (the recovery path after a crash); a game the user is
+                                  playing only with the flag
 x4run forget                      remove the run record, only after a read shows no X4.exe running
 x4run screenshot                  a PNG of the recorded game's window; no focus change, no input
 ```
@@ -45,7 +46,8 @@ A nonzero exit code of YOUR command is reported but is not a driver error.
 
 `stop`: `0` once the recorded game closed (even if other `X4.exe` are listed as still
 running: those are not the driver's and it never touches them), `1` not confirmed closed,
-`2` a record it cannot read. `stop` and `forget` with NO record make one live read: none
+`2` a record it cannot read, or a play session's game that may still be running (without
+`--close-play-session`). `stop` and `forget` with NO record make one live read: none
 running is `0` ("nothing to stop/forget"), any `X4.exe` running is `1` ("nothing recorded
 here; X4.exe is running: close it by hand, or use the checkout/host that started it"), and a
 failed read prints `unknown` and is `2`.
@@ -229,8 +231,10 @@ itself; `x4run play` is the way to do it.
 `play` takes the same approval record and queue turn as `run`, starts X4 through Steam the same
 way, records the game and **returns at once**. It never closes the game and nothing waits for
 it, so closing the agent changes nothing. While the game runs, every other `x4run` launch
-refuses (`X4.exe` is running) and the queue holds other launchers back (it counts a running
-`X4.exe` as busy).
+refuses (`X4.exe` is running), `x4run stop` refuses to close the game unless `--close-play-session` is given (it
+would lose the user's unsaved progress), and the queue holds other launchers back (it counts a running
+`X4.exe` as busy). Like `run`, `play` refuses (exit `2`) before it joins the queue when an earlier test run left its
+record behind.
 
 After the user closes the game:
 
@@ -246,6 +250,9 @@ After the user closes the game:
   `bind_play`, or a handover that fails, never fails the session: the turn then frees under the
   queue's ordinary quiet period (30 minutes in the shared queue program). Test runs never hand
   their turn over, because they may still have to restore something after the game closes.
+* **When nothing was started:** `run` and `play` give the queue turn back. They keep it only when the run record is new
+  or changed since they got the turn, when the record cannot be read, or when their own temporary test files may
+  still be live.
 
 Saves are neither backed up nor compared: play changes them on purpose. A user who starts X4
 from Steam directly is not affected by any of this: the hooks govern agents only.
@@ -259,7 +266,7 @@ slot first, best in a separate test profile so the player's own profile is never
 from one profile loads in another, and whether a higher slot loads by any route, are not yet measured. The installed toolkit helper needs the startup save-load capability,
 and the configured X4 profile must have a numeric personal-folder ID. The driver passes that profile to Steam and checks
 the actual process arguments before sending the request. It accepts one disk file
-matching the slot and checks its bytes against the verified save receipt.
+matching the slot (`save_NNN.xml.gz`, or an uncompressed `save_NNN.xml`, which no run has loaded yet) and checks its bytes against the verified save receipt.
 
 Before anything starts, x4run also reads the save's header and compares every extension it requires (its current
 `<patches>`) with what the engine will load: the profile's enabled mods with their dependencies resolved, plus the
@@ -281,7 +288,10 @@ When the main menu never becomes usable, the timeout says what the helper saw. A
 title and buttons, from the game's own text (for example `the start menu is behind a dialog: OptionsMenu
 'firstgame', "Welcome to X4: Foundations!" [OK]`). A question page, another open menu, a running menu
 transition, or a page other than the main page is named the same way. Every list the helper reports is kept in the
-run journal (`startup-loads/<run>/blocking.jsonl`). x4run never answers a dialog. Answer it in the game, or
+run journal (`startup-loads/<run>/blocking.jsonl`). x4run asks the helper every quarter second at first, then less
+often: the helper answers at most 128 requests at the start menu, and they have to last for the whole
+`--ready-timeout`. With the default 300 s, a dialog you answer late is noticed within about 9 seconds, with a longer
+timeout correspondingly later. x4run never answers a dialog. Answer it in the game, or
 start the test profile once by hand so it stops appearing. A dialog the game draws outside its UI scripts cannot
 be read this way. The helper then never answers at all, and the message says `the helper never answered on the
 startup pipe` and names the startup exchange that failed. A reply that fails its checks (another helper build,
@@ -338,7 +348,10 @@ comparison exists.
 Whenever an automatic save load fails, x4run takes one screenshot of the recorded game's window and adds the
 outcome to the message: `screenshot: <path>`, or `screenshot not taken: <why>`. `x4run screenshot` takes one on
 demand. Both capture only the process the run record names (pid and start time must match), use Win32
-`PrintWindow` on the window's client area, and never focus, restore or send input to the window. Pictures go to
+`PrintWindow` on the window's client area, and never focus, restore or send input to the window. The capture runs
+in a hidden child process with a limit of 10 seconds, because Windows makes it wait for the game's own window. A
+game that stopped responding gives `screenshot not taken: the game window did not answer within 10 s`, and x4run
+goes on to close the game. Pictures go to
 `screenshots/<run_id>/` in the x4run state folder, never overwrite each other, and only the last 10 runs keep
 theirs; older folders go to the Recycle Bin.
 

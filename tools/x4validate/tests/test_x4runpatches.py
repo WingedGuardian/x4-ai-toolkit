@@ -41,6 +41,21 @@ def test_only_the_current_patches_are_required_not_the_history(tmp_path):
     assert patches.required(save) == [("a", "1"), ("b", "2")]
 
 
+def test_an_uncompressed_save_is_read_like_a_compressed_one(tmp_path):
+    packed = _save(tmp_path / "save_001.xml.gz", [("a", "1")])
+    plain = tmp_path / "save_002.xml"
+    plain.write_bytes(gzip.decompress(packed.read_bytes()))
+    assert patches.required(plain) == patches.required(packed) == [("a", "1")]
+
+
+def test_an_uncompressed_file_that_is_not_a_save_refuses_with_the_true_reason(tmp_path):
+    save = tmp_path / "save_001.xml"
+    save.write_bytes(b"fixture save")
+    with pytest.raises(patches.PatchesRefused, match="no </info>.*not an X4 savegame") as caught:
+        patches.required(save)
+    assert "gzip" not in str(caught.value)
+
+
 def test_a_header_without_patches_refuses_instead_of_passing(tmp_path):
     save = tmp_path / "save_001.xml.gz"
     save.write_bytes(gzip.compress(b'<?xml version="1.0"?><savegame><info><save name="t"/></info><universe/></savegame>'))
