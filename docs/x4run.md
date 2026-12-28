@@ -4,7 +4,8 @@
 > 2026-12-05: load a named save, confirm the world runs, run a check, close), after one
 > menu-only measuring run on 2026-11-25; see "Measured" below. It is a handful of runs on one
 > machine. `--mode new-game` and the terminate fallback have never run, so treat their results as
-> unverified. Tests fake Steam and X4 process operations. Every launch needs its own approval.
+> unverified. Tests fake Steam and X4 process operations. Every launch needs its own approval; one rerun after a fast,
+> harmless failure whose cause is fixed is covered by it.
 
 `x4run` is a command line (`x4validate/_x4run.py` holds the logic, `_x4runcli.py` the command
 line) that is meant to run one whole cycle without a person at the keyboard: ask Steam to
@@ -342,7 +343,7 @@ that was already on is left alone. Just before the close, x4run stops the SETA i
 end it anyway. Every step is journaled in `startup-loads/<run>/seta.jsonl`.
 
 Limits: needs the composed automation helper (the startup save-load capability already does). MEASURED
-2026-12-05 (one approved run, one save): game time went from 1.00 to 5.99 times real time, stayed on through a
+2026-12-05 (one save): game time went from 1.00 to 5.99 times real time, stayed on through a
 pause and unpause (6.00 after), and the stop turned it off; two runs on 2026-12-06 measured 6.01 and 5.92. The ramp-up time and whether results are the same with
 and without SETA are NOT measured. Do not use a SETA run for combat or balance conclusions until a with/without
 comparison exists.

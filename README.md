@@ -42,7 +42,7 @@ Every agent gets the same knowledge and tools. What differs is how much of the t
 |---|---|---|---|---|
 | Instructions | `CLAUDE.md` | `AGENTS.md` | `AGENTS.md` + `.opencode/X4-OPENCODE.md` | `AGENTS.md` (`--agent generic`) |
 | Skills | `.claude/skills/` (+ two subagents) | `.agents/skills/` | `.opencode/skills/` | `.agents/skills/` |
-| Command + file guards | hooks on Bash, PowerShell, Edit, Write, NotebookEdit; a guard that crashes **asks** | hooks, **only after you review them in `/hooks`** (silently off otherwise); a crash is turned into a deny unless the interpreter cannot start; seven disclosed gaps, listed under Setup | a plugin plus deny rules, **read from OpenCode's docs and source, not measured**; CLI only | **none**, until an adapter passes `x4guard conformance` (see [`ADAPTING.md`](ADAPTING.md)) |
+| Command + file guards | hooks on Bash, PowerShell, Monitor, Edit, Write, NotebookEdit; a guard that crashes **asks** | hooks, **only after you review them in `/hooks`** (silently off otherwise); a crash is turned into a deny unless the interpreter cannot start; seven disclosed gaps, listed under Setup | a plugin plus deny rules, **read from OpenCode's docs and source, not measured**; CLI only | **none**, until an adapter passes `x4guard conformance` (see [`ADAPTING.md`](ADAPTING.md)) |
 | OS-level lock on `reference/` (`x4refguard`, once applied) | yes | yes | yes | yes |
 | How to check it is live | `python scripts/x4doctor.py` | the `X4 GUARDS LIVE (codex hooks v1)` session banner + `x4doctor --agent codex` | the `X4 GUARDS LIVE` system-prompt line + `x4doctor --agent opencode` | -- |
 
@@ -296,8 +296,8 @@ not a compatibility or functionality verdict. See [equipment coverage and limits
 close the game again, verifying that no `X4.exe` is left. It is tested with a scripted stand-in
 for the process runner. **Only `--mode load-save` has run against the real game end to end** (two passing runs
 on one machine, 2026-12-05: load a named save, confirm the world runs, run a check, close with the world loaded).
-Other modes and the terminate fallback have never run, so treat their results as unverified. Every launch needs
-the user's approval of that specific run; the driver records the approval but cannot grant it. See
+Menu-only ran once, with an earlier version. `--mode new-game` and the terminate fallback have never run, so treat their results as unverified. Every launch needs
+the user's approval of that specific run (one rerun after a fast, harmless failure whose cause is fixed is covered by it); the driver records the approval but cannot grant it. See
 [the x4run guide](https://github.com/WingedGuardian/x4-ai-toolkit/blob/master/docs/x4run.md) for the commands, exit codes, recovery steps and what is
 measured versus unmeasured.
 
@@ -361,7 +361,7 @@ in `.agents/skills/` and for OpenCode in `.opencode/skills/`; ask for one by nam
   out keeps its refusal. Name only a folder you created: the guard recognises the game's own
   folders by name, location and Egosoft `.sig` files, not by asking the game. The placement
   rules and an example are in `x4-paths.env.example`.
-  They cover every tool that can change a file: Bash, **PowerShell** (parsed by PowerShell's
+  They cover every tool that can change a file: Bash, Claude Code's Monitor, **PowerShell** (parsed by PowerShell's
   own parser and judged by the same rules as Bash — it needs `pwsh` or Windows PowerShell,
   and asks rather than guesses without one), Edit, Write and NotebookEdit.
 - **Auto-backup** — every edited file is copied to `.claude\backups\` with an audit log.
@@ -710,6 +710,7 @@ possible and overridable (`--game`, `--profile`, `--toolkit`, `--mods`, `--refer
 > `KNOWLEDGEBASE.md` is independently retained before replacement; local notes,
 > `x4-paths.env` and `.claude/settings.local.json` stay in place; a path you set there is kept unless you name another.
 > A `README.md`, `LICENSE` or `.gitignore` of your own (one no toolkit release shipped) is kept and named.
+> If your `.gitignore` is kept, add the lines the installer prints.
 >
 > **Upgrading from 3.x: an edited `CLAUDE.md` is kept on disk, but no longer loaded.** If your
 > `CLAUDE.md` is not one the toolkit ever shipped (it is compared, by hash, with the `CLAUDE.md`
@@ -838,7 +839,9 @@ otherwise:
    game folder or another X4 folder, `git clean` with `-x`, `-X` or `-d` and
    `git reset --hard` are denied with a reason. Naming the folder (`git -C "<folder>" ...`)
    asks you first.
-4. **New tools, MCP tools and subagent controls are allowed.** Their names are logged to
+4. **New tools, MCP tools and subagent controls are allowed**, unless a tool that is not an MCP tool carries
+   a shell command or a patch: that is checked like the known ones. After a call, only `Bash` and
+   `apply_patch` are checked for lost saves. Names of new tools are logged to
    `.codex/x4-unknown-tools.log`. A subagent's own shell commands are still checked.
 5. **The `.codex/rules` fallback is narrow.** It matches command prefixes only, so it
    repeats just two of the command guard's rules: `git add -A` / `--all` / `.` (blocked) and
@@ -909,7 +912,8 @@ in-game test cycle.
 ## Important: game data & keys
 
 - **This toolkit ships no Egosoft content.** You unpack your own `reference\` from your own copy
-  with XRCatTool. `reference\`, `.cat`, `.dat`, saves, and `debug.txt` are all gitignored.
+  with XRCatTool. `reference\`, `.cat`, `.dat`, saves, and `debug.txt` are
+  ignored by the toolkit's own `.gitignore`; if you kept yours, add the lines the installer printed.
 - **Nexus access uses your own free API key** (`X4_NEXUS_KEY` env var). No key is bundled; never
   commit or share one.
 

@@ -252,7 +252,7 @@ def test_run_says_plainly_how_little_it_has_been_run(tmp_path, capsys):
     fake, store = _world(tmp_path)
     _main(fake, store, _run_argv("--no-ready-check"))
     out = capsys.readouterr().out
-    assert "other modes and the terminate fallback never have; treat their results as unverified" in out
+    assert "--mode new-game and the terminate fallback never have; treat their results as unverified" in out
 
 
 def test_an_injected_probe_is_used_instead_of_the_stub(tmp_path):
