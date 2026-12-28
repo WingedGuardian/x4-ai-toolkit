@@ -11736,6 +11736,31 @@ class TestX4StartsOnlyThroughTheQueue(unittest.TestCase):
         self.assertTrue(H.x4_game_launch('echo \\" ; ./X4.exe'))
         self.assertTrue(H.x4_game_launch("echo it\\'s; ./X4.exe"))
 
+    def test_a_quote_in_a_comment_does_not_hide_a_launch_on_the_next_line(self):
+        for first in ("ls # don't", "git status # don't care", 'cd "$X4_GAME"  # the game\'s folder', 'echo ok # 5" gun'):
+            for launch in ("./X4.exe -skipintro", "steam -applaunch 392160"):
+                with self.subTest(first=first, launch=launch):
+                    self.assertTrue(H.x4_game_launch(first + "\n" + launch))
+        self.assertTrue(H.x4_game_launch("Get-ChildItem # don't\nStart-Process 'C:\\G\\X4.exe'", powershell=True))
+
+    def test_a_here_string_does_not_swallow_the_lines_after_it(self):
+        for first in ("wc -l <<< 'a'", "wc -l <<< abc", "wc -l <<<abc"):
+            with self.subTest(first=first):
+                self.assertTrue(H.x4_game_launch(first + "\n./X4.exe"))
+
+    def test_a_hash_that_starts_no_comment_hides_no_launch(self):
+        for text in ("echo ${#x}; ./X4.exe", "echo ${x/ #/}; ./X4.exe", "echo 'a # b'; ./X4.exe", 'echo "a # b"; ./X4.exe',
+                     "curl http://a/#x; ./X4.exe", "echo $# ; ./X4.exe", 'x="$(echo "a # b")"; ./X4.exe',
+                     # An apostrophe in a heredoc body: read as shell text it would turn the quoted # below into a comment.
+                     "cat > n.md <<'EOF'\ndon't\nEOF\necho 'a # b'; ./X4.exe"):
+            with self.subTest(text=text):
+                self.assertTrue(H.x4_game_launch(text))
+
+    def test_a_comment_after_a_read_only_command_is_no_launch(self):
+        for text in ("ls # don't", "git status # don't care\nls -la ./X4.exe", "wc -l <<< 'X4'\ntasklist"):
+            with self.subTest(text=text):
+                self.assertEqual(H.x4_game_launch(text), "")
+
     def test_a_heredoc_written_to_a_file_is_text_but_one_fed_to_python_is_code(self):
         written = "cat > note.md <<'EOF'\nsteam -applaunch 392160\nEOF"
         run = "python - <<'EOF'\nimport subprocess\nsubprocess.run(['steam', '-applaunch', '392160'])\nEOF"
