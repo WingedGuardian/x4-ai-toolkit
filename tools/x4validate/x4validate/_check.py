@@ -2326,6 +2326,9 @@ def check_file_existence(mod_dir: Path, config: _merge.Config, report: Report) -
             name = mac.get("name")
             if name in macro_index and name.lower() not in seen:
                 seen.add(name.lower())
+                # The index can point somewhere else than at the file being read.
+                if _resolve.read_indexed(macro_index, name) is None:
+                    _link(_resolve.missing_file("macro", name, macro_index), vpath, mac.sourceline or 0)
                 for comp in mac.xpath("component[@ref]")[:1]:
                     for msg in _resolve._component_link(name, comp.get("ref"), component_index):
                         _link(msg, vpath, comp.sourceline or 0)
