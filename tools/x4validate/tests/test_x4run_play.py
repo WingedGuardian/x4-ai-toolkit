@@ -8,6 +8,7 @@ Driven entirely by the scripted fake (`FakeSystem`): nothing here starts Steam o
 """
 from __future__ import annotations
 
+import io
 from contextlib import contextmanager
 from datetime import datetime
 from types import SimpleNamespace
@@ -182,6 +183,27 @@ def test_a_test_run_never_hands_its_turn_over(tmp_path, monkeypatch):
     fake.script_command(["python", "x.py"])
     _main(fake, store, RUN)
     assert not [e for e in events if e[0] == "bind"]
+
+
+@pytest.mark.parametrize("game", ["running", "unknown"])
+def test_play_refuses_a_running_game_before_it_joins_the_queue(tmp_path, monkeypatch, capsys, game):
+    """The queue would wait for that game to close and then start X4 by itself."""
+    fake, store, provider, events, ledger = _bind_world(tmp_path, monkeypatch)
+    provider.enqueue = lambda *a, **k: pytest.fail("joined the queue")
+    if game == "running":
+        fake.table.append(GAME)
+    else:
+        fake.fail_reads(30)
+    assert _main(fake, store, PLAY) == 2
+    assert "nothing was started" in capsys.readouterr().err and events == []
+
+
+def test_a_message_reaches_a_pipe_at_once(monkeypatch):
+    """A waiting launch prints why it waits; an agent reads it through a pipe while it still runs."""
+    raw = io.BytesIO()
+    monkeypatch.setattr("sys.stdout", io.TextIOWrapper(raw, encoding="utf-8"))
+    cli._Io(None).say("waiting")
+    assert raw.getvalue().strip() == b"waiting"
 
 
 def test_stop_refuses_to_close_the_game_the_user_is_playing(tmp_path, capsys):

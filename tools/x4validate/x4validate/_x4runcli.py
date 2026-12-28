@@ -60,6 +60,7 @@ from ._x4run import (
     forget,
     play,
     read_processes,
+    refuse_running_game,
     require_approval,
     run_cycle,
     state_folder,
@@ -311,7 +312,8 @@ class _Io:
         self._out = out
 
     def say(self, text: str = "") -> None:
-        print(text, file=self._out if self._out is not None else sys.stdout)
+        # Flushed: a launch can wait in the queue for hours, and a pipe would hide why until it ends.
+        print(text, file=self._out if self._out is not None else sys.stdout, flush=True)
 
     def err(self, text: str = "") -> None:
         print(text, file=self._out if self._out is not None else sys.stderr)
@@ -629,7 +631,9 @@ def _cmd_play(args, *, run, sleep, clock, game_root, store, io: _Io) -> int:
         return 2
     try:
         _refuse_unfinished(store)
-    except (UnfinishedRun, CorruptState, OSError) as exc:
+        # Not left to the queue, which would wait for that game to close and then start X4 on its own.
+        refuse_running_game(run, sleep)
+    except (UnfinishedRun, CorruptState, OSError, StartRefused) as exc:
         return _failure(exc, io)
     io.say(f"approval: by {approval.approved_by}; mode play; desktop {approval.desktop}; recorded_at "
            f"{approval.recorded_at}")

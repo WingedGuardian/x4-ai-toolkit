@@ -95,6 +95,24 @@ def test_a_first_launch_creates_the_queue_takes_a_turn_and_frees_it(tmp_path, mo
     assert owners() == [None, None]
 
 
+def test_the_environment_may_name_the_shipped_queue(tmp_path, monkeypatch):
+    _pin(monkeypatch, tmp_path, None)
+    expected = queue.configured_provider(tmp_path)
+    monkeypatch.setenv(queue.PROVIDER_ENV, str(queue.SHIPPED))
+    assert queue.configured_provider(tmp_path) == expected and expected[1] is not None
+
+
+@pytest.mark.parametrize("content", [b"", b"{not json", b"[]"])
+def test_a_damaged_ledger_refuses_and_names_the_file(tmp_path, monkeypatch, content):
+    _pin(monkeypatch, tmp_path, None)
+    ledger = tmp_path / queue.LEDGER_FILE
+    ledger.write_bytes(content)
+    with pytest.raises(ValueError, match="nothing was started") as refusal:
+        with _turn(tmp_path):
+            pytest.fail("ran without a queue")
+    assert str(ledger) in str(refusal.value) and ledger.read_bytes() == content
+
+
 def test_a_second_launch_waits_while_the_first_holds_the_turn(tmp_path, monkeypatch):
     class Waited(Exception):
         pass

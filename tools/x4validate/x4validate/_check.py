@@ -2058,8 +2058,8 @@ def _guarded_off_why(config: _merge.Config) -> str:
     the other mod's content, so an error would fail a correct compatibility patch."""
     if config.overlays:
         return " [the op's if= is false, so the engine does not apply it -- not a defect in this game]"
-    return (" [not judged: the op's if= is false here, but Tier A loads no other mod, so it may be "
-            "true in your game -- re-check with `--tier b`]")
+    return (" [not judged: the op's if= is false here, but this check loaded no other mod, so it may be "
+            "true in your game -- `--tier b` loads your active mods]")
 
 
 def check_references(mod_dir: Path, config: _merge.Config, report: Report) -> None:

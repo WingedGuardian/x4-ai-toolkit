@@ -152,7 +152,7 @@ def configured_provider(state_dir):
     env = os.getenv(PROVIDER_ENV)
     setting = _machine_setting(state_dir)
     if setting is None:
-        return (env, None) if env else _shipped_queue()
+        return (env, None) if env and not _same(env, SHIPPED) else _shipped_queue()
     if env is not None and not _same(env, setting["provider"]):
         raise ValueError(f"{PROVIDER_ENV}={env} differs from the machine's shared launch queue "
                          f"{setting['provider']}; nothing was started")
@@ -249,11 +249,17 @@ def shared_turn(approval, state_file, *, say, sleep, deployment=None, recovery=F
         raise ValueError(f"the launch queue resolves to ledger {ledger}, not the machine's shared ledger "
                          f"{required_ledger} (is SHARED_CLAIMS_LEDGER set?); a private queue is not the "
                          "queue, nothing was started")
-    if shipped and not ledger.exists():
-        ledger.parent.mkdir(parents=True, exist_ok=True)
-        _route(ledger.parent)
-    else:
-        _route(ledger)
+    try:
+        if shipped and not ledger.exists():
+            ledger.parent.mkdir(parents=True, exist_ok=True)
+            _route(ledger.parent)
+        else:
+            _route(ledger)
+        if shipped:
+            provider.Ledger(ledger)
+    except (OSError, ValueError) as exc:
+        raise ValueError(f"the launch queue's ledger {ledger} cannot be used ({exc}); nothing was started. If the "
+                         "file is damaged and no x4run launch is active, move it away and the next launch makes a new one") from exc
     # env-ok: a per-run handoff from the outer queue holder that started this process, not configuration
     outer = os.getenv(OWNER_ENV)
     if outer:
@@ -327,7 +333,8 @@ def shared_turn(approval, state_file, *, say, sleep, deployment=None, recovery=F
                 break
             if turn["waiting_for"] != previous:
                 previous = turn["waiting_for"]
-                say(f"X4 launch queue waiting for {previous}")
+                say(f"X4 launch queue waiting for {previous}. X4 starts by itself when the turn comes; "
+                    "stop this command to cancel")
             if str(turn["waiting_for"]).startswith("slot held") and waits % STALE_CHECK_EVERY == 0:
                 _release_stale_turns(provider, owner, ledger, say)
             waits += 1

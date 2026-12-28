@@ -33,7 +33,7 @@ x4run screenshot                  a PNG of the recorded game's window; no focus 
 * `0` the recorded game closed, the command ran, and the last read saw no `X4.exe` left.
 * `2` refused BEFORE any launch call: nothing was started, so it is safe to retry once the
   cause is fixed (an incomplete approval, a `--desktop` other than `main`, an `X4.exe`
-  already running, Steam not running, a failed preflight read, a run record in the way, a bad
+  already running when its turn comes, Steam not running, a failed preflight read, a run record in the way, a bad
   argument, the stubbed readiness probe, or a `steam.exe` that could not be started at all).
 * `1` everything else, in particular: a launch call was made and no game was recorded (a game
   may still appear or be running: read the output and check by hand), a game not confirmed
@@ -87,7 +87,8 @@ No launch happens inside a test, and the driver never retries a launch.
 
 ## What the driver does, in order
 
-1. **Preflight.** Refuses if an `X4.exe` is already running (the user may be playing), if
+1. **Preflight.** This comes after the wait in the launch queue: while any X4, Skyrim or VR program runs, `run` waits,
+   says what it waits for, and starts X4 when the turn comes; stop the command to cancel. Then it refuses if an `X4.exe` is already running (the user may be playing), if
    Steam is not running in the caller's Windows session, if a run record already
    exists, or if a process read fails. The folder must match Steam's Windows registration
    for X4 and be in the library under the running client. The system, game and state
@@ -160,8 +161,8 @@ when the file is unreadable, when `X4RUN_SHARED_CLAIMS` names a different
 provider, when the provider resolves to a different ledger (for example through
 `SHARED_CLAIMS_LEDGER`: a private queue is not the queue), or when a copy in the
 default state folder disagrees with one in a moved `$X4RUN_STATE_DIR`.
-A run that stages test files requires a toolkit installed outside the game folder and the default state folder;
-its journal lives outside the game and profile directories.
+Every `x4run run` needs the default state folder (no `$X4RUN_STATE_DIR`). A run that stages test files also needs a
+toolkit installed outside the game folder; its journal lives outside the game and profile directories.
 
 A test that changes something before the launch and must undo it afterwards
 (for example a temporary live helper) takes its own turn in the same queue first
@@ -235,10 +236,9 @@ itself; `x4run play` is the way to do it.
 
 `play` takes the same approval record and queue turn as `run`, starts X4 through Steam the same
 way, records the game and **returns at once**. It never closes the game and nothing waits for
-it, so closing the agent changes nothing. While the game runs, every other `x4run` launch
-refuses (`X4.exe` is running), `x4run stop` refuses to close the game unless `--close-play-session` is given (it
-would lose the user's unsaved progress), and the queue holds other launchers back (it counts a running
-`X4.exe` as busy). Like `run`, `play` refuses (exit `2`) before it joins the queue when an earlier test run left its
+it, so closing the agent changes nothing. `play` refuses at once while an `X4.exe` runs. While the game
+runs, `x4run run` waits in the queue, `x4run stop` refuses to close the game unless `--close-play-session` is given (it
+would lose the user's unsaved progress). Like `run`, `play` refuses (exit `2`) before it joins the queue when an earlier test run left its
 record behind.
 
 After the user closes the game:
@@ -380,9 +380,7 @@ measured with the staged helper in an approved run.
 Before sending the Steam launch request, x4run checks the save directory resolved by
 X4_PROFILE or X4_SAVES, including quick, auto, and manual saves. The configured save
 vault and run state must be on a local destination outside the game and profile. A toolkit installed in the
-game folder keeps its vault inside itself, as the guards do.
-Use the neutral harness save-store setting to select a separate vault for an in-game
-toolkit install. An unavailable folder, unverified backup, or concurrent change
+game folder keeps its vault inside itself, as the guards do, and needs no setting. An unavailable folder, unverified backup, or concurrent change
 refuses the launch.
 
 The durable receipt under the run-state folder identifies the verified save-store

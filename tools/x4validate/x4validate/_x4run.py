@@ -685,6 +685,27 @@ def _forward_steam(argv, *, timeout, **options):
         raise _SteamWaitError(str(exc)) from exc
 
 
+def refuse_running_game(run, sleep) -> None:
+    """Refuse a launch while an X4.exe runs, or while that cannot be told.
+
+    A failed read refuses (the third state is never "no game"). In particular a game process whose
+    path/start time the driver cannot read (an elevated X4 against a non-elevated driver) makes
+    every read fail, which refuses here: the safe direction.
+    """
+    try:
+        running = read_processes(run, name=_GAME_EXE, sleep=sleep)
+    except ProcessReadError as exc:
+        raise StartRefused(
+            f"the running processes could not be read, so whether {_GAME_EXE} is already "
+            f"running is unknown: {exc}. Refused: nothing was started and no run record was written.",
+            launch_attempted=False) from exc
+    if running:
+        pids = ", ".join(str(p.pid) for p in running)
+        raise StartRefused(
+            f"{_GAME_EXE} is already running (pid {pids}). Refused: nothing was started and no "
+            f"run record was written.", launch_attempted=False)
+
+
 def start(game_root: Path, approval: Approval | None, store: StateStore, *,
           run=subprocess.run, sleep=time.sleep, clock=time.monotonic,
           timeout_s: float = START_TIMEOUT_S, protect_saves: bool = False, profile_id: str | None = None,
@@ -734,20 +755,7 @@ def start(game_root: Path, approval: Approval | None, store: StateStore, *,
         argv += ["-personalfolderid", profile_id]
     own_exe = Path(game_root) / _GAME_EXE
 
-    # A failed read refuses the start (the third state is never "no game"). In particular a
-    # game process whose path/start time the driver cannot read (an elevated X4 against a
-    # non-elevated driver) makes every read fail, which refuses here: the safe direction.
-    try:
-        running = read_processes(run, name=_GAME_EXE, sleep=sleep)
-    except ProcessReadError as exc:
-        raise before_launch(
-            f"the running processes could not be read, so whether {_GAME_EXE} is already "
-            f"running is unknown: {exc}. Refused: nothing was started and no run record was written.") from exc
-    if running:
-        pids = ", ".join(str(p.pid) for p in running)
-        raise before_launch(
-            f"{_GAME_EXE} is already running (pid {pids}). Refused: nothing was started and no "
-            f"run record was written.")
+    refuse_running_game(run, sleep)
     # No X4.exe runs: a finished `x4run play` session's leftover record can go (user decision
     # 2026-12-04: play must not depend on the starting agent staying open).
     _settle_play_record(store, run, sleep, say)
