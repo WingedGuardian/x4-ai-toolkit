@@ -70,6 +70,31 @@ def test_a_registered_sub_macro_whose_file_is_missing_is_reported(tmp_path):
     assert found[0].vpath.endswith("my_ship_macro.xml")
 
 
+def _component_macro(name: str) -> str:
+    return f'<macros><macro name="{name}"><component ref="vanilla_shield"/></macro></macros>'
+
+
+@pytest.mark.parametrize("folder, severities", [(r"assets\typo", ["error"]), (r"assets\s", [])],
+                         ids=["wrong index path", "right index path"])
+@pytest.mark.parametrize("first", ["a", "z"])
+def test_a_wrong_index_path_is_reported_whichever_file_is_read_first(tmp_path, first, folder, severities):
+    """The storage macro's own file sorts before or after the ship's; the mod does ship it, elsewhere."""
+    name = f"{first}_storage_macro"
+    mod = _mod(tmp_path, name, register={name: rf"extensions\mod\{folder}\{name}"},
+               files={f"assets/s/{name}.xml": _component_macro(name)})
+    found = _file_findings(mod, _ref(tmp_path))
+    assert [f.severity for f in found] == severities, found
+    assert all(f"macro '{name}' registered but file missing" in f.message for f in found)
+
+
+def test_a_wrong_index_path_of_a_macro_that_nothing_attaches_is_reported(tmp_path):
+    mod = _mod(tmp_path, "vanilla_shield_macro",
+               register={"my_ship_macro": r"extensions\mod\assets\typo\my_ship_macro"})
+    found = _file_findings(mod, _ref(tmp_path))
+    assert len(found) == 1 and found[0].severity == "error" and found[0].vpath == "assets/s/my_ship_macro.xml", found
+    assert "macro 'my_ship_macro' registered but file missing" in found[0].message
+
+
 def test_an_unregistered_sub_macro_is_reported(tmp_path):
     ref = _ref(tmp_path)
     found = _file_findings(_mod(tmp_path, "nobody_registered_macro"), ref)
@@ -242,12 +267,17 @@ def test_a_sub_macro_in_a_patch_of_a_mod_that_is_not_active_is_info(tmp_path, mo
     assert [f.severity for f in found] == ["info"] and "inactive patch" in found[0].message
 
 
-def test_a_sub_macro_in_an_op_whose_guard_is_false_is_not_followed(tmp_path):
+def test_a_sub_macro_in_an_op_whose_guard_is_false_is_followed_only_when_the_mod_is_checked_alone(tmp_path):
+    """Alone, a guard on another mod is false whether or not that mod is installed, so the link is named, not judged."""
     ref = _ref(tmp_path)
+    other = tmp_path / "other_mod"
+    _w(other / "content.xml", '<content id="other_mod" name="o" version="1"/>')
     mod = _patch_mod(tmp_path, _ADD_CONNECTION.format("nobody_registered_macro"))
     rep = _check.Report()
     rep.guarded_off.add(("assets/v/vanilla_shield_macro.xml", 0))
-    assert _file_findings(mod, ref, rep) == []
+    assert _file_findings(mod, ref, rep, overlays=(other, mod)) == []
+    alone = _file_findings(mod, ref, rep)
+    assert [f.severity for f in alone] == ["info"] and "not judged" in alone[0].message
 
 
 # --- the engine ignores letter case in macro and component names -------------------------------

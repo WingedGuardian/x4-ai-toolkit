@@ -613,8 +613,9 @@ _paths_env_key() {
   printf '%s' "$key"
 }
 
-#: The value of KEY in a path config: the last assignment, unquoted. Prints nothing when there is none, and
-#: `__X4_UNREAD__` for one built from other variables, which only a shell could work out.
+#: The value of KEY in a path config: the last assignment, without its quotes and the comment behind it. Prints nothing
+#: when there is none, and `__X4_UNREAD__` for one only a shell could work out: built from other variables, joined from
+#: several quoted parts, or with an unclosed quote.
 _paths_env_value() {   # CONFIG_FILE KEY
   local line val="" bs='\' out="" c i
   while IFS= read -r line || [ -n "$line" ]; do
@@ -622,10 +623,19 @@ _paths_env_value() {   # CONFIG_FILE KEY
     case "$line" in '#'*|'') continue ;; *=*) ;; *) continue ;; esac
     [ "$(_paths_env_key "$line")" = "$2" ] && val="${line#*=}"
   done < "$1"
+  # Unquoted, a `#` starts a comment only behind a space (`a#b` is a path), and may be all there is.
+  [[ "$val" =~ ^[[:space:]]*[\"\'] ]] || val="${val%%[[:space:]]#*}"
   val="${val#"${val%%[![:space:]]*}"}"; val="${val%"${val##*[![:space:]]}"}"
-  case "$val" in
-    \'*\') val="${val#?}"; printf '%s' "${val%?}"; return 0 ;;
-    \"*\") val="${val#?}"; val="${val%?}" ;;
+  local quote="${val:0:1}"
+  case "$quote" in
+    \'|\")
+      for ((i = 1; i < ${#val}; i++)); do
+        c="${val:i:1}"
+        if [ "$quote" = '"' ] && [ "$c" = "$bs" ]; then i=$((i + 1)); elif [ "$c" = "$quote" ]; then break; fi
+      done
+      [[ "${val:i:1}" = "$quote" && "${val:i+1}" =~ ^([[:space:]]+#.*)?$ ]] || { printf '__X4_UNREAD__'; return 0; }
+      val="${val:1:i-1}"
+      [ "$quote" = '"' ] || { printf '%s' "$val"; return 0; } ;;
   esac
   for ((i = 0; i < ${#val}; i++)); do
     c="${val:i:1}"
@@ -652,14 +662,14 @@ use_configured_paths() {   # TOOLKIT_DIR -- before precheck_config
   old_profile="$(_paths_env_value "$f" X4_PROFILE)"
   _keep_path() {   # KEY VARIABLE VALUE
     if [ "$3" = __X4_UNREAD__ ]; then
-      echo "  [WARNING] $1 in $f is built from other variables, so it was not kept; it is set to this run's path. Your old config is kept beside it."
+      echo "  [WARNING] $1 in $f is built from other variables or not one plain value, so it was not kept; it is set to this run's path. Your old config is kept beside it."
       return 0
     fi
     printf -v "$2" '%s' "$3"; kept="$kept  $1=$3
 "
   }
   if [ "$GAME_GIVEN" = 0 ] && [ "$METHOD" != in-game ] && [ -n "$old_game" ] && ! _h_same_path "$old_game" "$GAME" &&
-     { [ -z "$GAME" ] || [ -d "$old_game" ]; }; then _keep_path X4_GAME GAME "$old_game"; fi
+     { [ -z "$GAME" ] || [ -d "$old_game" ] || [ "$old_game" = __X4_UNREAD__ ]; }; then _keep_path X4_GAME GAME "$old_game"; fi
   v="$(_paths_env_value "$f" X4_REFERENCE)"
   if [ -z "$REFERENCE" ] && [ -n "$v" ] && ! _h_same_path "$v" "$old_tk/reference" && ! _h_same_path "$v" "$1/reference"; then
     _keep_path X4_REFERENCE REFERENCE "$v"
@@ -1109,6 +1119,17 @@ preserve_user_claude_md() {   # DEST -- AFTER every precheck, BEFORE the copy
 #: Mirror: Save-UserTopFiles in install.ps1.
 X4_OWN_SCRIPTS="setup.sh install.sh install.ps1"
 X4_KEPT_FILES=""
+#: What the toolkit's .gitignore keeps out of a commit and a user's own does not: paths, the Nexus key, private notes and
+#: Egosoft's game data. Not the whole file: it also ignores content.xml and extensions/, which are a mod's own.
+#: Mirror: $X4PrivateIgnores in install.ps1.
+X4_PRIVATE_IGNORES="/x4-paths.env*
+!/x4-paths.env.example
+.claude/x4-paths.env*
+.claude/settings.local.json*
+!.claude/settings.local.json.example
+.claude/backups/
+/reference/
+CLAUDE.local.md"
 keep_user_files() {   # DEST -- BEFORE the first precheck that reads X4_ITEMS
   local dest="$1" item rest="" mine=""
   for item in $X4_ITEMS; do
@@ -1133,6 +1154,13 @@ keep_user_files() {   # DEST -- BEFORE the first precheck that reads X4_ITEMS
   echo "  [note] not files this toolkit shipped, so yours are KEPT and the toolkit's are not copied:"
   for item in $X4_KEPT_FILES; do echo "           $item"; done
   echo "         The toolkit's are in $SRC_SHOW. (An old toolkit file you edited? Delete it and install again.)"
+  case " $X4_KEPT_FILES " in
+    *" .gitignore "*)
+      # Unindented: a space in front would become part of the pattern.
+      echo "  [IMPORTANT] git may commit your paths, your Nexus key and the unpacked game files from this folder."
+      echo "         If it is a git repository, add these lines to your .gitignore (those it does not have yet):"
+      printf '%s\n\n' "$X4_PRIVATE_IGNORES" ;;
+  esac
   _h_hash_caveat
 }
 

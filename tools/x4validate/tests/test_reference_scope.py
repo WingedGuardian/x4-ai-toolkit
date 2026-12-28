@@ -486,7 +486,15 @@ def test_all_names_is_NAMESPACE_AGNOSTIC_like_the_per_name_door(tmp_path):
 
 # --- an op whose if= guard is false is never applied ------------------------------------------
 
-def _guarded_add(tmp_path, guard: str, *, filler: str = ""):
+def _others(tmp_path):
+    """The overlays of a run with the other mods loaded (--tier b)."""
+    other = tmp_path / "other_mod"
+    other.mkdir()
+    (other / "content.xml").write_text('<content id="other_mod" version="1"/>', encoding="utf-8")
+    return (other, tmp_path / "mod")
+
+
+def _guarded_add(tmp_path, guard: str, *, filler: str = "", tier_b: bool = False):
     """A diff whose guarded <add> names a macro nothing defines, through the whole validator."""
     ref = tmp_path / "reference"
     for rel, text in {
@@ -503,15 +511,33 @@ def _guarded_add(tmp_path, guard: str, *, filler: str = ""):
         f'<diff><!-- not an op -->{filler}<add sel="/wares" if="{guard}">'
         '<ware id="w1"><component ref="missing_macro"/></ware>'
         '<ware id="w2"><component ref="gone_macro"/></ware></add></diff>', encoding="utf-8")
-    rep = _check.validate(mod, _merge.Config(reference=ref, include_packed_dlc=False))
+    rep = _check.validate(mod, _merge.Config(reference=ref, include_packed_dlc=False,
+                                             overlays=_others(tmp_path) if tier_b else ()))
     return [f for f in rep.findings if f.category in ("ref", "file")]
 
 
 def test_references_in_an_op_whose_guard_is_false_are_not_errors(tmp_path):
-    found = _guarded_add(tmp_path, "/wares/ware[@id='from_an_absent_mod']")
+    """With the other mods loaded, the guard's answer is the game's."""
+    found = _guarded_add(tmp_path, "/wares/ware[@id='from_an_absent_mod']", tier_b=True)
     assert [f.severity for f in found if "missing_macro" in f.message] == ["info"], found
-    assert "if= is false" in next(f.message for f in found if "missing_macro" in f.message)
-    assert not [f for f in found if f.severity == "error"], found
+    assert all(f.category == "ref" and "not a defect in this game" in f.message for f in found), found
+
+
+def test_a_mod_checked_alone_has_the_errors_in_a_guarded_op_listed_as_not_judged(tmp_path):
+    """No other mod is loaded, so a guard on another mod is false even when that mod is installed. Calling its broken
+    references harmless, or leaving them out, hid real errors."""
+    found = _guarded_add(tmp_path, "/wares/ware[@id='from_another_mod']")
+    assert {f.severity for f in found} == {"info"}, found
+    for named in ("resolve: missing_macro", "'gone_macro' registered but file missing"):
+        assert [f for f in found if named in f.message], found
+    for f in found:
+        assert "not judged" in f.message and "--tier b" in f.message and "not a defect" not in f.message, f
+
+
+def test_an_error_outside_the_guarded_op_is_not_hidden_by_the_same_one_inside_it(tmp_path):
+    ware = '<add sel="/wares"{0}><ware id="w{1}"><component ref="gone_macro"/></ware></add>'
+    found = _guarded_add(tmp_path, "/nope", filler=ware.format(' if="/nope"', 8) + ware.format("", 9))
+    assert sorted(f.severity for f in found if "file missing" in f.message) == ["error", "info"], found
 
 
 def test_the_same_references_are_errors_when_the_guard_is_true(tmp_path):
@@ -530,8 +556,10 @@ def test_a_false_guard_excuses_only_its_own_op(tmp_path):
             or ": missing_macro" in f.message] == ["info"], found
 
 
-@pytest.mark.parametrize("guard, severities", [("/loadouts/nope", []), ("/loadouts", ["error"])])
-def test_a_loadout_is_judged_only_when_its_guard_lets_the_op_apply(tmp_path, guard, severities):
+@pytest.mark.parametrize("guard, tier_b, severities", [
+    ("/loadouts/nope", True, []), ("/loadouts/nope", False, ["info"]),
+    ("/loadouts", True, ["error"]), ("/loadouts", False, ["error"])])
+def test_a_loadout_is_judged_only_when_its_guard_lets_the_op_apply(tmp_path, guard, tier_b, severities):
     ref = tmp_path / "reference"
     for rel, text in {
         "libraries/wares.xml": "<wares/>", "libraries/loadouts.xml": "<loadouts/>",
@@ -549,5 +577,8 @@ def test_a_loadout_is_judged_only_when_its_guard_lets_the_op_apply(tmp_path, gua
     (mod / "libraries/loadouts.xml").write_text(
         f'<diff><add sel="/loadouts" if="{guard}"><loadout id="x" macro="ship_x_macro"><macros>'
         '<engine macro="e" path="../c_bad"/></macros></loadout></add></diff>', encoding="utf-8")
-    rep = _check.validate(mod, _merge.Config(reference=ref, include_packed_dlc=False))
-    assert [f.severity for f in rep.findings if "c_bad" in f.message] == severities, rep.findings
+    rep = _check.validate(mod, _merge.Config(reference=ref, include_packed_dlc=False,
+                                             overlays=_others(tmp_path) if tier_b else ()))
+    found = [f for f in rep.findings if "c_bad" in f.message]
+    assert [f.severity for f in found] == severities, rep.findings
+    assert all(("not judged" in f.message) == (f.severity == "info") for f in found), found

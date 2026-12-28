@@ -462,6 +462,16 @@ def test_gt2_rc_is_compared_per_run_and_collisions_rc_1_is_an_answer(gate_instal
     assert da.main() == 1, capsys.readouterr().out
 
 
+@pytest.mark.parametrize("tool, status", [("x4compat", 0), ("x4similar", 0), ("dump", 0), ("x4stats", 2)])
+def test_determinism_compares_a_partial_answer_only_of_a_tool_that_documents_exit_3(
+        gate_install, monkeypatch, capsys, tool, status):
+    """One unreadable file in the modlist gives exit 3 twice. That is an answer with a hole, and it is comparable."""
+    da = gate_install.load("determinism_audit")
+    monkeypatch.setattr(da, "WITH_BUILD", False)
+    monkeypatch.setattr(da.subprocess, "run", _fake_runs(lambda argv, n: (3 if tool in argv else 0, "same\n")))
+    assert da.main() == status, capsys.readouterr().out
+
+
 def test_gt2_with_build_a_failed_build_is_a_failure(gate_install, monkeypatch, capsys):
     da = gate_install.load("determinism_audit")
     monkeypatch.setattr(da, "WITH_BUILD", True)

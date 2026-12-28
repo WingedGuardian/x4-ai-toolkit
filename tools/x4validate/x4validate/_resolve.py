@@ -475,6 +475,11 @@ def file_present(index: dict[str, tuple[Path, str]], name: str) -> Path | None:
     return p if p.is_file() else None
 
 
+def missing_file(kind: str, name: str, index: dict[str, tuple[Path, str]]) -> str:
+    """The message for a name registered to a file that does not exist."""
+    return f"{kind} '{name}' registered but file missing: {resolve_path(*index[name])}"
+
+
 def macro_component_links(
     macro_name: str,
     macro_index: dict[str, tuple[Path, str]],
@@ -489,8 +494,7 @@ def macro_component_links(
         return out  # not our job here; dangling-ref check covers unregistered
     located = read_indexed(macro_index, macro_name)
     if located is None:
-        out.append(f"macro '{macro_name}' registered but file missing: "
-                   f"{resolve_path(*macro_index[macro_name])}")
+        out.append(missing_file("macro", macro_name, macro_index))
         return out
     try:
         mroot = _merge.parse_bytes(located.data)
@@ -510,8 +514,7 @@ def _component_link(macro_name: str, comp_ref: str,
     if comp_ref not in component_index:
         return [f"macro '{macro_name}' -> component '{comp_ref}' not registered in index/components.xml"]
     if read_indexed(component_index, comp_ref) is None:
-        return [f"component '{comp_ref}' registered but file missing: "
-                f"{resolve_path(*component_index[comp_ref])}"]
+        return [missing_file("component", comp_ref, component_index)]
     return []
 
 
