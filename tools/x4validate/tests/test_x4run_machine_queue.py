@@ -72,9 +72,18 @@ def test_an_unusable_machine_pin_refuses(tmp_path, monkeypatch, text):
         queue.configured_provider(tmp_path)
 
 
-def _turn(state, name="user play session"):
-    approval = SimpleNamespace(mode="play", target=name, desktop="main", recorded_at="2026-12-28T12:00:00+00:00")
-    return queue.shared_turn(approval, state / "run.json", say=lambda _: None, sleep=lambda _: pytest.fail("waited"))
+def _turn(state, say=lambda _: None):
+    approval = SimpleNamespace(mode="play", target="play session", desktop="main", recorded_at="2026-12-28T12:00:00+00:00")
+    return queue.shared_turn(approval, state / "run.json", say=say, sleep=lambda _: pytest.fail("waited"))
+
+
+def test_a_launch_names_the_ledger_it_queued_in(tmp_path, monkeypatch):
+    """The queue program on its own uses another default, so a claim made by hand has to name this one."""
+    _pin(monkeypatch, tmp_path, None)
+    said = []
+    with _turn(tmp_path, said.append):
+        pass
+    assert str(tmp_path / queue.LEDGER_FILE) in said[0]
 
 
 def test_a_first_launch_creates_the_queue_takes_a_turn_and_frees_it(tmp_path, monkeypatch):

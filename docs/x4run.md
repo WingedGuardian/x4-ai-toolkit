@@ -138,6 +138,10 @@ while the other game runs, but two launches in the same moments do not see each 
 a version, name one provider and ledger as described below. Later versions are planned to use the same ledger
 without any setup.
 
+**Calling the queue program yourself.** On its own it uses a ledger inside the toolkit, which x4run does not read.
+Name the ledger that x4run prints when it queues (`queued X4 launch ... in <ledger>`), for example
+`python tools/shared_claims.py --ledger "<ledger>" status`. x4run does not follow `SHARED_CLAIMS_LEDGER`.
+
 If you set `X4RUN_SHARED_CLAIMS`, name the same provider in `shared-queue.json` with its ledger.
 
 The queue records the approved mode, target, time and desktop. x4run waits for
@@ -155,13 +159,12 @@ when the file is unreadable, when `X4RUN_SHARED_CLAIMS` names a different
 provider, when the provider resolves to a different ledger (for example through
 `SHARED_CLAIMS_LEDGER`: a private queue is not the queue), or when a copy in the
 default state folder disagrees with one in a moved `$X4RUN_STATE_DIR`.
-Managed `x4run run` requires a separate toolkit installation and the default
-state folder. Its journal lives outside the game and
-profile directories.
+A run that stages test files requires a toolkit installed outside the game folder and the default state folder;
+its journal lives outside the game and profile directories.
 
 A test that changes something before the launch and must undo it afterwards
 (for example a temporary live helper) takes its own turn in the same queue first
-(`enqueue`, then `take_turn` until it returns a turn), then sets
+(`enqueue`, then `take_turn` until it returns a turn, both with `path=` that ledger), then sets
 `X4RUN_SHARED_OWNER` to that owner name. x4run then runs under that turn: it
 checks that the owner holds both slots as a queue turn, that no game or VR
 process is running, records activity before and after the run, and neither

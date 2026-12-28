@@ -312,7 +312,7 @@ def shared_turn(approval, state_file, *, say, sleep, deployment=None, recovery=F
         reason = "X4 temporary context recovery" if recovery else f"X4 {approval.mode} {approval.target}"
         ticket = provider.enqueue(owner, reason, os.getpid(), approval.desktop, approved_at=approval.recorded_at,
                                   path=ledger, **_declared(provider, approval))
-        say(f"queued X4 launch {ticket['ticket']} (position {ticket['position']})")
+        say(f"queued X4 launch {ticket['ticket']} (position {ticket['position']}) in {ledger}")
         previous = None
         waits = 0
         while True:
