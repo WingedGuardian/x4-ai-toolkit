@@ -19,7 +19,8 @@ x4run status                      the recorded run (if any) and the live X4.exe 
 x4run run --approved-by WHO --exclusive-launch --mode MODE --target WHAT --desktop main [--no-ready-check] -- COMMAND...
 x4run play --approved-by WHO --exclusive-launch --desktop main
                                   start X4 through the queue for the user to play; returns at once, never closes it
-x4run stop                        close the recorded game (the recovery path after a crash)
+x4run stop [--close-play-session] close the recorded game (the recovery path after a crash); a game the user is
+                                  playing only with the flag
 x4run forget                      remove the run record, only after a read shows no X4.exe running
 x4run screenshot                  a PNG of the recorded game's window; no focus change, no input
 ```
@@ -45,7 +46,8 @@ A nonzero exit code of YOUR command is reported but is not a driver error.
 
 `stop`: `0` once the recorded game closed (even if other `X4.exe` are listed as still
 running: those are not the driver's and it never touches them), `1` not confirmed closed,
-`2` a record it cannot read. `stop` and `forget` with NO record make one live read: none
+`2` a record it cannot read, or a play session's game that may still be running (without
+`--close-play-session`). `stop` and `forget` with NO record make one live read: none
 running is `0` ("nothing to stop/forget"), any `X4.exe` running is `1` ("nothing recorded
 here; X4.exe is running: close it by hand, or use the checkout/host that started it"), and a
 failed read prints `unknown` and is `2`.
@@ -222,7 +224,8 @@ itself; `x4run play` is the way to do it.
 `play` takes the same approval record and queue turn as `run`, starts X4 through Steam the same
 way, records the game and **returns at once**. It never closes the game and nothing waits for
 it, so closing the agent changes nothing. While the game runs, every other `x4run` launch
-refuses (`X4.exe` is running) and the queue holds other launchers back (it counts a running
+refuses (`X4.exe` is running), `x4run stop` refuses to close the game unless `--close-play-session` is given (it
+would lose the user's unsaved progress), and the queue holds other launchers back (it counts a running
 `X4.exe` as busy). Like `run`, `play` refuses (exit `2`) before it joins the queue when an earlier test run left its
 record behind.
 

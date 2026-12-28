@@ -11,7 +11,8 @@ ladder, the run record) is `x4validate._x4run`.
 
 EXIT CODES. 0 success. 2 a REFUSAL before any launch call (`StartRefused.launch_attempted`
 False): an incomplete approval, a `--desktop` other than `main`, a refused preflight, a run
-record in the way, an unreadable record, a refused `forget`, a bad argument, the stubbed
+record in the way, an unreadable record, a refused `forget`, a refused `stop` of a play session,
+a bad argument, the stubbed
 readiness probe; nothing was started, so it is safe to retry once the cause is fixed.
 1 a launch call was made and no game was recorded (a game may still appear or be running: see
 the output), the game is NOT confirmed closed, an X4.exe is still running (or could not be
@@ -44,6 +45,7 @@ from ._x4run import (
     CycleReport,
     ForgetRefused,
     InvalidState,
+    PlaySessionRunning,
     ProcessReadError,
     StartRefused,
     StateFolderError,
@@ -70,7 +72,7 @@ BANNER = ("x4run: only --mode load-save has run against the real game end to end
 
 #: The exception types that are REFUSALS (exit 2) unless they carry the unclosed note.
 REFUSALS = (UnapprovedLaunch, UnfinishedRun, InvalidState, CorruptState, StopCannotRead,
-            ForgetRefused, StateFolderError, ProcessReadError, StartRefused, ValueError, TypeError)
+            ForgetRefused, PlaySessionRunning, StateFolderError, ProcessReadError, StartRefused, ValueError, TypeError)
 
 #: The phrase `_x4run` attaches (as an exception note) when a game may still be running.
 _UNCLOSED = "NOT confirmed closed"
@@ -189,7 +191,9 @@ def build_parser() -> argparse.ArgumentParser:
         "stop", help="close the recorded game (the recovery path after a driver crash)",
         description="Close the game named by the run record: a window-close request, then, "
                     "only if that same process is still there, a terminate request. Only the "
-                    "recorded process is ever touched. With no record it reads the X4.exe list: "
+                    "recorded process is ever touched. A game started with `x4run play` that may "
+                    "still be running is refused (exit 2) unless --close-play-session is given. With no "
+                    "record it reads the X4.exe list: "
                     "none running exits 0, any running exits 1 (close it by hand), a failed read "
                     "exits 2.")
     ps.add_argument("--hold", type=_seconds, default=0.0, metavar="SECONDS",
@@ -197,6 +201,10 @@ def build_parser() -> argparse.ArgumentParser:
                          "terminate comes 60 s after the window-close request, which cuts short "
                          "a crash dump in progress; use >= 600 when a dump writer such as "
                          "procdump is attached)")
+
+    ps.add_argument("--close-play-session", action="store_true",
+                    help="also close a game the USER is playing (started with `x4run play`): unsaved "
+                         "progress is lost, so use it only when the user asked for it")
 
     pp = sub.add_parser(
         "play", help="start X4 through the launch queue for the USER to play; never closes it",
@@ -645,7 +653,8 @@ def _cmd_play(args, *, run, sleep, clock, game_root, store, io: _Io) -> int:
 
 def _cmd_stop(args, *, run, sleep, clock, store, io: _Io) -> int:
     try:
-        rep = stop(store, run=run, sleep=sleep, clock=clock, hold_s=args.hold)
+        rep = stop(store, run=run, sleep=sleep, clock=clock, hold_s=args.hold,
+                   close_play_session=args.close_play_session)
     except (Exception, KeyboardInterrupt) as exc:  # noqa: BLE001
         code = _failure(exc, io)
         if isinstance(exc, KeyboardInterrupt):

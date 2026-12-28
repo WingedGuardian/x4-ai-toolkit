@@ -165,6 +165,66 @@ def test_a_test_run_never_hands_its_turn_over(tmp_path, monkeypatch):
     assert not [e for e in events if e[0] == "bind"]
 
 
+def test_stop_refuses_to_close_the_game_the_user_is_playing(tmp_path, capsys):
+    fake, store = _played(tmp_path)
+    capsys.readouterr()
+    assert _main(fake, store, ["stop"]) == 2
+    err = capsys.readouterr().err
+    assert "the user's own play session" in err and "--close-play-session" in err
+    assert fake.close_calls == [] and fake.terminate_calls == [] and store.read().process == GAME
+
+
+def test_stop_closes_a_play_session_when_told_to(tmp_path):
+    fake, store = _played(tmp_path)
+    fake.close_exits_after(3)
+    assert _main(fake, store, ["stop", "--close-play-session"]) == 0
+    assert len(fake.close_calls) == 1 and not store.path.exists()
+
+
+def test_stop_clears_a_play_record_whose_game_has_closed(tmp_path):
+    fake, store = _played(tmp_path)
+    fake.table.remove(GAME)
+    assert _main(fake, store, ["stop"]) == 0
+    assert fake.close_calls == [] and fake.terminate_calls == [] and not store.path.exists()
+
+
+def test_stop_does_not_take_one_missed_reading_for_a_closed_play_session(tmp_path):
+    fake, store = _played(tmp_path)
+    fake.table.remove(GAME)
+    fake.at(fake.now + 0.5, lambda f: f.table.append(GAME))
+    assert _main(fake, store, ["stop"]) == 2
+    assert fake.close_calls == [] and store.read().process == GAME
+
+
+def test_stop_refuses_a_play_session_it_cannot_check(tmp_path, capsys):
+    fake, store = _played(tmp_path)
+    fake.table.remove(GAME)
+    fake.fail_reads(30)
+    assert _main(fake, store, ["stop"]) == 2
+    assert "--close-play-session" in capsys.readouterr().err
+    assert fake.close_calls == [] and store.read().process == GAME
+
+
+def test_stop_still_closes_the_game_of_a_test_run(tmp_path):
+    fake, store = _world(tmp_path)
+    fake.table.append(GAME)
+    fake.close_exits_after(3)
+    store.begin(_leftover())
+    assert _main(fake, store, ["stop"]) == 0
+    assert len(fake.close_calls) == 1 and not store.path.exists()
+
+
+@pytest.mark.parametrize("mode, advice", [("play", "let the user close it"),
+                                          ("menu-only", "`x4run stop` closes the recorded one")])
+def test_forget_names_the_right_way_to_close_the_running_game(tmp_path, mode, advice):
+    fake, store = _world(tmp_path)
+    fake.table.append(GAME)
+    store.begin(_leftover(mode))
+    with pytest.raises(X.ForgetRefused) as caught:
+        X.forget(store, run=fake.run, sleep=fake.sleep, now=lambda: store.path.stat().st_mtime + 3600)
+    assert advice in str(caught.value) and ("x4run stop" in str(caught.value)) == (mode != "play")
+
+
 def _leftover(mode="menu-only", phase="running", process=GAME):
     return X.RunState(run_id="earlier", approval=X.Approval("u", mode, "t", "main", "2026-11-24T10:00:00Z", True),
                       phase=phase, process=process, started_at="2026-11-24T10:00:01+00:00")
