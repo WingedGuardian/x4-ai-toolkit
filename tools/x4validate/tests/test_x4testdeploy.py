@@ -200,7 +200,7 @@ def test_a_staged_deployment_still_refuses_a_toolkit_in_the_game_folder(demo, ca
     game, store, args, _, _, _, _, _ = demo
     (game / "toolkit").mkdir()
     plan = json.loads(open(args[args.index("--test-context") + 1], encoding="utf-8").read())
-    with pytest.raises(ValueError, match="outside"):
+    with pytest.raises(ValueError, match="deployment requires"):
         _x4testplan.validate_deployment({**plan, "toolkit": str(game / "toolkit")}, game / "toolkit",
                                         {"game": str(game), "profile": plan["normal_profile"], "mods": str(game)})
 
