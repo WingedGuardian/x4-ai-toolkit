@@ -4,6 +4,7 @@ User ruling 2026-12-03: "the ONLY way to get the game open for a headless run sh
 That evening a run launched X4 that the shared queue never saw: it used the same queue program with
 SHARED_CLAIMS_LEDGER pointing at a second ledger, and a session without X4RUN_SHARED_CLAIMS skips the queue.
 """
+import importlib.util
 import json
 from pathlib import Path
 from types import SimpleNamespace
@@ -21,9 +22,8 @@ def _setting(folder, provider, ledger):
 
 def test_without_a_setting_the_queue_that_ships_with_the_toolkit_is_used(tmp_path, monkeypatch):
     """A toolkit whose queue program lives only on its maintainer's PC cannot launch anywhere else."""
-    monkeypatch.delenv(queue.PROVIDER_ENV, raising=False)
-    monkeypatch.setattr(queue, "_default_dir", lambda: tmp_path)
-    assert queue.configured_provider(tmp_path) == (str(queue.SHIPPED), tmp_path / queue.LEDGER_FILE)
+    _pin(monkeypatch, tmp_path, None)
+    assert queue.configured_provider(tmp_path / "state") == (str(queue.SHIPPED), tmp_path / "shared-claims.json")
 
 
 def test_the_shipped_queue_program_is_in_the_folder_the_installers_copy():
@@ -32,15 +32,25 @@ def test_the_shipped_queue_program_is_in_the_folder_the_installers_copy():
     assert queue._provider(shipped).GAME_IMAGES
 
 
-def test_a_moved_state_folder_still_uses_the_one_queue(tmp_path, monkeypatch):
-    monkeypatch.delenv(queue.PROVIDER_ENV, raising=False)
-    monkeypatch.setattr(queue, "_default_dir", lambda: tmp_path / "default")
-    assert queue.configured_provider(tmp_path / "moved")[1] == tmp_path / "default" / queue.LEDGER_FILE
+def test_the_ledger_is_where_other_toolkits_of_this_user_look_for_it(tmp_path, monkeypatch):
+    """The Skyrim toolkit from 4.7 on uses this path by default; another one would be a second queue."""
+    pin = shipped_program().machine_pin_path()
+    assert pin.parent.parts[-2:] == ("modding-agent-harness", "shared-claims")
+    assert queue.LEDGER_FILE == "shared-claims.json"
+
+
+def shipped_program():
+    spec = importlib.util.spec_from_file_location("_shipped_claims", Path(queue.__file__).resolve().parents[2]
+                                                  / "shared_claims.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
 
 
 def _pin(monkeypatch, tmp_path, text):
     pin = tmp_path / "machine-ledger.json"
-    pin.write_text(text, encoding="utf-8")
+    if text is not None:
+        pin.write_text(text, encoding="utf-8")
     real = queue._provider
     def provider(path):
         module = real(path)
@@ -68,9 +78,8 @@ def _turn(state, name="user play session"):
 
 
 def test_a_first_launch_creates_the_queue_takes_a_turn_and_frees_it(tmp_path, monkeypatch):
-    monkeypatch.delenv(queue.PROVIDER_ENV, raising=False)
-    monkeypatch.setattr(queue, "_default_dir", lambda: tmp_path / "state")
-    provider, ledger = queue._provider(queue.SHIPPED), tmp_path / "state" / queue.LEDGER_FILE
+    _pin(monkeypatch, tmp_path / "not yet there", None)
+    provider, ledger = queue._provider(queue.SHIPPED), tmp_path / "not yet there" / queue.LEDGER_FILE
     owners = lambda: [row["owner"] for row in provider.status(ledger)]
     with _turn(tmp_path / "state"):
         assert ledger.is_file() and all(str(o).startswith("x4run-") for o in owners())
@@ -83,8 +92,7 @@ def test_a_second_launch_waits_while_the_first_holds_the_turn(tmp_path, monkeypa
 
     def waits(_):
         raise Waited
-    monkeypatch.delenv(queue.PROVIDER_ENV, raising=False)
-    monkeypatch.setattr(queue, "_default_dir", lambda: tmp_path)
+    _pin(monkeypatch, tmp_path, None)
     approval = SimpleNamespace(mode="play", target="second", desktop="main", recorded_at="2026-12-28T12:00:00+00:00")
     with _turn(tmp_path):
         with pytest.raises(Waited):

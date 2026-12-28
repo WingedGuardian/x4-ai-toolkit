@@ -130,12 +130,13 @@ agreement protects against recording a game launched by someone else from the sa
 
 Every launch takes a turn in a queue, so two agent sessions never start games over each other. The queue
 program ships with the toolkit (`tools/shared_claims.py`, the same file the Skyrim toolkit ships) and needs no
-setup: the first launch creates its ledger, `shared-claims.json`, in x4run's default state folder. Every X4
-toolkit copy of the same Windows user shares it.
+setup: the first launch creates its ledger, `shared-claims.json`, in
+`%LOCALAPPDATA%/modding-agent-harness/shared-claims/`. Every X4 toolkit copy of the same Windows user shares it.
 
-**With the Skyrim toolkit on the same PC**, each toolkit has its own queue unless you connect them. A turn is
-still refused while the other game runs, but two launches in the same moments do not see each other. To share
-one queue, name one provider and ledger as described below.
+**With the Skyrim toolkit on the same PC**, versions up to 4.6 keep a queue of their own. A turn is still refused
+while the other game runs, but two launches in the same moments do not see each other. To share one queue with such
+a version, name one provider and ledger as described below. Later versions are planned to use the same ledger
+without any setup.
 
 If you set `X4RUN_SHARED_CLAIMS`, name the same provider in `shared-queue.json` with its ledger.
 

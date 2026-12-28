@@ -18,7 +18,8 @@ OWNER_ENV = "X4RUN_SHARED_OWNER"
 SLOTS = ("active_shared_config_owner", "active_live_test_owner")
 #: The queue program of this toolkit, the same file the Skyrim toolkit ships.
 SHIPPED = Path(__file__).resolve().parents[2] / "shared_claims.py"
-#: Its ledger when nothing else is named: one per user, in x4run's default state folder, for every checkout.
+#: Its ledger when nothing else is named: one per user, beside the pin that would name another. The Skyrim toolkit
+#: from 4.7 on looks in the same place, so the two then share one queue without any setup.
 LEDGER_FILE = "shared-claims.json"
 
 
@@ -125,11 +126,11 @@ def _declared(provider, approval):
     return {"kind": "play"} if approval.mode == "play" else {"kind": "test", "files": []}
 
 
-def _shipped_queue(state_dir):
+def _shipped_queue():
     """(the shipped program, its ledger). A ledger this machine pins for every toolkit goes before our own."""
     pin = _provider(SHIPPED).machine_pin_path()
     if not pin.exists():
-        return str(SHIPPED), Path(_default_dir() or state_dir) / LEDGER_FILE
+        return str(SHIPPED), pin.with_name(LEDGER_FILE)
     try:
         ledger = Path(json.loads(pin.read_text(encoding="utf-8-sig"))["ledger"])
         if not ledger.is_absolute():
@@ -151,7 +152,7 @@ def configured_provider(state_dir):
     env = os.getenv(PROVIDER_ENV)
     setting = _machine_setting(state_dir)
     if setting is None:
-        return (env, None) if env else _shipped_queue(state_dir)
+        return (env, None) if env else _shipped_queue()
     if env is not None and not _same(env, setting["provider"]):
         raise ValueError(f"{PROVIDER_ENV}={env} differs from the machine's shared launch queue "
                          f"{setting['provider']}; nothing was started")
