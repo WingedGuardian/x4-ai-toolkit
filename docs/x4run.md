@@ -274,7 +274,10 @@ When the main menu never becomes usable, the timeout says what the helper saw. A
 title and buttons, from the game's own text (for example `the start menu is behind a dialog: OptionsMenu
 'firstgame', "Welcome to X4: Foundations!" [OK]`). A question page, another open menu, a running menu
 transition, or a page other than the main page is named the same way. Every list the helper reports is kept in the
-run journal (`startup-loads/<run>/blocking.jsonl`). x4run never answers a dialog. Answer it in the game, or
+run journal (`startup-loads/<run>/blocking.jsonl`). x4run asks the helper every quarter second at first, then less
+often: the helper answers at most 128 requests at the start menu, and they have to last for the whole
+`--ready-timeout`. With the default 300 s, a dialog you answer late is noticed within about 9 seconds, with a longer
+timeout correspondingly later. x4run never answers a dialog. Answer it in the game, or
 start the test profile once by hand so it stops appearing. A dialog the game draws outside its UI scripts cannot
 be read this way. The helper then never answers at all, and the message says `the helper never answered on the
 startup pipe` and names the startup exchange that failed. A reply that fails its checks (another helper build,

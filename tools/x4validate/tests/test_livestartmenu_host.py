@@ -399,6 +399,67 @@ def test_lost_load_ack_never_resends(case):
     assert len(pipe.rt.globals().native_loads) == 1
 
 
+HELPER_PACKETS = 128                # live_startpipe.lua: one more request ends the helper's startup pipe for good
+DIALOG = 'menu.contextMenuMode="firstgame"; menu.contextMenuData={}'
+
+
+def _start_menu_wait(case, tmp_path, timeout, *events, reply_s=0.1):
+    """Run x4run's start-menu wait against the shipped helper Lua. `events`: (second, Lua code) changes to the menu."""
+    from x4validate import _x4runload
+    client, pipe, *_ = case
+    now, due = [0.0], sorted(events)
+
+    def sleep(seconds):
+        now[0] += seconds
+        while due and due[0][0] <= now[0]:
+            pipe.rt.execute(due.pop(0)[1])
+    answer = pipe.exchange
+
+    def exchange(packet):
+        sleep(reply_s)
+        return answer(packet)
+    pipe.exchange = exchange
+    pipe.rt.execute('menu.currentOption="main"')
+    sleep(0)
+    client.bind()
+    route = object.__new__(_x4runload.SaveLoader)
+    route.pipe, route.slot, route.clock, route.sleep = pipe, "save_010", lambda: now[0], sleep
+    route._wait_for_start_menu(client, tmp_path, float(timeout))
+    client.request_save_load("save_010", {})
+    assert len(pipe.packets) < HELPER_PACKETS
+    return now[0]
+
+
+@pytest.mark.parametrize("reply_s", [0.02, 0.1, 0.25])
+@pytest.mark.parametrize("timeout", [1, 20, 300, 7200])
+def test_a_start_menu_dialog_is_still_named_when_the_timeout_ends(case, tmp_path, timeout, reply_s):
+    from x4validate._x4runload import SaveLoadUnavailable
+    with pytest.raises(SaveLoadUnavailable, match="timed out .*the start menu is behind a dialog: .*'firstgame'"):
+        _start_menu_wait(case, tmp_path, timeout, (0, DIALOG), reply_s=reply_s)
+    assert len(case[1].packets) < HELPER_PACKETS
+
+
+@pytest.mark.parametrize("timeout", [300, 7200])
+def test_a_save_list_that_stays_pending_times_out_within_the_helpers_packets(case, tmp_path, timeout):
+    from x4validate._x4runload import SaveLoadUnavailable
+    with pytest.raises(SaveLoadUnavailable, match="timed out"):
+        _start_menu_wait(case, tmp_path, timeout, (0, "saves_pending=true"))
+    assert len(case[1].packets) < HELPER_PACKETS
+
+
+@pytest.mark.parametrize("blocked, cleared, at", [
+    (DIALOG, "menu.contextMenuMode=nil", 60), (DIALOG, "menu.contextMenuMode=nil", 280),
+    ("saves_pending=true", "saves_pending=false", 45), ("saves_pending=true", "saves_pending=false", 280)],
+    ids=["dialog-60s", "dialog-280s", "save-list-45s", "save-list-280s"])
+def test_a_start_menu_that_becomes_ready_late_still_loads(case, tmp_path, blocked, cleared, at):
+    assert at <= _start_menu_wait(case, tmp_path, 300, (0, blocked), (at, cleared)) < at + 10
+
+
+def test_a_start_menu_that_is_ready_within_seconds_is_noticed_at_once(case, tmp_path):
+    ready = _start_menu_wait(case, tmp_path, 300, (0, "saves_pending=true"), (4, "saves_pending=false"))
+    assert ready < 5
+
+
 @pytest.mark.parametrize("world_state", ["ready", "no-player", "wrong-process", "menu-dialog", "menu-other-page",
                                          "helper_silent", "world_held", "world_paused", "world_frozen", "world_hung",
                                          "old-helper", "exited", "wrong-build", "seta", "seta-missing",
