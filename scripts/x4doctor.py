@@ -1069,12 +1069,49 @@ def check_codex(ctx: Ctx) -> list[Check]:
             run_check("codex.rules", "codex", _rules, ctx)]
 
 
-#: PreToolUse matchers the shipped settings.json registers (READ 2026-10-02). Each must be
-#: present, and each wired script must exist.
-CLAUDE_MATCHERS = ("Bash", "PowerShell|Monitor", "Edit|Write|NotebookEdit",   # Monitor: #49
-                   "Write|Edit|MultiEdit|NotebookEdit|Bash|PowerShell|Monitor")   # the last: no-detached-launch.sh
-#: A matcher's guard, named in the FAIL detail so a reader need not work out which hook a matcher string belongs to.
-_MATCHER_GUARD = {"Write|Edit|MultiEdit|NotebookEdit|Bash|PowerShell|Monitor": "the no-detached-launch guard group"}
+#: Each guard and the tools whose calls it must see before they run. Judged by which tools a group's matcher covers,
+#: never by the matcher's text: an update must also pass the health check of the release it REPLACES, and 4.3.2's
+#: compared the text. So the next release could not write `PowerShell|Monitor` where that one had `PowerShell`, and
+#: every update to it was rolled back (found by the 4.4 update rehearsal, 2026-12-26).
+CLAUDE_GUARDS = (("protect-bash.sh", ("Bash", "PowerShell", "Monitor")),
+                 ("protect-files.sh", ("Edit", "Write", "NotebookEdit")),
+                 ("no-detached-launch.sh", ("Bash", "PowerShell", "Monitor", "Edit", "Write", "NotebookEdit")))
+
+
+def _matches_tool(matcher, tool: str) -> bool:
+    """Does Claude Code run a group with this matcher for `tool`? (code.claude.com/docs/en/hooks, read 2026-12-26)
+
+    Absent, "" and "*" mean every tool; names separated by | or , are exact names; anything else is a JavaScript
+    regular expression. Of those only plain forms, which JavaScript and Python read alike, are judged; the rest cover
+    nothing here.
+    """
+    import re
+    if matcher in (None, "", "*"):
+        return True
+    if not isinstance(matcher, str):
+        return False
+    if re.fullmatch(r"[\w\-|, ]+", matcher, re.ASCII):
+        return tool in [name.strip() for name in re.split(r"[|,]", matcher)]
+    if "(?" in matcher or re.search(r"[*+][*+]", matcher) or not re.fullmatch(r"[\w\-|.*+^$()]+", matcher, re.ASCII):
+        return False
+    try:
+        return re.fullmatch(matcher, tool) is not None
+    except re.error:
+        return False        # silent-ok: False is the answer -- a matcher that is no pattern covers no tool
+
+
+def _runs_guard(handler: dict, script: str) -> bool:
+    """Does this hook run our guard and wait for its answer? Exactly our command: with anything before or after it the
+    guard may not run, or its refusal may be lost. `async` cannot refuse, `if` skips calls, `args` starts the command
+    without a shell, and a guard stopped by a short timeout refuses nothing (ours have 30 s)."""
+    timeout = handler.get("timeout", 30)
+    return (handler.get("type") == "command"
+            and handler.get("command") in ['bash "%s/.claude/hooks/%s"' % (folder, script)
+                                           for folder in ("$CLAUDE_PROJECT_DIR", "${CLAUDE_PROJECT_DIR}")]
+            and handler.get("shell", "bash") == "bash"
+            and type(timeout) in (int, float) and timeout >= 10
+            and not any(handler.get(key) for key in ("async", "asyncRewake"))
+            and not any(key in handler for key in ("if", "args")))
 
 
 def _read_json(p: Path):
@@ -1094,28 +1131,27 @@ def check_claude(ctx: Ctx) -> list[Check]:
         import re
         s = _read_json(ctx.root / ".claude" / "settings.json") or {}
         pre = (s.get("hooks") or {}).get("PreToolUse") or []
-        have = {g.get("matcher"): g for g in pre}
-        missing = [m for m in CLAUDE_MATCHERS if m not in have]
+        missing = []
+        for script, tools in CLAUDE_GUARDS:
+            groups = [g for g in pre if any(_runs_guard(h, script) for h in g.get("hooks") or [])]
+            bare = [t for t in tools if not any(_matches_tool(g.get("matcher"), t) for g in groups)]
+            if bare:
+                missing.append("%s for %s" % (script, ", ".join(bare)))
         absent = []
         n = 0
         for g in pre:
             for h in g.get("hooks") or []:
-                cmd = (h.get("command") or "").replace("$CLAUDE_PROJECT_DIR", str(ctx.root))
+                cmd = (h.get("command") or "").replace("${CLAUDE_PROJECT_DIR}", "$CLAUDE_PROJECT_DIR").replace(
+                    "$CLAUDE_PROJECT_DIR", str(ctx.root))
                 m = re.search(r'"([^"]+\.(?:sh|py))"', cmd)
                 if m:
                     n += 1
                     if not Path(m.group(1)).is_file():
                         absent.append(Path(m.group(1)).name)
         if missing:
-            return FAIL, ("PreToolUse has no matcher for %s: that guard is not registered, so those tool calls run "
-                          "without it (a customised settings.json keeps its own hooks: merge the shipped groups in)"
-                          % ", ".join("%s (matcher %s)" % (_MATCHER_GUARD[m], m) if m in _MATCHER_GUARD else m
-                                      for m in missing))
-        detector_command = 'bash "$CLAUDE_PROJECT_DIR/.claude/hooks/no-detached-launch.sh"'
-        if not any(g.get("matcher") in _MATCHER_GUARD and any(
-                h.get("type") == "command" and h.get("command") == detector_command
-                for h in g.get("hooks") or []) for g in pre):
-            return FAIL, "no-detached-launch.sh is not registered in the matching PreToolUse guard group"
+            return FAIL, ("a guard is not registered in PreToolUse, so those tool calls run without it: %s (a "
+                          "customised settings.json keeps its own hooks: merge the shipped groups in)"
+                          % "; ".join(missing))
         if absent:
             return FAIL, "wired hook script(s) missing: %s -- the hook fails, and Claude runs the tool" % ", ".join(absent)
         return OK, "%d PreToolUse matcher(s), %d wired script(s) present" % (len(pre), n)
@@ -1883,6 +1919,7 @@ def _run_windows_codex_hook(argv, *, env, cwd, timeout, stdin):
 
 def _windows_codex_pretooluse(ctx: Ctx) -> Check:
     """Run just the installed toolkit handler with synthetic stdin, as Codex runs it."""
+    import re
     import subprocess
 
     cid = "codex.pretooluse"
@@ -1891,24 +1928,33 @@ def _windows_codex_pretooluse(ctx: Ctx) -> Check:
         verifier_pkg = HERE.parent / "tools" / "x4_harness"
         render = _load("x4doctor_codex_render", verifier_pkg / "x4_upgrade_render.py")
         template = (ctx.root / render.TEMPLATE).read_text(encoding="utf-8-sig")
-        expected = json.loads(render.render_codex(template, ctx.root))["hooks"]["PreToolUse"][0]
-        if expected.get("matcher") != ".*":
+        groups = json.loads(render.render_codex(template, ctx.root))["hooks"]["PreToolUse"]
+        shipped = [h.get("commandWindows") or "" for g in groups if g.get("matcher") == ".*" for h in g["hooks"]]
+        if not shipped:
             raise ValueError("the Windows X4 PreToolUse template must match all tools")
-        required = expected["hooks"][0]
-        command = required["commandWindows"]
         wrapper = ctx.root / ".codex" / "hooks" / "codex-entry.ps1"
         if not wrapper.is_file() or wrapper.resolve() != wrapper:
             raise ValueError("the Windows Codex entry point is missing or redirected")
         wrapper_windows = str(wrapper).replace("/", chr(92))
-        options = f' -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "{wrapper_windows}" pre_tool_use'
-        if command != f"powershell{options}":
+        # What the command DOES is judged, not its text (CLAUDE_GUARDS says why): it starts the entry point, and one
+        # of them is a single command, because Windows PowerShell 5.1 cannot parse a `||` chain (issue #81). It is also
+        # RUN below, so only PowerShell with these three options on that one file counts as ours.
+        start = re.compile(r'(?:powershell|pwsh)(?: -(?:NoProfile|NonInteractive|ExecutionPolicy Bypass))*'
+                           r' -File "%s" pre_tool_use'
+                           % re.escape(wrapper_windows))
+        ours = [c for c in shipped if all(start.fullmatch(part) for part in c.split(" || "))]
+        single = [c for c in ours if " || " not in c]
+        if not ours:
             raise ValueError("the Windows hook template does not invoke the X4 entry point")
+        if not single:
+            raise ValueError("no Windows hook command of the template can run under Windows PowerShell 5.1")
         configured = render._json(render._read(ctx.root / ".codex" / "hooks.json"))
-        matches = [h for g in configured["hooks"]["PreToolUse"] if g.get("matcher") == ".*"
-                   for h in g["hooks"] if h.get("type") == "command" and h.get("async", False) is False
-                   and h.get("commandWindows") == command]
-        if len(matches) != 1:
-            raise ValueError("expected exactly one rendered X4 Windows PreToolUse command")
+        found = [h for g in configured["hooks"]["PreToolUse"] if g.get("matcher") == ".*"
+                 for h in g["hooks"] if h.get("type") == "command" and h.get("async", False) is False]
+        if any(sum(h.get("commandWindows") == c for h in found) != 1 for c in ours):
+            raise ValueError("expected exactly one rendered X4 Windows PreToolUse command of each kind")
+        command = single[0]
+        matches = [h for h in found if h.get("commandWindows") == command]
         timeout = matches[0].get("timeout")
         if timeout is None:
             timeout = 60

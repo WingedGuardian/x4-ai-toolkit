@@ -21,7 +21,7 @@ TEMPLATE = REPO / "agent" / "targets" / "codex" / "hooks.json.tmpl"
 #: re-review it (spike R5; Codex keys trust on the definition's hash). Changing this pin needs a
 #: CHANGELOG entry headed "Codex users must re-review hooks" carrying the new value
 #: (test_codex_disclosure.py checks that).
-TEMPLATE_SHA256 = "b79884cbc067538e72064000599bb1b989265887322875334516e52da9ac62f8"
+TEMPLATE_SHA256 = "7e71930e6a47ec31666cefb9fc82fe54c1172296866e2fb0fbf19921d23cc6ef"
 
 
 def load():
@@ -64,13 +64,25 @@ def test_rendered_hooks_json_is_valid_and_uses_wrappers(tmp_path):
             win, posix = h["commandWindows"], h["command"]
             assert str(root).replace("/", "\\") + "\\.codex\\hooks\\codex-entry.ps1" in win
             assert str(root).replace("\\", "/") + "/.codex/hooks/codex-entry.sh" in posix
+            assert "-File" in win and "ExecutionPolicy Bypass" in win
             # MEASURED: a hook command that STARTS with a double quote never runs (0/3) -- fails open
             assert not win.startswith('"') and not posix.startswith('"')
-            # ONE command, started with Windows PowerShell: every Windows has it, and the entry
-            # script runs under 5.1 and 7 alike. A `pwsh ... || powershell ...` chain does not parse
-            # under 5.1, the shell Codex uses for hooks when PowerShell 7 is absent (#81).
-            assert win.startswith("powershell -NoProfile ") and "pwsh" not in win
-            assert "-File" in win and "ExecutionPolicy Bypass" in win
+
+
+def test_the_guard_runs_from_two_hooks_on_windows_and_one_elsewhere(tmp_path):
+    """The first is 4.3.2's, byte for byte: an update must pass that release's health check, which compares the text,
+    and Codex keeps its review of an unchanged hook. It is a `||` chain, which Windows PowerShell 5.1 cannot parse, and
+    Codex starts hooks under 5.1 when PowerShell 7 is absent (#81). The second is the single command that runs there.
+    Under PowerShell 7 both run. Drop the first in a release that only updates from 4.4 or later."""
+    root = tmp_path / "X4 Foundations"
+    pre = json.loads(load().render_codex_hooks_json(root))["hooks"]["PreToolUse"]
+    assert [g["matcher"] for g in pre] == [".*", ".*"] and all(len(g["hooks"]) == 1 for g in pre)
+    chain, single = (g["hooks"][0] for g in pre)
+    entry = str(root).replace("/", "\\") + "\\.codex\\hooks\\codex-entry.ps1"
+    options = f' -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "{entry}" pre_tool_use'
+    assert chain["commandWindows"] == f"pwsh{options} || powershell{options}"
+    assert single["commandWindows"] == f"powershell{options}"
+    assert chain["timeout"] == single["timeout"] == 60 and single["command"] == "true"
 
 
 def _parse_errors_under_windows_powershell(command: str) -> list:
@@ -95,7 +107,10 @@ def test_every_windows_hook_command_parses_under_windows_powershell_5(tmp_path):
     unchecked. So each rendered command is given to 5.1's parser, not matched against a pattern."""
     d = json.loads(load().render_codex_hooks_json(tmp_path / "X4 Foundations"))
     commands = [h["commandWindows"] for groups in d["hooks"].values() for g in groups for h in g["hooks"]]
-    assert len(commands) == 3
+    chains = [c for c in commands if "||" in c]
+    assert len(commands) == 4 and len(chains) == 1, "only the kept 4.3.2 hook may be a chain"
+    commands.remove(chains[0])
+    assert chains[0].split(" || ")[1] in commands, "the chain's own work must also be a hook that parses"
     for command in commands:
         assert _parse_errors_under_windows_powershell(command) == [], command
 

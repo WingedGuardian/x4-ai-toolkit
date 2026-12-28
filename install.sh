@@ -404,6 +404,16 @@ recycle_copy_prune() {
   recycle_installer_paths "${victims[@]}"
 }
 
+#: Before the copy, and says what a failure leaves behind. Mirror: Recycle-BeforeCopy in install.ps1.
+recycle_before_copy() {   # DEST
+  recycle_copy_prune "$1" && return 0
+  echo "ERROR: old installer files could not be recycled (the reason is above)." >&2
+  echo "  No toolkit file has been copied, so this folder is still the old version. A changed CLAUDE.md, AGENTS.md or" >&2
+  echo "  KNOWLEDGEBASE.md may already be kept under the name given above. Another program may have a file open: close" >&2
+  echo "  editors, terminals and agents that use this folder, then run the same command again. That is safe." >&2
+  return 1
+}
+
 precheck_build_info() {
   local dest="$1" tracked="$2"
   if { [ -e "$dest/BUILD-INFO" ] && [ ! -L "$dest/BUILD-INFO" ] && [ ! -f "$dest/BUILD-INFO" ]; } ||
@@ -482,7 +492,7 @@ copy_toolkit() {
   # kills the script at the cp, neither the prune below nor the config restore after it
   # ever ran. A cleanup that only runs after the copy cannot make the copy possible.
   local junk
-  recycle_copy_prune "$dest" || return 1
+  recycle_before_copy "$dest" || return 1
   # A STALE BUILD-INFO. It names the release this folder came from (the shared core's self-update reads it), so an
   # install from a git checkout over a release install, whose source has none, would otherwise keep the OLD release's
   # file and read as that older version. A generated, shipped file, never a user's: recycled like the prune list, but NOT
@@ -575,7 +585,8 @@ _owned_lines_new() {   # _owned_lines_new TOOLKIT_DIR
   [ -n "$GAME" ]    && echo "X4_GAME=\"$(_esc_env_value "$GAME")\""
   echo "X4_REFERENCE=\"$(_esc_env_value "${REFERENCE:-$t/reference}")\""
   [ -n "$PROFILE" ] && echo "X4_PROFILE=\"$(_esc_env_value "$PROFILE")\""
-  [ -n "$PROFILE" ] && echo "X4_DEBUGLOG=\"$(_esc_env_value "$PROFILE")/debug.txt\""
+  if [ -n "$DEBUGLOG" ]; then echo "X4_DEBUGLOG=\"$(_esc_env_value "$DEBUGLOG")\""
+  elif [ -n "$PROFILE" ]; then echo "X4_DEBUGLOG=\"$(_esc_env_value "$PROFILE")/debug.txt\""; fi
   [ -n "$MODS" ]    && echo "X4_MODS=\"$(_esc_env_value "$MODS")\""
   # CONDITIONAL, matching install.ps1. Emitted unconditionally, with neither
   # --game nor --extensions this wrote `X4_EXTENSIONS=""` while PowerShell omitted
@@ -600,6 +611,70 @@ _paths_env_key() {
   key="${key%"${key##*[![:space:]]}"}"
   if [[ "$key" =~ ^export[[:blank:]]+(.+)$ ]]; then key="${BASH_REMATCH[1]}"; fi
   printf '%s' "$key"
+}
+
+#: The value of KEY in a path config: the last assignment, unquoted. Prints nothing when there is none, and
+#: `__X4_UNREAD__` for one built from other variables, which only a shell could work out.
+_paths_env_value() {   # CONFIG_FILE KEY
+  local line val="" bs='\' out="" c i
+  while IFS= read -r line || [ -n "$line" ]; do
+    line="${line%$CR}"
+    case "$line" in '#'*|'') continue ;; *=*) ;; *) continue ;; esac
+    [ "$(_paths_env_key "$line")" = "$2" ] && val="${line#*=}"
+  done < "$1"
+  val="${val#"${val%%[![:space:]]*}"}"; val="${val%"${val##*[![:space:]]}"}"
+  case "$val" in
+    \'*\') val="${val#?}"; printf '%s' "${val%?}"; return 0 ;;
+    \"*\") val="${val#?}"; val="${val%?}" ;;
+  esac
+  for ((i = 0; i < ${#val}; i++)); do
+    c="${val:i:1}"
+    if [ "$c" = "$bs" ]; then
+      case "${val:i+1:1}" in "$bs"|'"'|'$'|'`') i=$((i + 1)); c="${val:i:1}" ;; esac
+    else
+      case "$c" in '$'|'`') printf '__X4_UNREAD__'; return 0 ;; esac
+    fi
+    out="$out$c"
+  done
+  printf '%s' "$out"
+}
+
+#: AN UPGRADE KEEPS THE PATHS IT WAS NOT GIVEN. This run's value for a path with no flag is a default or a detected
+#: folder, and it replaced a custom X4_REFERENCE, X4_EXTENSIONS, X4_PROFILE or X4_DEBUGLOG in the config. A path that
+#: only follows from the old toolkit or game folder is no choice of the user's: it follows the new one.
+#: Mirror: Use-ConfiguredPaths in install.ps1.
+DEBUGLOG=""
+use_configured_paths() {   # TOOLKIT_DIR -- before precheck_config
+  local f="$1/x4-paths.env" v kept="" old_tk old_game old_profile
+  [ -f "$f" ] || f="$1/.claude/x4-paths.env"
+  { [ -f "$f" ] && [ -r "$f" ]; } || return 0
+  old_tk="$(_paths_env_value "$f" X4_TOOLKIT)"; old_game="$(_paths_env_value "$f" X4_GAME)"
+  old_profile="$(_paths_env_value "$f" X4_PROFILE)"
+  _keep_path() {   # KEY VARIABLE VALUE
+    if [ "$3" = __X4_UNREAD__ ]; then
+      echo "  [WARNING] $1 in $f is built from other variables, so it was not kept; it is set to this run's path. Your old config is kept beside it."
+      return 0
+    fi
+    printf -v "$2" '%s' "$3"; kept="$kept  $1=$3
+"
+  }
+  if [ "$GAME_GIVEN" = 0 ] && [ "$METHOD" != in-game ] && [ -n "$old_game" ] && ! _h_same_path "$old_game" "$GAME" &&
+     { [ -z "$GAME" ] || [ -d "$old_game" ]; }; then _keep_path X4_GAME GAME "$old_game"; fi
+  v="$(_paths_env_value "$f" X4_REFERENCE)"
+  if [ -z "$REFERENCE" ] && [ -n "$v" ] && ! _h_same_path "$v" "$old_tk/reference" && ! _h_same_path "$v" "$1/reference"; then
+    _keep_path X4_REFERENCE REFERENCE "$v"
+  fi
+  v="$(_paths_env_value "$f" X4_EXTENSIONS)"
+  if [ -z "$EXTENSIONS" ] && [ -n "$v" ] && ! _h_same_path "$v" "$old_game/extensions"; then _keep_path X4_EXTENSIONS EXTENSIONS "$v"; fi
+  if [ "$PROFILE_GIVEN" = 0 ] && [ -n "$old_profile" ] && ! _h_same_path "$old_profile" "$PROFILE" &&
+     { [ -z "$PROFILE" ] || [ -d "$old_profile" ] || [ "$old_profile" = __X4_UNREAD__ ]; }; then _keep_path X4_PROFILE PROFILE "$old_profile"; fi
+  v="$(_paths_env_value "$f" X4_DEBUGLOG)"
+  if [ -n "$v" ] && ! _h_same_path "$v" "$old_profile/debug.txt" && ! _h_same_path "$v" "$PROFILE/debug.txt"; then _keep_path X4_DEBUGLOG DEBUGLOG "$v"; fi
+  v="$(_paths_env_value "$f" XRCATTOOL)"
+  if [ "$XRCAT_GIVEN" = 0 ] && [ -n "$XRCAT" ] && [ -f "$v" ] && ! _h_same_path "$v" "$XRCAT"; then _keep_path XRCATTOOL XRCAT "$v"; fi
+  [ -n "$kept" ] || return 0
+  echo "  [note] kept from your x4-paths.env (this run was not given another):"
+  printf '%s' "$kept" | sed 's/^/         /'
 }
 
 #: The same keys as they stand in the file today. Comments and carried keys are
@@ -1023,6 +1098,41 @@ preserve_user_claude_md() {   # DEST -- AFTER every precheck, BEFORE the copy
   echo "         the same folder -- every agent's instructions read it (and a legacy X4-NOTES.md),"
   echo "         and the toolkit never overwrites it."
   _r2_your_edits_hint "$dest" "$to" "$prev"
+  _h_hash_caveat
+}
+
+#: THE USER'S OWN TOP-LEVEL FILES. README tells people to install into their mod's folder, which has a README.md,
+#: LICENSE or .gitignore of its own; the copy replaced them with no word. A file that is neither the source's nor any
+#: release's (scripts/shipped-instruction-hashes.txt) is not ours: it stays, the toolkit's is not copied, and it is
+#: named. Leaves X4_ITEMS without them, so the preview, the prechecks and the copy all follow. CLAUDE.md, AGENTS.md
+#: and KNOWLEDGEBASE.md have their own rules. BUILD-INFO is made per release, so no list knows it.
+#: Mirror: Save-UserTopFiles in install.ps1.
+X4_OWN_SCRIPTS="setup.sh install.sh install.ps1"
+X4_KEPT_FILES=""
+keep_user_files() {   # DEST -- BEFORE the first precheck that reads X4_ITEMS
+  local dest="$1" item rest="" mine=""
+  for item in $X4_ITEMS; do
+    case " $X4_COPY_ITEMS " in *" $item "*) ;; *) rest="$rest $item"; continue ;; esac
+    case "$item" in KNOWLEDGEBASE.md|BUILD-INFO) rest="$rest $item"; continue ;; esac
+    if [ -f "$SRC/$item" ] && [ -f "$dest/$item" ] && ! cmp -s "$SRC/$item" "$dest/$item" && ! _h_is_shipped "$dest" "$item"; then
+      case " $X4_OWN_SCRIPTS " in
+        # In a toolkit's folder these are the toolkit's, whichever build they came from.
+        *" $item "*) [ -d "$dest/tools/x4validate" ] || [ -e "$dest/x4-paths.env" ] || mine="$mine $item" ;;
+        *) X4_KEPT_FILES="$X4_KEPT_FILES $item"; continue ;;
+      esac
+    fi
+    rest="$rest $item"
+  done
+  if [ -n "$mine" ]; then
+    echo "REFUSING: $dest has its own$mine, which the toolkit would replace with its script of that name." >&2
+    echo "  Install into another folder, or rename yours first. Nothing has been changed." >&2
+    exit 2
+  fi
+  X4_ITEMS="${rest# }"
+  [ -n "$X4_KEPT_FILES" ] || return 0
+  echo "  [note] not files this toolkit shipped, so yours are KEPT and the toolkit's are not copied:"
+  for item in $X4_KEPT_FILES; do echo "           $item"; done
+  echo "         The toolkit's are in $SRC_SHOW. (An old toolkit file you edited? Delete it and install again.)"
   _h_hash_caveat
 }
 
@@ -2582,10 +2692,17 @@ if [ "$TOOLKIT_FROM_ENV" = 1 ] && [ "$METHOD" != in-game ]; then
   echo "         environment ($X4_TOOLKIT). An inherited value is NOT a named destination."
 fi
 
+GAME_GIVEN=$([ -n "$GAME" ] && echo 1 || echo 0); PROFILE_GIVEN=$([ -n "$PROFILE" ] && echo 1 || echo 0)
+XRCAT_GIVEN=$([ -n "$XRCAT" ] && echo 1 || echo 0)
 detect_game; detect_profile; detect_xrcat
+_found="$GAME|$PROFILE|$XRCAT"
 ask GAME    "X4 game folder (01.cat..09.cat)" "$GAME"
 ask PROFILE "X4 user profile folder"          "$PROFILE"
 ask XRCAT   "XRCatTool.exe path"              "$XRCAT"
+# Another answer than the one offered is a given path.
+[ "$GAME" = "${_found%%|*}" ] || GAME_GIVEN=1
+_found="${_found#*|}"; [ "$PROFILE" = "${_found%%|*}" ] || PROFILE_GIVEN=1
+[ "$XRCAT" = "${_found#*|}" ] || XRCAT_GIVEN=1
 
 # Normalised HERE and again after the in-arm ask below, because a destination
 # can arrive either way and a single up-front pass would miss the interactive
@@ -2616,7 +2733,9 @@ case "$METHOD" in
     #                         run for no reason.
     if ! same_dir "$SRC" "$TOOLKIT"; then
       require_direction "$TOOLKIT" "$GAME_NAMED"
+      keep_user_files "$TOOLKIT"
     fi
+    use_configured_paths "$TOOLKIT"
     precheck_config "$TOOLKIT"
     precheck_codex_hooks_json "$TOOLKIT"   # written on BOTH branches, so OUTSIDE the guard
     precheck_opencode_config "$TOOLKIT"    # likewise
@@ -2665,7 +2784,9 @@ case "$METHOD" in
     #                         run for no reason.
     if ! same_dir "$SRC" "$TOOLKIT"; then
       require_direction "$TOOLKIT" "$TOOLKIT_NAMED"
+      keep_user_files "$TOOLKIT"
     fi
+    use_configured_paths "$TOOLKIT"
     precheck_config "$TOOLKIT"
     precheck_codex_hooks_json "$TOOLKIT"   # written on BOTH branches, so OUTSIDE the guard
     precheck_opencode_config "$TOOLKIT"    # likewise
@@ -2785,6 +2906,7 @@ case "$METHOD" in
     require_jq_for_global
     precheck_global_locked       # BEFORE the config write, not inside the copier
     precheck_global_settings     # likewise
+    use_configured_paths "$TOOLKIT"
     precheck_config "$TOOLKIT"   # --method global writes the config and never copied
     write_paths_env "$TOOLKIT"
     install_global_claude

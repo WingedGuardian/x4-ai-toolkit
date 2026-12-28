@@ -1065,10 +1065,68 @@ def test_TWIN_the_shipped_claude_wiring_is_OK(sandbox):
 def test_a_missing_PowerShell_matcher_is_FAIL(sandbox):
     p = sandbox.root / ".claude" / "settings.json"
     s = json.loads(p.read_text(encoding="utf-8"))
-    s["hooks"]["PreToolUse"] = [g for g in s["hooks"]["PreToolUse"] if g.get("matcher") != "PowerShell|Monitor"]
+    s["hooks"]["PreToolUse"] = [g for g in s["hooks"]["PreToolUse"] if g.get("matcher") != "PowerShell"]
     p.write_text(json.dumps(s), encoding="utf-8")
     r = {r.id: r for r in doc.check_claude(sandbox.ctx())}["claude.wiring"]
-    assert r.status == doc.FAIL and "PowerShell" in r.detail, r
+    assert r.status == doc.FAIL and "protect-bash.sh for PowerShell (" in r.detail, r
+
+
+@pytest.mark.parametrize("matcher, covered", [("Bash|PowerShell|Monitor", True), ("", True), ("*", True), (".*", True),
+                                              ("Bash, PowerShell, Monitor", True), ("^(Bash|PowerShell|Monitor)$", True),
+                                              ("Bash|PowerShell", False), ("Bash|PowerShellMonitor", False), ("(", False),
+                                              ("(Bash|PowerShell|Moni)", False), ("bash|powershell|monitor", False),
+                                              ("(?i)(bash|powershell|monitor)", False), (7, False),
+                                              ("(Bash|PowerShell|Monitor)+", True), ("(Bash|PowerShell|Monitor)*+", False),
+                                              ("(Bash|PowerShell|Monitor)++", False), (r"\A(Bash|PowerShell|Monitor)\Z", False)])
+def test_claude_wiring_judges_the_tools_a_matcher_covers_not_its_text(sandbox, matcher, covered):
+    """This check also judges the NEXT release during an update, so another way to write the same coverage must pass."""
+    p = sandbox.root / ".claude" / "settings.json"
+    s = json.loads(p.read_text(encoding="utf-8"))
+    guard = [g for g in s["hooks"]["PreToolUse"] if "protect-bash.sh" in json.dumps(g)]
+    assert [g["matcher"] for g in guard] == ["Bash", "PowerShell", "Monitor"]
+    s["hooks"]["PreToolUse"] = [g for g in s["hooks"]["PreToolUse"] if g not in guard] + [{**guard[0], "matcher": matcher}]
+    p.write_text(json.dumps(s), encoding="utf-8")
+    r = {r.id: r for r in doc.check_claude(sandbox.ctx())}["claude.wiring"]
+    assert (r.status == doc.OK) is covered and ("Monitor" in r.detail) is not covered, r
+
+
+GUARD_SCRIPTS = ("protect-bash.sh", "protect-files.sh", "no-detached-launch.sh")
+RUNS_NO_GUARD = {
+    "another folder": lambda h: h.update(command=h["command"].replace("$CLAUDE_PROJECT_DIR", "/elsewhere")),
+    "never reached": lambda h: h.update(command="true || " + h["command"]),
+    "commented out": lambda h: h.update(command="# " + h["command"]),
+    "answer thrown away": lambda h: h.update(command=h["command"] + " >/dev/null"),
+    "async": lambda h: h.update({"async": True}),
+    "asyncRewake": lambda h: h.update(asyncRewake=True),
+    "only some calls": lambda h: h.update({"if": "Bash(git *)"}),
+    "arguments": lambda h: h.update(args=["x"]),
+    "no arguments, still without a shell": lambda h: h.update(args=[]),
+    "empty condition": lambda h: h.update({"if": ""}),
+    "no time to answer": lambda h: h.update(timeout=1),
+    "timeout that is no number": lambda h: h.update(timeout="30"),
+    "another shell": lambda h: h.update(shell="powershell"),
+    "not a command": lambda h: h.update(type="prompt"),
+}
+
+
+@pytest.mark.parametrize("script", GUARD_SCRIPTS)
+@pytest.mark.parametrize("change", [None, "braces", *RUNS_NO_GUARD])
+def test_claude_wiring_needs_a_hook_that_really_runs_the_guard(sandbox, script, change):
+    p = sandbox.root / ".claude" / "settings.json"
+    s = json.loads(p.read_text(encoding="utf-8"))
+    ours = [h for g in s["hooks"]["PreToolUse"] for h in g["hooks"] if script in h.get("command", "")]
+    assert ours
+    for h in ours:
+        if change == "braces":
+            h["command"] = h["command"].replace("$CLAUDE_PROJECT_DIR", "${CLAUDE_PROJECT_DIR}")
+        elif change:
+            RUNS_NO_GUARD[change](h)
+    p.write_text(json.dumps(s), encoding="utf-8")
+    r = {r.id: r for r in doc.check_claude(sandbox.ctx())}["claude.wiring"]
+    if change in (None, "braces"):
+        assert r.status == doc.OK, r
+    else:
+        assert r.status == doc.FAIL and script + " for " in r.detail, r
 
 
 def test_a_missing_no_detached_launch_registration_is_FAIL(sandbox):
@@ -1082,7 +1140,7 @@ def test_a_missing_no_detached_launch_registration_is_FAIL(sandbox):
     s["hooks"]["PreToolUse"] = kept
     p.write_text(json.dumps(s), encoding="utf-8")
     r = {r.id: r for r in doc.check_claude(sandbox.ctx())}["claude.wiring"]
-    assert r.status == doc.FAIL and "Monitor" in r.detail and "not registered" in r.detail         and "the no-detached-launch guard group (matcher " in r.detail, r
+    assert r.status == doc.FAIL and "not registered" in r.detail and "no-detached-launch.sh for Bash, PowerShell, Monitor" in r.detail, r
 
 
 def test_claude_wiring_refuses_an_empty_detector_matcher(sandbox):

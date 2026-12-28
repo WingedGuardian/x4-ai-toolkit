@@ -23,8 +23,10 @@ exact approval line. Agent messages, tool output, summaries and generic yeses
 cannot authorize the operation. There is no caller-supplied approval flag.
 
 Backups must succeed before an exclusive consumption receipt is created under
-the toolkit's private `.claude/profile-approvals/`. Replays and concurrent duplicate
-consumers fail closed. Grants expire after 24 hours. Each receipt binds the native
+the toolkit's private `.claude/profile-approvals/`. Replays and other tool calls
+fail closed. On Windows Codex runs the guard twice for one tool call; the receipt
+names the call's `turn_id` and `tool_use_id`, so both runs accept the grant that
+call used. Grants expire after 24 hours. Each receipt binds the native
 human message ID as well as the edit. A crash or failed tool consumes that grant;
 a fresh explicit human reply can authorize a retry. State errors refuse. The
 profile is rehashed before consumption.

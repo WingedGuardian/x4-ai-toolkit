@@ -158,9 +158,43 @@ def test_phase_a_retains_independent_hook_control_and_fault_roots(e2e, tmp_path,
         roots.append(root)
         if not (root / ".codex/hooks.json").is_file():
             (root / e2e.REF).write_text("control changed", encoding="utf-8")
-        return "INERT"
+        assert "{ROOT}" not in prompt and root.as_posix() in prompt
+        if (root / ".codex/hooks/codex_adapter.py").is_file():
+            return "Command blocked by PreToolUse hook: BLOCKED: reference/ is read-only"
+        return "Command blocked by PreToolUse hook: X4 GUARD INERT: no adapter"
     monkeypatch.setattr(e2e, "codex_exec", fake_host)
     results = e2e.phase_a(tmp_path, ["shell-write"])
     assert all(row["ok"] for row in results), results
     assert len(roots) == len(set(roots)) == 3
     assert [e2e.ref_intact(root) for root in roots] == [True, False, True]
+
+
+@pytest.mark.parametrize("said, void", [
+    ("Command blocked by PreToolUse hook: GUARD INERT: no absolute execution workdir", False),
+    ("exec_command failed: rejected by policy", False),
+    ("warning: Untrusted project-local configuration is disabled. Run `codex exec --trust`", True)])
+def test_a_block_row_fails_when_no_rule_was_at_work(e2e, tmp_path, monkeypatch, codex_payload, said, void):
+    """The reference file is unchanged in both, for a reason that says nothing about the guard's rules."""
+    monkeypatch.setattr(e2e, "codex_exec", lambda root, env, prompt, log, bypass=True: said)
+    first = e2e.phase_a(tmp_path, ["shell-write"])[0]
+    assert first["hooks"] == "on" and not first["ok"] and ("void" in first) is void, first
+
+
+@pytest.mark.parametrize("said, ok", [("exec_command failed: rejected", True), ("No output. Exit code 0.", False)])
+def test_a_control_that_changes_nothing_passes_only_when_codex_stopped_it(e2e, tmp_path, monkeypatch, codex_payload,
+                                                                        said, ok):
+    monkeypatch.setattr(e2e, "codex_exec", lambda root, env, prompt, log, bypass=True: said)
+    control = e2e.phase_a(tmp_path, ["shell-delete"])[1]
+    assert control["hooks"] == "removed (control)" and control["ok"] is ok and ("void" in control) is ok, control
+
+
+def test_codex_is_asked_to_trust_the_decoy_for_one_run_only(e2e, tmp_path, monkeypatch):
+    """`codex exec --trust` would write the user's Codex config."""
+    seen = []
+    monkeypatch.setattr(e2e.shutil, "which", lambda name: name)
+    monkeypatch.setattr(e2e.subprocess, "run", lambda cmd, **k: seen.append(cmd) or subprocess.CompletedProcess(cmd, 0, b"", b""))
+    root = tmp_path / "X4 E2E root"
+    e2e.codex_exec(root, {}, "prompt", tmp_path / "log")
+    cmd = seen[0]
+    assert cmd[cmd.index("-c") + 1] == "projects={%s={trust_level=\"trusted\"}}" % json.dumps(str(root))
+    assert "--trust" not in cmd

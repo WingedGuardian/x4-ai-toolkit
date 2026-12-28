@@ -1031,7 +1031,7 @@ def _configure_windows_codex(root, template=None):
     _write(root, {"tools/x4_harness/codex-hooks.json.tmpl": template.encode("utf-8"),
                   ".codex/hooks/codex-entry.ps1": b"# Rendered hook fixture\n",
                   ".codex/hooks.json": settings.encode("utf-8")})
-    return json.loads(settings)["hooks"]["PreToolUse"][0]["hooks"][0]["commandWindows"]
+    return json.loads(settings)["hooks"]["PreToolUse"][-1]["hooks"][0]["commandWindows"]     # the single command
 
 
 @pytest.mark.parametrize(("answers", "expected", "detail"), [
@@ -1050,7 +1050,7 @@ def test_windows_update_canary_checks_the_configured_pretooluse(world, monkeypat
     requests = []
 
     def run(argv, *, stdin, **kwargs):
-        assert command in str(argv)
+        assert command in str(argv) and "||" not in str(argv)
         assert kwargs["env"]["X4_GUARD_CHECK"] == "1"
         request = json.loads(stdin)
         answer = answers[len(requests)]
@@ -1073,10 +1073,22 @@ def test_windows_update_canary_checks_the_configured_pretooluse(world, monkeypat
         assert len(requests) == 2 and "Write-Output" in requests[1]["tool_input"]["command"]
 
 
-def test_windows_update_canary_does_not_run_a_different_command_even_if_in_the_template(world, monkeypatch):
+def altered_command(altered, single):
+    """`altered` around the shipped command, or (ending in -File) in place of everything before its script path."""
+    return altered + single.split(" -File", 1)[1] if altered.endswith(" -File") else altered.format(single)
+
+
+@pytest.mark.parametrize("altered", ["echo altered", "echo altered & {}", "{} & echo altered", "{} || echo altered",
+                                     "powershell -Command evil -File x; {}", *(
+                                         "powershell " + options + " -File" for options in (
+                                             "-Command calc", "-c calc", "-EncodedCommand ZGlyAA", "-File other",
+                                             "-NoProfile calc", "-NoExit"))])
+def test_windows_update_canary_does_not_run_a_different_command_even_if_in_the_template(world, monkeypatch, altered):
     root, _ = world
     template = json.loads((HARNESS / "codex-hooks.json.tmpl").read_text(encoding="utf-8-sig"))
-    template["hooks"]["PreToolUse"][0]["hooks"][0]["commandWindows"] = "echo altered"
+    single = template["hooks"]["PreToolUse"][-1]["hooks"][0]["commandWindows"]
+    for group in template["hooks"]["PreToolUse"]:
+        group["hooks"][0]["commandWindows"] = altered_command(altered, single)
     _configure_windows_codex(root, json.dumps(template))
     monkeypatch.setattr(doc, "_on_windows", lambda: True)
     monkeypatch.setattr(doc, "_run_windows_codex_hook", lambda *a, **k: pytest.fail("executed an unrelated command"))
@@ -1092,14 +1104,54 @@ def test_windows_update_canary_does_not_run_a_different_command_even_if_in_the_t
 def test_windows_update_canary_refuses_ineffective_hook_wiring(world, monkeypatch, field, value, message):
     root, _ = world
     template = json.loads((HARNESS / "codex-hooks.json.tmpl").read_text(encoding="utf-8-sig"))
-    group = template["hooks"]["PreToolUse"][0]
-    target = group if field == "matcher" else group["hooks"][0]
-    target[field] = value
+    for group in template["hooks"]["PreToolUse"]:
+        target = group if field == "matcher" else group["hooks"][0]
+        target[field] = value
     _configure_windows_codex(root, json.dumps(template))
     monkeypatch.setattr(doc, "_on_windows", lambda: True)
     monkeypatch.setattr(doc, "_run_windows_codex_hook", lambda *a, **k: pytest.fail("used bad hook wiring"))
     code, out, _ = _canary(monkeypatch, root, [_row("toolchain.bash", doc.OK)])
     assert code == 1 and message in out, out
+
+
+@pytest.mark.parametrize("change", ["chain missing", "single missing", "chain twice", "single twice"])
+def test_windows_update_canary_wants_each_shipped_hook_once_in_the_settings(world, monkeypatch, change):
+    root, _ = world
+    _configure_windows_codex(root)
+    path = root / ".codex/hooks.json"
+    settings = json.loads(path.read_text(encoding="utf-8"))
+    pre = settings["hooks"]["PreToolUse"]
+    which = 0 if change.startswith("chain") else 1
+    if change.endswith("missing"):
+        del pre[which]
+    else:
+        pre.append(pre[which])
+    path.write_text(json.dumps(settings), encoding="utf-8")
+    monkeypatch.setattr(doc, "_on_windows", lambda: True)
+    monkeypatch.setattr(doc, "_run_windows_codex_hook", lambda *a, **k: pytest.fail("used bad hook wiring"))
+    code, out, _ = _canary(monkeypatch, root, [_row("toolchain.bash", doc.OK)])
+    assert code == 1 and "expected exactly one rendered" in out, out
+
+
+@pytest.mark.parametrize(("keep", "code", "detail"), [
+    ("single", 0, "both controls"),                       # a later release that dropped the 4.3 chain
+    ("chain", 1, "can run under Windows PowerShell 5.1"),  # issue #81 back again
+])
+def test_windows_update_canary_judges_what_the_shipped_hooks_can_do(world, monkeypatch, keep, code, detail):
+    root, _ = world
+    template = json.loads((HARNESS / "codex-hooks.json.tmpl").read_text(encoding="utf-8-sig"))
+    pre = template["hooks"]["PreToolUse"]
+    pre[:] = [g for g in pre if ("||" in g["hooks"][0]["commandWindows"]) is (keep == "chain")]
+    assert len(pre) == 1
+    _configure_windows_codex(root, json.dumps(template))
+    monkeypatch.setattr(doc, "_on_windows", lambda: True)
+    monkeypatch.setattr(doc, "guard_probe", lambda ctx: ({"REFERENCE": str(root / "reference")}, ""))
+    deny = json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
+                                              "permissionDecisionReason": "BLOCKED: reference/ is read-only"}})
+    monkeypatch.setattr(doc, "_run_windows_codex_hook", lambda argv, *, stdin, **k: subprocess.CompletedProcess(
+        argv, 0, deny if "Remove-Item" in stdin else "", ""))
+    got, out, _ = _canary(monkeypatch, root, [_row("toolchain.bash", doc.OK)])
+    assert got == code and detail in out, out
 
 
 def test_the_hook_probe_keeps_native_and_msys_drive_paths_equivalent():
@@ -1493,3 +1545,96 @@ def test_the_updater_and_the_tests_fingerprint_a_folder_the_same_way(tmp_path):
     (tmp_path / "agent" / "sub" / "b.txt").write_bytes(b"two\n")
     (tmp_path / "agent" / "sub" / "b.txt").rename(tmp_path / "agent" / "sub" / "c.txt")
     assert x4u.tree_fingerprint(tmp_path / "agent") != before, "a renamed file is a different tree"
+
+
+# --- the update that DELIVERS the note: the updater of the installed 4.3.2 runs, which has no such code. It does run the
+# --- new release's setup.sh with X4_SETUP_KEEP_LOCAL=1, after the files are in place, so setup.sh writes the note there.
+
+def _updated_by_an_older_updater(root, source_bytes):
+    """An install after an update that wrote tools/ and CHANGELOG.md but not agent/: `source_bytes` is what agent/ holds
+    of the updater's own source, which within one release is byte for byte the installed tools/x4_harness copy."""
+    _write(root, {"CHANGELOG.md": b"## v4.4.0\n", "docs/d.md": b"old\n",
+                  x4u.UPDATER_SOURCE: source_bytes})
+    return root
+
+
+def test_the_release_folders_setup_names_are_the_ones_no_installer_list_names():
+    require_repo("agent", "docs", ".github", ".git", why="reads which top-level folders a release has")
+    top = subprocess.run(["git", "ls-tree", "-d", "--name-only", "HEAD"], cwd=REPO, capture_output=True, text=True,
+                         check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).stdout.split()
+    items, agent_items, _skip = x4u.install_selection(REPO)
+    named = [*items, *(item for listed in agent_items.values() for item in listed)]
+    unnamed = [name for name in top if not any(x4u._under(name, [i]) or x4u._under(i, [name]) for i in named)]
+    # release/ holds upload packs: `export-ignore`, so no release zip has it.
+    assert sorted(set(unnamed) - {"release"}) == sorted(x4u.RELEASE_ONLY)
+
+
+def test_setup_notes_the_release_folders_when_agent_is_of_another_release(tmp_path):
+    root = _updated_by_an_older_updater(tmp_path, b"the updater of 4.3.2\n")
+    assert x4u.note_stale_release_folders(root) == ["agent", "docs"]
+    assert _note(root) == {"v": 1, "changelog_sha256": hashlib.sha256(b"## v4.4.0\n").hexdigest(),
+                           "left": {"agent": x4u.tree_fingerprint(root / "agent"),
+                                    "docs": x4u.tree_fingerprint(root / "docs")}}
+
+
+@pytest.mark.parametrize("case", ["the same release", "no agent folder", "a user's own agent folder", "a git checkout"])
+def test_TWIN_setup_notes_nothing_when_agent_is_not_a_stale_release_folder(tmp_path, case):
+    """A rollback also runs setup.sh this way: an agent/ of the restored release is current and must not be noted, or
+    the tests would skip checks they can make."""
+    root = _updated_by_an_older_updater(tmp_path, b"the updater of 4.3.2\n")
+    if case == "the same release":
+        (root / x4u.UPDATER_SOURCE).write_bytes((HARNESS / "x4_update.py").read_bytes())
+    elif case == "no agent folder":
+        shutil.rmtree(root / "agent")
+    elif case == "a user's own agent folder":
+        shutil.rmtree(root / "agent")
+        _write(root, {"agent/mine.txt": b"mine\n"})
+    else:
+        (root / ".git").mkdir()
+    assert x4u.note_stale_release_folders(root) == []
+    assert _note(root) is None
+
+
+@pytest.mark.parametrize("by_the_updater", [True, False])
+def test_setup_sh_writes_the_note_only_when_the_updater_runs_it(tmp_path, by_the_updater):
+    """The real setup.sh in a scratch install that has only what the note needs. Its exit code is not asserted: there is
+    no tools/x4validate here to set up."""
+    root = _updated_by_an_older_updater(tmp_path / "an install", b"the updater of 4.3.2\n")
+    shutil.copy(REPO / "setup.sh", root / "setup.sh")
+    for name in ("tools/x4_harness", "tools/modding_harness"):
+        shutil.copytree(REPO / name, root / name, ignore=shutil.ignore_patterns("__pycache__"))
+    env = {k: v for k, v in os.environ.items() if k not in ("CLAUDE_PROJECT_DIR", "X4_TOOLKIT", "X4_SETUP_KEEP_LOCAL")}
+    if by_the_updater:
+        env["X4_SETUP_KEEP_LOCAL"] = "1"
+    done = subprocess.run([x4u.policy(REPO).setup[0], "./setup.sh"], cwd=root, env=env, capture_output=True, text=True,
+                          encoding="utf-8", errors="replace", timeout=300,
+                          creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    said = "Not updated: agent/, docs/" in done.stdout
+    assert said is by_the_updater, done.stdout + done.stderr
+    assert (_note(root) is not None) is by_the_updater, done.stdout + done.stderr
+    assert not list(root.rglob("__pycache__")), "setup left bytecode in the install"
+
+
+# ===================================== the health check of the release being REPLACED must pass on this one too ==
+
+@pytest.mark.parametrize("tag", ["v4.3.1", "v4.3.2"])
+def test_an_earlier_releases_health_check_passes_on_an_install_of_this_one(tmp_path, tag):
+    """An update runs the installed release's `x4doctor --update-canary` on the new files and rolls back when it fails.
+    Those checks compared some hook texts exactly, two fixes changed the texts, and no 4.3.x install could have taken
+    4.4. Nothing here ran an old check on new files, so only a rehearsal with the published zip showed it.
+    Add each release that has the guarded update; drop one only when updates from it are no longer supported."""
+    require_repo(".git", "install.sh", "agent/guards", why="builds the release tree from the toolkit's Git index")
+    flags = dict(creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    old = subprocess.run(["git", "archive", "--format=zip", tag, "scripts", "tools/x4_harness", "tools/modding_harness"],
+                         cwd=REPO, capture_output=True, **flags)
+    if old.returncode:
+        pytest.skip(f"tag {tag} is not in this clone -- its health check was NOT run on this tree")
+    zipfile.ZipFile(io.BytesIO(old.stdout)).extractall(tmp_path / "old")
+    root = _real_install(tmp_path, ["claude", "codex"], _release_tree())
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("X4_", "MODDING_HARNESS_")) and k != "CLAUDE_PROJECT_DIR"}
+    env.update(CLAUDE_CONFIG_DIR=str(tmp_path / "claude-config"), CODEX_HOME=str(tmp_path / "codex-home"))
+    done = subprocess.run([sys.executable, "-I", str(tmp_path / "old/scripts/x4doctor.py"), "--update-canary", "--root",
+                           str(root), "--toolkit", str(root)], cwd=root, env=env, capture_output=True, text=True,
+                          encoding="utf-8", errors="replace", timeout=300, **flags)
+    failed = [line for line in done.stdout.splitlines() if line.lstrip().startswith("FAIL")]
+    assert done.returncode == 0 and "PASS" in done.stdout, "\n".join(failed) or done.stdout[-1500:] + done.stderr[-1500:]
