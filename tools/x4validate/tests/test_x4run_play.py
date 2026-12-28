@@ -165,6 +165,67 @@ def test_a_test_run_never_hands_its_turn_over(tmp_path, monkeypatch):
     assert not [e for e in events if e[0] == "bind"]
 
 
+def _leftover(mode="menu-only", phase="running", process=GAME):
+    return X.RunState(run_id="earlier", approval=X.Approval("u", mode, "t", "main", "2026-11-24T10:00:00Z", True),
+                      phase=phase, process=process, started_at="2026-11-24T10:00:01+00:00")
+
+
+@pytest.mark.parametrize("phase, process", [("running", GAME), ("starting", None)])
+def test_play_refuses_an_earlier_unfinished_run_before_it_joins_the_queue(
+        tmp_path, monkeypatch, capsys, phase, process):
+    fake, store, provider, events, ledger = _bind_world(tmp_path, monkeypatch)
+    provider.enqueue = lambda *a, **k: pytest.fail("joined the queue")
+    store.begin(_leftover(phase=phase, process=process))
+    assert _main(fake, store, PLAY) == 2
+    assert "x4run forget" in capsys.readouterr().err
+    assert fake.calls == [] and events == [] and store.read().run_id == "earlier"
+
+
+BOTH_RELEASED = [("released", slot) for slot in reversed(queue.SLOTS)]
+
+
+@pytest.mark.parametrize("record, left", [("someone else's", BOTH_RELEASED), ("unreadable", [])])
+def test_a_record_that_appears_while_play_waits_for_its_turn(tmp_path, monkeypatch, record, left):
+    """Nothing was started here, so the turn is given back, unless the record cannot be read."""
+    fake, store, provider, events, ledger = _bind_world(tmp_path, monkeypatch)
+
+    def take_turn(owner, path):
+        store.begin(_leftover())
+        if record == "unreadable":
+            store.path.write_bytes(b"")
+        return {"turn": True}
+    provider.take_turn = take_turn
+    assert _main(fake, store, PLAY) != 0
+    assert not any("-applaunch" in c.argv for c in fake.calls)
+    assert events == left and store.path.exists()
+
+
+def test_play_after_a_finished_session_gives_the_turn_back_when_steam_is_not_running(tmp_path, monkeypatch):
+    fake, store, provider, events, ledger = _bind_world(tmp_path, monkeypatch)
+    fake.table.remove(STEAM)
+    store.begin(_leftover("play"))
+    assert _main(fake, store, PLAY) != 0
+    assert not any("-applaunch" in c.argv for c in fake.calls)
+    assert events == BOTH_RELEASED
+
+
+def test_a_start_that_found_no_game_keeps_the_turn(tmp_path, monkeypatch):
+    """A game may still appear, so its record in phase `starting` holds the queue."""
+    fake, store, provider, events, ledger = _bind_world(tmp_path, monkeypatch)
+    fake.launch_spawns()
+    assert _main(fake, store, PLAY) == 1
+    assert store.read().phase == "starting" and events == []
+
+
+def test_a_record_that_changed_during_the_turn_keeps_the_turn(tmp_path, monkeypatch):
+    fake, store, provider, events, ledger = _bind_world(tmp_path, monkeypatch)
+    store.begin(_leftover())
+    approval = X.Approval("u", "play", "user play session", "main", "2026-11-24T10:00:00Z", True)
+    with queue.shared_turn(approval, store.path, say=lambda s: None, sleep=fake.sleep):
+        store.update(_leftover(phase="closing"))
+    assert events == []
+
+
 def test_play_without_steam_is_refused_before_any_launch(tmp_path):
     fake, store = _world(tmp_path, steam=False)
     assert _main(fake, store, PLAY) == 2

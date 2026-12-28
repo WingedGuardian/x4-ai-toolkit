@@ -223,7 +223,8 @@ itself; `x4run play` is the way to do it.
 way, records the game and **returns at once**. It never closes the game and nothing waits for
 it, so closing the agent changes nothing. While the game runs, every other `x4run` launch
 refuses (`X4.exe` is running) and the queue holds other launchers back (it counts a running
-`X4.exe` as busy).
+`X4.exe` as busy). Like `run`, `play` refuses (exit `2`) before it joins the queue when an earlier test run left its
+record behind.
 
 After the user closes the game:
 
@@ -239,6 +240,9 @@ After the user closes the game:
   `bind_play`, or a handover that fails, never fails the session: the turn then frees under the
   queue's ordinary quiet period (30 minutes in the shared queue program). Test runs never hand
   their turn over, because they may still have to restore something after the game closes.
+* **When nothing was started:** `run` and `play` give the queue turn back. They keep it only when the run record is new
+  or changed since they got the turn, when the record cannot be read, or when their own temporary test files may
+  still be live.
 
 Saves are neither backed up nor compared: play changes them on purpose. A user who starts X4
 from Steam directly is not affected by any of this: the hooks govern agents only.

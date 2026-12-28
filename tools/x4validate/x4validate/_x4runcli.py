@@ -317,6 +317,16 @@ def _starting_record(store: StateStore) -> bool:
     return state is not None and state.process is None
 
 
+def _refuse_unfinished(store: StateStore) -> None:
+    """Refuse BEFORE joining the queue when an earlier run's record is in the way. The record of a
+    play session may stay: once its game has closed, the launch clears it."""
+    previous = store.read()
+    if (previous is not None and (previous.approval.mode != "play"
+            or previous.phase != "running" or previous.process is None)):
+        hint = _STARTING_HINT if _starting_record(store) else "use x4run stop or x4run forget"
+        raise UnfinishedRun(f"a run record already exists at {store.path}; {hint}")
+
+
 def _failure(exc: BaseException, io: _Io) -> int:
     """One place that turns an exception into a message and an exit code. Never a traceback.
 
@@ -480,12 +490,7 @@ def _cmd_run(args, command, *, run, sleep, clock, game_root, store, ready_probe,
 
             if test_context is not None:
                 raise ValueError("a manifest and a supplied outer test context cannot be combined")
-            if store.path.exists():
-                previous = store.read()
-                if (previous is not None and (previous.approval.mode != "play"
-                        or previous.phase != "running" or previous.process is None)):
-                    hint = _STARTING_HINT if _starting_record(store) else "use x4run stop or x4run forget"
-                    raise UnfinishedRun(f"a run record already exists at {store.path}; {hint}")
+            _refuse_unfinished(store)
             deployment = (Deployment.from_file(plan, root, store.folder) if plan is not None
                           else Deployment.observation(root, store.folder))
             try:
@@ -613,6 +618,10 @@ def _cmd_play(args, *, run, sleep, clock, game_root, store, io: _Io) -> int:
         io.err("x4run: refused: the game root cannot be resolved (set X4_GAME or configure "
                "the toolkit); nothing was started")
         return 2
+    try:
+        _refuse_unfinished(store)
+    except (UnfinishedRun, CorruptState, OSError) as exc:
+        return _failure(exc, io)
     io.say(f"approval: by {approval.approved_by}; mode play; desktop {approval.desktop}; recorded_at "
            f"{approval.recorded_at}")
     io.say(f"launch window: exclusive by agreement. Game folder: {root}")
