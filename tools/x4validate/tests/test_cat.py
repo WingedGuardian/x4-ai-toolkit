@@ -183,7 +183,7 @@ def _write_raw_cat(mod_dir, cat_name, rows):
 
 
 def test_malformed_line_with_readable_size_still_advances_the_offset(tmp_path, caplog):
-    """A line unusable as a member (here: a bad md5) still occupies its size in the .dat."""
+    """A line with a bad md5 still occupies its size in the .dat, and stays listed as a file that cannot be read."""
     mod = tmp_path / "m"
     _write_raw_cat(mod, "ext_01.cat", [
         ("sfx/broken.wav", b"X" * 77, 1700000000, "not-an-md5"),
@@ -191,26 +191,74 @@ def test_malformed_line_with_readable_size_still_advances_the_offset(tmp_path, c
     ])
     with caplog.at_level("WARNING", logger="x4validate._cat"):
         vfs = _cat.build_mod_vfs(mod, xml_only=False)
-    assert set(vfs) == {"md/after.xml"}
+    assert set(vfs) == {"sfx/broken.wav", "md/after.xml"}
     assert _cat.read_member(vfs["md/after.xml"]) == b"<ok/>"
-    assert "still advance the offset" in caplog.text
+    with pytest.raises(OSError, match="MD5 mismatch"):
+        _cat.read_member(vfs["sfx/broken.wav"])
+    assert "not-an-md5" in caplog.text
 
 
-def test_unreadable_size_stops_the_catalog_and_says_so(tmp_path, caplog):
-    """After a line whose size cannot be read every later offset is a guess: nothing
-    after it is indexed, and the warning names how many lines that drops."""
-    mod = tmp_path / "m"
-    mod.mkdir()
-    (mod / "ext_01.cat").write_text(
-        "md/a.xml 4 1700000000 " + hashlib.md5(b"<a/>").hexdigest() + "\n"
-        "garbage line without numbers here\n"
-        "md/b.xml 4 1700000000 " + hashlib.md5(b"<b/>").hexdigest() + "\n",
-        encoding="utf-8")
-    (mod / "ext_01.dat").write_bytes(b"<a/>JUNK<b/>")
+def _three_member_mod(tmp_path, bad_line, *, data=b"<b/>"):
+    """a.xml, then *bad_line* over *data* in the .dat, then c.xml. `{md5}` in the line is the md5 of *data*."""
+    def row(name, body):
+        return f"md/{name} {len(body)} 1700000000 {hashlib.md5(body).hexdigest()}"
+    mod = tmp_path / "live" / "mod"
+    mod.mkdir(parents=True)
+    line = bad_line.format(md5=hashlib.md5(b"<b/>").hexdigest())
+    (mod / "ext_01.cat").write_text("\n".join([row("a.xml", b"<a/>"), line, row("c.xml", b"<c/>")]) + "\n",
+                                    encoding="utf-8")
+    (mod / "ext_01.dat").write_bytes(b"<a/>" + data + b"<c/>")
+    return mod
+
+
+def _reads(mod):
+    """What each indexed XML member gives: its bytes, or "lost" where the reader says it cannot."""
+    out = {}
+    for path, member in _cat.build_mod_vfs(mod).items():
+        try:
+            out[path] = _cat.read_member(member)
+        except OSError:
+            out[path] = "lost"
+    return out
+
+
+@pytest.mark.parametrize("bad_line, data, want", [
+    ("# packed by my tool", b"", {"md/a.xml": b"<a/>", "md/c.xml": b"<c/>"}),
+    ("md/b.xml 4 yesterday {md5}", b"<b/>", {"md/a.xml": b"<a/>", "md/b.xml": b"<b/>", "md/c.xml": b"<c/>"}),
+    ("md/b.xml 4 1700000000 not-an-md5", b"<b/>", {"md/a.xml": b"<a/>", "md/b.xml": "lost", "md/c.xml": b"<c/>"}),
+    ("md/b.xml 4x 1700000000 {md5}", b"<b/>", {"md/a.xml": b"<a/>", "md/b.xml": "lost", "md/c.xml": "lost"}),
+    ("md/b.xml  1700000000 {md5}", b"<b/>", {"md/a.xml": b"<a/>", "md/b.xml": "lost", "md/c.xml": "lost"}),
+    ("md/b.xml -4 1700000000 {md5}", b"<b/>", {"md/a.xml": b"<a/>", "md/b.xml": "lost", "md/c.xml": "lost"}),
+], ids=["comment", "bad time", "bad md5", "garbled size", "empty size", "negative size"])
+def test_a_bad_catalog_line_loses_no_file_without_a_trace(tmp_path, caplog, bad_line, data, want):
+    """A file the catalog names is read, or fails when it is read, which every caller records. The store's input
+    snapshot rewrites the catalog and must give the same answers."""
+    from x4validate import _inputs
+    mod = _three_member_mod(tmp_path, bad_line, data=data)
     with caplog.at_level("WARNING", logger="x4validate._cat"):
-        vfs = _cat.build_mod_vfs(mod)
-    assert set(vfs) == {"md/a.xml"}
-    assert "remaining 1 line(s)" in caplog.text
+        assert _reads(mod) == want
+    assert "ext_01.cat line 2" in caplog.text
+    w = _inputs._Writer(tmp_path / "snap")
+    w.put_cat("mod/ext_01.cat", mod / "ext_01.cat", 0)
+    assert _reads(tmp_path / "snap" / "mod") == want
+
+
+def test_a_well_formed_catalog_gives_no_warning(tmp_path, caplog):
+    mod = _three_member_mod(tmp_path, "md/b.xml 4 1700000000 {md5}\n")   # and a blank line
+    with caplog.at_level("WARNING", logger="x4validate._cat"):
+        assert _reads(mod) == {"md/a.xml": b"<a/>", "md/b.xml": b"<b/>", "md/c.xml": b"<c/>"}
+    assert not caplog.records
+
+
+def test_the_merge_records_a_packed_file_whose_catalog_line_is_bad(tmp_path):
+    """The user-visible end: the mod's diff is named as not read, never left out in silence."""
+    ref = tmp_path / "reference"
+    (ref / "libraries").mkdir(parents=True)
+    (ref / "libraries" / "wares.xml").write_text("<wares/>", encoding="utf-8")
+    mod = tmp_path / "mod"
+    _write_raw_cat(mod, "ext_01.cat", [("libraries/wares.xml", b"<diff/>", 1700000000, "not-an-md5")])
+    res = _merge.build_effective("libraries/wares.xml", _merge.Config(reference=ref), extra_overlays=[mod])
+    assert [s for s in res.skipped if "wares.xml" in str(s)], res.skipped
 
 
 def test_input_snapshot_keeps_offsets_past_negative_mtime_and_malformed_lines(tmp_path):
