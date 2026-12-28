@@ -242,12 +242,17 @@ def test_a_sub_macro_in_a_patch_of_a_mod_that_is_not_active_is_info(tmp_path, mo
     assert [f.severity for f in found] == ["info"] and "inactive patch" in found[0].message
 
 
-def test_a_sub_macro_in_an_op_whose_guard_is_false_is_not_followed(tmp_path):
+def test_a_sub_macro_in_an_op_whose_guard_is_false_is_followed_only_when_the_mod_is_checked_alone(tmp_path):
+    """Alone, a guard on another mod is false whether or not that mod is installed, so the link is named, not judged."""
     ref = _ref(tmp_path)
+    other = tmp_path / "other_mod"
+    _w(other / "content.xml", '<content id="other_mod" name="o" version="1"/>')
     mod = _patch_mod(tmp_path, _ADD_CONNECTION.format("nobody_registered_macro"))
     rep = _check.Report()
     rep.guarded_off.add(("assets/v/vanilla_shield_macro.xml", 0))
-    assert _file_findings(mod, ref, rep) == []
+    assert _file_findings(mod, ref, rep, overlays=(other, mod)) == []
+    alone = _file_findings(mod, ref, rep)
+    assert [f.severity for f in alone] == ["info"] and "not judged" in alone[0].message
 
 
 # --- the engine ignores letter case in macro and component names -------------------------------

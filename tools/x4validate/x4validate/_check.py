@@ -764,7 +764,8 @@ class Report:
     #: whose absence caused every "nothing examined rendered as OK" defect.
     skipped: list[Skipped] = field(default_factory=list)
     #: (lower-cased vpath, position among the diff's ops) of every op whose `if=` guard is
-    #: false: the engine does not apply it, so what it would add is not in the game.
+    #: false on the tree of this run: with the other mods loaded (Tier B) the engine does not
+    #: apply it, so what it would add is not in the game; alone, see `_guarded_off_why`.
     #: Written by the selector check, which evaluates each guard against the patch-time
     #: tree; read by the checks that judge added content.
     guarded_off: set[tuple[str, int]] = field(default_factory=set)
@@ -2049,6 +2050,18 @@ def _ref_severity(vpath: str, config: _merge.Config) -> tuple[str, str]:
                     "not merge -- re-check with `--tier b`]")
 
 
+def _guarded_off_why(config: _merge.Config) -> str:
+    """Why a finding in an op whose `if=` is false is INFO.
+
+    Tier A loads no other mod, so a guard on one is false there whether or not that mod is
+    installed. INFO, as `_ref_severity` gives a cross-mod reference: such an op usually names
+    the other mod's content, so an error would fail a correct compatibility patch."""
+    if config.overlays:
+        return " [the op's if= is false, so the engine does not apply it -- not a defect in this game]"
+    return (" [not judged: the op's if= is false here, but Tier A loads no other mod, so it may be "
+            "true in your game -- re-check with `--tier b`]")
+
+
 def check_references(mod_dir: Path, config: _merge.Config, report: Report) -> None:
     """Flag references the mod *introduces* that resolve to no definition.
 
@@ -2143,8 +2156,7 @@ def check_references(mod_dir: Path, config: _merge.Config, report: Report) -> No
                                              where=vpath, expressions=expressions):
                     sev, why = _sev_for(vpath)
                     if guarded:
-                        sev, why = "info", (" [the op's if= is false, so the engine does not "
-                                            "apply it -- not a defect in this game]")
+                        sev, why = "info", _guarded_off_why(config)
                     report.add(sev, "ref",
                                f"introduced {d.kind} reference does not resolve: {d.ref}{why}",
                                vpath, d.line)
@@ -2180,7 +2192,7 @@ def _attribute_target(op: etree._Element) -> str:
 
 
 def _in_guarded_off_op(el: etree._Element, vpath: str, report: Report) -> bool:
-    """Does *el* sit in a diff op whose `if=` guard is false, so the engine never applies it?"""
+    """Does *el* sit in a diff op whose `if=` guard is false (`Report.guarded_off`)?"""
     top = next((a for a in (el, *el.iterancestors())
                 if a.getparent() is not None and a.getparent().tag == "diff"), None)
     if top is None:
@@ -2197,25 +2209,29 @@ def check_file_existence(mod_dir: Path, config: _merge.Config, report: Report) -
     macro_index = _resolve.build_index(config, mod_overlay, _resolve.MACRO_INDEX, report)
     component_index = _resolve.build_index(config, mod_overlay, _resolve.COMPONENT_INDEX, report)
     seen: set[str] = set()   # lower-cased: the engine reads two spellings as one name
-    seen_inactive: set[str] = set()   # apart, or an unloaded patch would hide a loaded file's error
+    seen_inactive: set[str] = set()   # apart, or a patch or op that may not apply would hide an error
+    not_judged = _guarded_off_why(config)
     docs = EngineDocs(config, mod_dir, report,
                       {"macro": macro_index, "component": component_index})
     for vpath, diff_root in iter_diff_files(mod_dir):
         for i, holder in _added_subtrees(diff_root):
-            if (vpath.lower(), i) in report.guarded_off:
+            off = (vpath.lower(), i) in report.guarded_off
+            if off and config.overlays:
                 continue   # never applied; the selector check has already said so for this op
+            judged = seen_inactive if off else seen
             for comp in holder.xpath("//component[@ref]"):
                 macro = comp.get("ref")
-                if macro.lower() in seen:
+                if macro.lower() in judged:
                     continue
-                seen.add(macro.lower())
+                judged.add(macro.lower())
                 # The effective index (build_index) already names the engine's FILE, and a
                 # merged document's first node is the game's -- the same file. Only an
                 # unbuildable merged document changes the answer: then nothing is judged.
                 if docs.node("macro", macro) is EngineDocs.UNKNOWN:
                     continue   # the skip is recorded; no link verdict from a guess
                 for msg in _resolve.macro_component_links(macro, macro_index, component_index):
-                    report.add("error", "file", msg, vpath, comp.sourceline or 0)
+                    report.add("info" if off else "error", "file", msg + (not_judged if off else ""),
+                               vpath, comp.sourceline or 0)
 
     # Issue #44: the mod's own COMPLETE macro files. A new ship brings its storage, shield and engine
     # macros by <connection><macro ref>, and its own hull by <macro><component ref>; neither was
@@ -2291,16 +2307,18 @@ def check_file_existence(mod_dir: Path, config: _merge.Config, report: Report) -
         if root.tag == "diff":
             # The same references brought in by a patch: a whole <connection>, a <macro ref> put
             # straight into an existing one, or a new value for the @ref of one that is there.
-            ops = [op for i, op in enumerate(o for o in root if isinstance(o.tag, str))
-                   if op.tag in ("add", "replace") and (vpath.lower(), i) not in report.guarded_off]
-            subs = [(sub.get("ref"), sub.sourceline or 0) for op in ops
+            ops = [(op, (vpath.lower(), i) in report.guarded_off)
+                   for i, op in enumerate(o for o in root if isinstance(o.tag, str))
+                   if op.tag in ("add", "replace")]
+            ops = [(op, off) for op, off in ops if not (off and config.overlays)]
+            subs = [(sub.get("ref"), sub.sourceline or 0, off) for op, off in ops
                     for sub in op.xpath(".//connection/macro[@ref] | ./macro[@ref]")]
-            subs += [((op.text or "").strip(), op.sourceline or 0) for op in ops
+            subs += [((op.text or "").strip(), op.sourceline or 0, off) for op, off in ops
                      if _DIFF_MACRO_REF.search(_attribute_target(op)) and (op.text or "").strip()]
             # A patch of a mod that is not active is never loaded, so nothing in it is a defect.
             sev, why = _ref_severity(vpath, config) if subs and config.overlays else ("error", "")
-            for macro, line in subs:
-                _follow_sub_macro(macro, line, vpath, why if sev == "info" else "")
+            for macro, line, off in subs:
+                _follow_sub_macro(macro, line, vpath, not_judged if off else why if sev == "info" else "")
             continue
         if root.tag != "macros":
             continue
@@ -2551,15 +2569,20 @@ def check_connections(mod_dir: Path, config: _merge.Config, report: Report) -> N
         refs = node.xpath("./component/@ref") if node is not None else []
         return refs[0] if refs else None
 
+    def never_applied(lo, vpath):   # the selector check has said so
+        return bool(config.overlays) and _in_guarded_off_op(lo, vpath, report)
+
     def check_loadout(lo, comp_ref, vpath, label):
+        off = _in_guarded_off_op(lo, vpath, report)
         conns = conns_for_component(comp_ref)
         if conns is None:
             return
         for conn_name, line in _resolve.loadout_targets(lo):
             if conn_name not in conns:
-                report.add("error", "connection",
+                report.add("info" if off else "error", "connection",
                            f"loadout {label} references connection '{conn_name}' "
-                           f"not on component '{comp_ref}'", vpath, line)
+                           f"not on component '{comp_ref}'" + (_guarded_off_why(config) if off else ""),
+                           vpath, line)
 
     for vpath, root in iter_mod_xml_roots(mod_dir):
         # Inline loadouts: <macro ...><loadouts>... (component ref in the same macro)
@@ -2567,11 +2590,11 @@ def check_connections(mod_dir: Path, config: _merge.Config, report: Report) -> N
             crefs = macro.xpath("./component/@ref")
             comp_ref = crefs[0] if crefs else None
             for lo in macro.xpath(".//loadout"):
-                if not _in_guarded_off_op(lo, vpath, report):   # the selector check has said so
+                if not never_applied(lo, vpath):
                     check_loadout(lo, comp_ref, vpath, f"in {macro.get('name')}")
         # Centralized loadouts.xml: <loadout macro="M">
         for lo in root.xpath("//loadout[@macro]"):
-            if not _in_guarded_off_op(lo, vpath, report):
+            if not never_applied(lo, vpath):
                 check_loadout(lo, component_of_macro(lo.get("macro")), vpath, f"for {lo.get('macro')}")
 
 
