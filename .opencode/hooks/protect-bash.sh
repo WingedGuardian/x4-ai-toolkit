@@ -680,7 +680,7 @@ on writes_documents && advise "This writes or deletes under the Documents folder
 # decides -- including `mv -t <dir>` and a `tee` behind a wrapper, both of which the
 # bash version missed because it required the verb to be the segment's first word.
 on copy_into_game_or_profile \
-  && advise "Copying into a game or profile directory. That is the documented DEPLOY path, so it is allowed -- but use dev/_tools/deploy.py rather than a hand-rolled cp: it refuses a wrong destination, deletes orphans one named file at a time, and re-reads the destination to prove every file is byte-identical."
+  && advise "Copying into a game or profile directory. That is the documented DEPLOY path, so it is allowed -- but a script is safer than a hand-rolled cp: one that refuses a wrong destination, deletes leftovers one named file at a time, and re-reads the destination to prove every file is byte-identical."
 
 # === CONFIRM — output redirect into game or profile dirs ===
 # MEASURED 2026-08-30: 1,269 of 1,320 hits were `2>/dev/null` plus a game path mentioned
