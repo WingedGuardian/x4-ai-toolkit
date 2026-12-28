@@ -119,8 +119,8 @@ class Deployment:
                     or not self.common.absolute(self.profile).is_dir()):
                 raise ValueError("observation context does not match this toolkit and profile")
             folder = _x4testplan.journal_path(self.plan, ROOT)
-            if folder.is_relative_to(self.game) or folder.is_relative_to(self.profile.parent):
-                raise ValueError("the test context journal must be outside the game and profiles")
+            if folder.is_relative_to(self.profile.parent):   # below the game is fine: nothing there is staged or watched
+                raise ValueError("the test context journal must be outside the profiles")
             return folder
         return _x4testplan.validate_deployment(self.plan, ROOT, self.roots, check_live=check_live)
 

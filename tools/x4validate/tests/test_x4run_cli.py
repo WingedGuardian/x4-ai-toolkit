@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import argparse
 import io
+import json
 import os
 import subprocess
 import sys
@@ -1595,3 +1596,22 @@ def test_a_high_slot_under_another_mode_keeps_the_plain_refusal(tmp_path):
     with pytest.raises(_x4runload.SaveLoadUnavailable, match="requires an approved manual slot") as info:
         _x4runload.SaveLoader(tmp_path, tmp_path, approval, timeout=1, clock=lambda: 0.0, sleep=lambda s: None)
     assert "copy" not in str(info.value)
+
+
+@pytest.mark.parametrize("place, allowed", [("toolkit", True), ("elsewhere", False)])
+def test_the_save_store_may_be_below_the_game_only_inside_a_toolkit_installed_there(tmp_path, monkeypatch, place, allowed):
+    """The guards keep an in-game toolkit's save backups there too, and save-restore reads them from there."""
+    game = tmp_path / "game"
+    workspace = game / "toolkit" if place == "toolkit" else tmp_path / "beside"
+    config = workspace / ".modding-agent-harness"
+    config.mkdir(parents=True)
+    store = {} if place == "toolkit" else {"save_store": str(game / "backups")}
+    (config / "config.json").write_text(json.dumps({"save_reserve_bytes": 0, **store}), encoding="utf-8")
+    monkeypatch.setattr(cli._x4runsaves, "_workspace", lambda: workspace)
+    state = tmp_path / "state"
+    state.mkdir()
+    if allowed:
+        assert cli._x4runsaves.resolve(game, state)[2].root.is_relative_to(workspace)
+    else:
+        with pytest.raises(cli._x4runsaves.SaveCheckFailed, match="outside the game"):
+            cli._x4runsaves.resolve(game, state)

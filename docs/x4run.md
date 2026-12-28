@@ -361,7 +361,8 @@ measured with the staged helper in an approved run.
 
 Before sending the Steam launch request, x4run checks the save directory resolved by
 X4_PROFILE or X4_SAVES, including quick, auto, and manual saves. The configured save
-vault and run state must be on a local destination outside the game and profile.
+vault and run state must be on a local destination outside the game and profile. A toolkit installed in the
+game folder keeps its vault inside itself, as the guards do.
 Use the neutral harness save-store setting to select a separate vault for an in-game
 toolkit install. An unavailable folder, unverified backup, or concurrent change
 refuses the launch.

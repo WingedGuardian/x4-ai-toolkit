@@ -177,6 +177,34 @@ def test_run_without_a_deployment_still_fences_the_selected_profile(demo, monkey
     assert not (store.folder / "test-context.json").exists()
 
 
+def test_a_run_without_a_deployment_works_with_the_toolkit_installed_in_the_game_folder(demo, monkeypatch):
+    """`install --method in-game` is supported; the journal in the toolkit is then below the game folder."""
+    game, store, args, _, _, _, _, _ = demo
+    cut = args.index("--test-context")
+    toolkit = game / "toolkit"
+    toolkit.mkdir()
+    monkeypatch.setattr(_x4testdeploy, "ROOT", toolkit)
+    journals = []
+
+    def cycle(*args, test_context, **kwargs):
+        test_context.verify_launch(game)
+        journals.append(test_context.folder)
+        return CycleReport(False, False, None, None, ("synthetic pre-launch refusal",), False)
+
+    monkeypatch.setattr(_x4runcli, "run_cycle", cycle)
+    assert _x4runcli.main(args[:cut] + args[cut + 2:], store=store, game_root=game) == 2
+    assert journals and journals[0].is_relative_to(toolkit)
+
+
+def test_a_staged_deployment_still_refuses_a_toolkit_in_the_game_folder(demo, capsys):
+    game, store, args, _, _, _, _, _ = demo
+    (game / "toolkit").mkdir()
+    plan = json.loads(open(args[args.index("--test-context") + 1], encoding="utf-8").read())
+    with pytest.raises(ValueError, match="outside"):
+        _x4testplan.validate_deployment({**plan, "toolkit": str(game / "toolkit")}, game / "toolkit",
+                                        {"game": str(game), "profile": plan["normal_profile"], "mods": str(game)})
+
+
 def test_only_planned_file_operations_are_allowed(tmp_path):
     """The plan bounds what x4run may touch, including rollback; nothing else is permitted."""
     target = tmp_path / "game/extensions/fixture/new.xml"
