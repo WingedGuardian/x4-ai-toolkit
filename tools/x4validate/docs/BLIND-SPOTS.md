@@ -8229,11 +8229,19 @@ the bare-python unit tests).
 **2026-12-27 (issue #82): a computed path was judged by the names in it.** `[IO.Path]::Combine`, `-f`, `-replace` and added
 lists were flattened into one text, and a delete or write of that text was allowed. The translator now makes one more
 reading in which a computed value is worked out or unknown, and the guard judges both; the second can only add a refusal.
-Replayed over 25,519 command
-texts (3,627 from past sessions): none became looser, 6 of the past ones are now refused or asked about: 5 deletes in a
-loop and 1 copy over a Claude Code settings file. **Still open:** a list or variable changed in a way the text does not show (a method, a function that receives it) is
-judged by its first value; a relative delete after `Set-Location` to an unreadable folder, or to the second folder of a
-loop, is allowed, as in the Bash half; `robocopy`/other programs get only what their words say.
+A computed date, number or GUID in a path is judged twice, with it and as nothing at all: the call may fail, or print a
+word. So a dated folder directly inside a folder that holds a protected one (the home folder, a drive root) is refused.
+
+Replayed over 3,627 commands from past sessions: none became looser, 6 are now refused or asked about: 5 deletes in a loop
+and 1 copy over a Claude Code settings file. Before the date rule took its final form, the same held for about 21,900
+generated texts.
+
+**Still open**, all allowed before too. A list or variable changed in a way the text does not show (a method, `Set-Variable`,
+`iex`, a later round of a loop, a function that receives it) is judged by its first value, and one that is set only
+sometimes is not judged as empty. `$(80462973 + 1)` and `$id++` are not added up, and a number in a folder name is not
+compared with a folder named by a number. A relative delete after `Set-Location` to an unreadable folder, or to the second
+folder of a loop, is allowed, as in the Bash half. `cmd /c "rd <folder>\$date"` is judged with the date only.
+`robocopy`/other programs get only what their words say.
 
 ## F146 — Grep and Glob honour `.gitignore`, so a git-ignored search root is INVISIBLE, and the packed-archive advisory explained the zero wrongly · **DEFECT (measured)** · confidence 95% · ✅ FIXED 2026-10-02 (hook + agent text)
 
