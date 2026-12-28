@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import re
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -83,6 +84,46 @@ def test_a_dry_run_names_the_files_it_would_keep(installer, tmp_path):
     assert r.returncode == 0, _ok(r)
     assert "README.md" in r.stdout.split("KEPT", 1)[1]
     assert "      README.md\n" not in r.stdout.replace("\r", "").split("would be copied:", 1)[1]
+
+
+def _lines_to_add(r) -> list[str]:
+    """The .gitignore lines the installer names, as a user copies them from the screen."""
+    said = r.stdout.replace("\r", "")
+    if "add these lines to your .gitignore" not in said:
+        return []
+    return said.split("add these lines to your .gitignore", 1)[1].split("\n\n", 1)[0].split("\n")[1:]
+
+
+@INSTALLERS
+def test_a_kept_gitignore_comes_with_the_lines_that_keep_private_files_out_of_git(installer, tmp_path):
+    src, dest = _source(tmp_path), _fresh(tmp_path)
+    _own_files(dest)
+    r = _install(installer, tmp_path, dest, "--agent", "claude", source=src, over_existing=False)
+    assert r.returncode == 0, _ok(r)
+    lines = _lines_to_add(r)
+    assert lines, _ok(r)
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    # core.excludesFile: this machine's own ignore rules must not answer for the printed ones.
+    git = ["git", "-C", str(repo), "-c", f"core.excludesFile={(tmp_path / 'none').as_posix()}"]
+    subprocess.run([*git, "init", "-q"], check=True)
+    (repo / ".gitignore").write_text(OWN[".gitignore"] + "\n".join(lines) + "\n", encoding="utf-8")
+    private = ["x4-paths.env", "x4-paths.env.bak-1", ".claude/x4-paths.env", ".claude/settings.local.json",
+               ".claude/backups/a.xml", "reference/libraries/wares.xml", "CLAUDE.local.md"]
+    public = ["x4-paths.env.example", ".claude/settings.local.json.example", "content.xml", "extensions/x/content.xml",
+              ".claude/skills/a/reference/b.md"]
+    ignored = subprocess.run([*git, "check-ignore", "--no-index", "--", *private, *public],
+                             capture_output=True, text=True).stdout.split()
+    assert ignored == private, lines
+
+
+@INSTALLERS
+def test_TWIN_no_lines_are_named_when_the_toolkits_gitignore_is_installed(installer, tmp_path):
+    src, dest = _source(tmp_path), _fresh(tmp_path)
+    (dest / "README.md").write_text(OWN["README.md"], encoding="utf-8")
+    r = _install(installer, tmp_path, dest, "--agent", "claude", source=src, over_existing=False)
+    assert r.returncode == 0 and "KEPT" in r.stdout, _ok(r)
+    assert _lines_to_add(r) == [], _ok(r)
 
 
 @INSTALLERS

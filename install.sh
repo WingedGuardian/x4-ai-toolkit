@@ -1119,6 +1119,17 @@ preserve_user_claude_md() {   # DEST -- AFTER every precheck, BEFORE the copy
 #: Mirror: Save-UserTopFiles in install.ps1.
 X4_OWN_SCRIPTS="setup.sh install.sh install.ps1"
 X4_KEPT_FILES=""
+#: What the toolkit's .gitignore keeps out of a commit and a user's own does not: paths, the Nexus key, private notes and
+#: Egosoft's game data. Not the whole file: it also ignores content.xml and extensions/, which are a mod's own.
+#: Mirror: $X4PrivateIgnores in install.ps1.
+X4_PRIVATE_IGNORES="/x4-paths.env*
+!/x4-paths.env.example
+.claude/x4-paths.env*
+.claude/settings.local.json*
+!.claude/settings.local.json.example
+.claude/backups/
+/reference/
+CLAUDE.local.md"
 keep_user_files() {   # DEST -- BEFORE the first precheck that reads X4_ITEMS
   local dest="$1" item rest="" mine=""
   for item in $X4_ITEMS; do
@@ -1143,6 +1154,13 @@ keep_user_files() {   # DEST -- BEFORE the first precheck that reads X4_ITEMS
   echo "  [note] not files this toolkit shipped, so yours are KEPT and the toolkit's are not copied:"
   for item in $X4_KEPT_FILES; do echo "           $item"; done
   echo "         The toolkit's are in $SRC_SHOW. (An old toolkit file you edited? Delete it and install again.)"
+  case " $X4_KEPT_FILES " in
+    *" .gitignore "*)
+      # Unindented: a space in front would become part of the pattern.
+      echo "  [IMPORTANT] git may commit your paths, your Nexus key and the unpacked game files from this folder."
+      echo "         If it is a git repository, add these lines to your .gitignore (those it does not have yet):"
+      printf '%s\n\n' "$X4_PRIVATE_IGNORES" ;;
+  esac
   _h_hash_caveat
 }
 

@@ -875,6 +875,9 @@ function Show-HHashCaveat {
 #: The user's own top-level files: the mirror of install.sh's keep_user_files, which says why. Leaves $X4Items without
 #: them, so the preview, the prechecks and the copy all follow.
 $X4OwnScripts = @('setup.sh','install.sh','install.ps1')
+#: The mirror of install.sh's X4_PRIVATE_IGNORES, which says why these.
+$X4PrivateIgnores = @('/x4-paths.env*','!/x4-paths.env.example','.claude/x4-paths.env*','.claude/settings.local.json*',
+                      '!.claude/settings.local.json.example','.claude/backups/','/reference/','CLAUDE.local.md')
 function Save-UserTopFiles($dest) {   # BEFORE the first precheck that reads $X4Items
   $rest = @(); $kept = @(); $mine = @()
   $inToolkit = (Test-Path -LiteralPath (Join-Path $dest 'tools\x4validate') -PathType Container) -or
@@ -899,6 +902,13 @@ function Save-UserTopFiles($dest) {   # BEFORE the first precheck that reads $X4
   Write-Host "  [note] not files this toolkit shipped, so yours are KEPT and the toolkit's are not copied:"
   foreach ($i in $kept) { Write-Host ('           ' + $i) }
   Write-Host ("         The toolkit's are in " + $SRC + '. (An old toolkit file you edited? Delete it and install again.)')
+  if ($kept -contains '.gitignore') {
+    # Unindented: a space in front would become part of the pattern.
+    Write-Host '  [IMPORTANT] git may commit your paths, your Nexus key and the unpacked game files from this folder.'
+    Write-Host '         If it is a git repository, add these lines to your .gitignore (those it does not have yet):'
+    foreach ($line in $X4PrivateIgnores) { Write-Host $line }
+    Write-Host ''
+  }
   Show-HHashCaveat
 }
 
