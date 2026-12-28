@@ -5,6 +5,7 @@ That evening a run launched X4 that the shared queue never saw: it used the same
 SHARED_CLAIMS_LEDGER pointing at a second ledger, and a session without X4RUN_SHARED_CLAIMS skips the queue.
 """
 import json
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -18,9 +19,77 @@ def _setting(folder, provider, ledger):
                                              encoding="utf-8")
 
 
-def test_no_setting_and_no_environment_means_no_queue(tmp_path, monkeypatch):
+def test_without_a_setting_the_queue_that_ships_with_the_toolkit_is_used(tmp_path, monkeypatch):
+    """A toolkit whose queue program lives only on its maintainer's PC cannot launch anywhere else."""
     monkeypatch.delenv(queue.PROVIDER_ENV, raising=False)
-    assert queue.configured_provider(tmp_path) == (None, None)
+    monkeypatch.setattr(queue, "_default_dir", lambda: tmp_path)
+    assert queue.configured_provider(tmp_path) == (str(queue.SHIPPED), tmp_path / queue.LEDGER_FILE)
+
+
+def test_the_shipped_queue_program_is_in_the_folder_the_installers_copy():
+    shipped = Path(queue.__file__).resolve().parents[2] / "shared_claims.py"
+    assert shipped.is_file() and shipped.parent.name == "tools"
+    assert queue._provider(shipped).GAME_IMAGES
+
+
+def test_a_moved_state_folder_still_uses_the_one_queue(tmp_path, monkeypatch):
+    monkeypatch.delenv(queue.PROVIDER_ENV, raising=False)
+    monkeypatch.setattr(queue, "_default_dir", lambda: tmp_path / "default")
+    assert queue.configured_provider(tmp_path / "moved")[1] == tmp_path / "default" / queue.LEDGER_FILE
+
+
+def _pin(monkeypatch, tmp_path, text):
+    pin = tmp_path / "machine-ledger.json"
+    pin.write_text(text, encoding="utf-8")
+    real = queue._provider
+    def provider(path):
+        module = real(path)
+        module.machine_pin_path = lambda: pin
+        return module
+    monkeypatch.setattr(queue, "_provider", provider)
+    monkeypatch.delenv(queue.PROVIDER_ENV, raising=False)
+
+
+def test_the_shipped_queue_uses_the_ledger_this_machine_pins_for_every_toolkit(tmp_path, monkeypatch):
+    _pin(monkeypatch, tmp_path, json.dumps({"ledger": str(tmp_path / "all-toolkits.json")}))
+    assert queue.configured_provider(tmp_path) == (str(queue.SHIPPED), tmp_path / "all-toolkits.json")
+
+
+@pytest.mark.parametrize("text", ["{not json", "{}", '{"ledger": "relative.json"}'])
+def test_an_unusable_machine_pin_refuses(tmp_path, monkeypatch, text):
+    _pin(monkeypatch, tmp_path, text)
+    with pytest.raises(ValueError, match="machine-ledger.json.*nothing was started"):
+        queue.configured_provider(tmp_path)
+
+
+def _turn(state, name="user play session"):
+    approval = SimpleNamespace(mode="play", target=name, desktop="main", recorded_at="2026-12-28T12:00:00+00:00")
+    return queue.shared_turn(approval, state / "run.json", say=lambda _: None, sleep=lambda _: pytest.fail("waited"))
+
+
+def test_a_first_launch_creates_the_queue_takes_a_turn_and_frees_it(tmp_path, monkeypatch):
+    monkeypatch.delenv(queue.PROVIDER_ENV, raising=False)
+    monkeypatch.setattr(queue, "_default_dir", lambda: tmp_path / "state")
+    provider, ledger = queue._provider(queue.SHIPPED), tmp_path / "state" / queue.LEDGER_FILE
+    owners = lambda: [row["owner"] for row in provider.status(ledger)]
+    with _turn(tmp_path / "state"):
+        assert ledger.is_file() and all(str(o).startswith("x4run-") for o in owners())
+    assert owners() == [None, None]
+
+
+def test_a_second_launch_waits_while_the_first_holds_the_turn(tmp_path, monkeypatch):
+    class Waited(Exception):
+        pass
+
+    def waits(_):
+        raise Waited
+    monkeypatch.delenv(queue.PROVIDER_ENV, raising=False)
+    monkeypatch.setattr(queue, "_default_dir", lambda: tmp_path)
+    approval = SimpleNamespace(mode="play", target="second", desktop="main", recorded_at="2026-12-28T12:00:00+00:00")
+    with _turn(tmp_path):
+        with pytest.raises(Waited):
+            with queue.shared_turn(approval, tmp_path / "run.json", say=lambda _: None, sleep=waits):
+                pytest.fail("two launches had the turn at once")
 
 
 def test_the_setting_applies_without_any_environment_variable(tmp_path, monkeypatch):

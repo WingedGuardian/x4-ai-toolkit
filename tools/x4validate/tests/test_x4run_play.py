@@ -35,10 +35,29 @@ def _machine_state_in_tmp(tmp_path, monkeypatch):
     monkeypatch.setattr(X, "_utc_now", lambda: datetime.fromisoformat("2026-11-24T10:00:00Z"))
     monkeypatch.setattr(X, "_launch_preflight", lambda *args: None)
     monkeypatch.setattr(X, "_verify_steam_client", lambda *args: None)
+    monkeypatch.setattr(queue, "_provider", _provider_that_sees_the_fake_game(queue._provider))
+
+
+WORLD = []
+
+
+def _provider_that_sees_the_fake_game(load):
+    """The queue program hands a turn to the game's process and frees it when that process is gone."""
+    def provider(path):
+        module = load(path)
+        real_start, real_image = module.process_start, module.process_image
+        faked = {GAME.pid, GAME2.pid}
+        running = lambda pid: any(p.pid == pid for p in WORLD[-1].table)
+        module.process_start = lambda pid: (("2026-11-24T10:00:00+00:00" if running(pid) else None) if pid in faked
+                                            else real_start(pid))
+        module.process_image = lambda pid: "x4.exe" if pid in faked else real_image(pid)
+        return module
+    return provider
 
 
 def _world(tmp_path, *, steam=True):
     fake = FakeSystem([STEAM] if steam else [])
+    WORLD[:] = [fake]
     fake.launch_spawns(GAME, after=5)
     store = X.StateStore(tmp_path / "state", sleep=fake.sleep, clock=fake.clock)
     return fake, store

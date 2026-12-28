@@ -126,9 +126,16 @@ agreement protects against recording a game launched by someone else from the sa
 
 ## Shared launch queue
 
-Managed tests require the machine-pinned shared `shared_claims.py` provider
-with X4 process detection. Use the same ledger and lock as the other launcher.
-If you set `X4RUN_SHARED_CLAIMS`, it must name the pinned provider.
+Every launch takes a turn in a queue, so two agent sessions never start games over each other. The queue
+program ships with the toolkit (`tools/shared_claims.py`, the same file the Skyrim toolkit ships) and needs no
+setup: the first launch creates its ledger, `shared-claims.json`, in x4run's default state folder. Every X4
+toolkit copy of the same Windows user shares it.
+
+**With the Skyrim toolkit on the same PC**, each toolkit has its own queue unless you connect them. A turn is
+still refused while the other game runs, but two launches in the same moments do not see each other. To share
+one queue, name one provider and ledger as described below.
+
+If you set `X4RUN_SHARED_CLAIMS`, name the same provider in `shared-queue.json` with its ledger.
 
 The queue records the approved mode, target, time and desktop. x4run waits for
 its turn, both ownership slots and a clear game-process check before handing off
@@ -136,17 +143,17 @@ to the normal launch preflight. Cancelling while waiting withdraws the ticket.
 The driver releases its claims after cleanup clears the run record. It retains
 ownership if a run is still recorded and needs recovery.
 
-**Making the queue mandatory on a machine.** Write `shared-queue.json` into x4run's
+**Using one queue for several toolkits.** Write `shared-queue.json` into x4run's
 state folder (`%LOCALAPPDATA%/x4-toolkit/x4run` on Windows) as
 `{"provider": "<absolute path to shared_claims.py>", "ledger": "<absolute path to its ledger>"}`.
 From then on every x4run on that Windows account, from any checkout and any agent,
-joins that queue even without `X4RUN_SHARED_CLAIMS`. It refuses before any launch
+joins that queue instead of the toolkit's own, even without `X4RUN_SHARED_CLAIMS`. It refuses before any launch
 when the file is unreadable, when `X4RUN_SHARED_CLAIMS` names a different
 provider, when the provider resolves to a different ledger (for example through
 `SHARED_CLAIMS_LEDGER`: a private queue is not the queue), or when a copy in the
 default state folder disagrees with one in a moved `$X4RUN_STATE_DIR`.
-Managed `x4run run` requires a separate toolkit installation, the machine
-pin, and the default state folder. Its journal lives outside the game and
+Managed `x4run run` requires a separate toolkit installation and the default
+state folder. Its journal lives outside the game and
 profile directories.
 
 A test that changes something before the launch and must undo it afterwards
