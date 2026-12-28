@@ -1167,6 +1167,10 @@ function Translate-Command([CommandAst]$c) {
         if (IsStopParsing $e) {
             # Everything after it is the program's own command line: its words, as the program reads them.
             if ($i + 1 -lt $c.CommandElements.Count) {
+                # Programs disagree about a backslash before a quote: the C runtime passes a literal quote on (so a nested
+                # PowerShell reads a path inside it), cmd's rd and robocopy take `"<dir>\"` as the folder. Reading it either
+                # way hides a target from the rules, so the command is reported as unread instead.
+                if ($c.CommandElements[$i + 1].Extent.Text.Contains('\"')) { Unknown "--%: an escaped quote the guard cannot place: $($c.Extent.Text)" }
                 foreach ($v in (Split-Verbatim ([string]$c.CommandElements[$i + 1].Extent.Text))) { $w.Add((Q $v)) }
             }
             break
