@@ -15,6 +15,7 @@ A version that is not a whole number on either side is not compared: that become
 """
 from __future__ import annotations
 
+import gzip
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
@@ -29,7 +30,8 @@ class PatchesRefused(RuntimeError):
 def required(save: Path) -> list[tuple[str, str]]:
     """The save's CURRENT <patches> as (extension, version). <history> is not required, only recorded."""
     try:
-        block = read_header(save)
+        # x4run accepts a slot as save_NNN.xml.gz or as an uncompressed save_NNN.xml.
+        block = read_header(save, opener=gzip.open if save.name.lower().endswith(".gz") else open)
     except (SaveUnreadable, OSError) as exc:
         raise PatchesRefused(f"{save.name}: the save header cannot be read ({exc}); nothing was started") from exc
     if "<patches" not in block:

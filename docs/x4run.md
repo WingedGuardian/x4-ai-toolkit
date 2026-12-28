@@ -259,7 +259,7 @@ slot first, best in a separate test profile so the player's own profile is never
 from one profile loads in another, and whether a higher slot loads by any route, are not yet measured. The installed toolkit helper needs the startup save-load capability,
 and the configured X4 profile must have a numeric personal-folder ID. The driver passes that profile to Steam and checks
 the actual process arguments before sending the request. It accepts one disk file
-matching the slot and checks its bytes against the verified save receipt.
+matching the slot (`save_NNN.xml.gz`, or an uncompressed `save_NNN.xml`, which no run has loaded yet) and checks its bytes against the verified save receipt.
 
 Before anything starts, x4run also reads the save's header and compares every extension it requires (its current
 `<patches>`) with what the engine will load: the profile's enabled mods with their dependencies resolved, plus the
