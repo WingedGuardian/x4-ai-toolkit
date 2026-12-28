@@ -11751,6 +11751,8 @@ class TestX4StartsOnlyThroughTheQueue(unittest.TestCase):
     def test_a_hash_that_starts_no_comment_hides_no_launch(self):
         for text in ("echo ${#x}; ./X4.exe", "echo ${x/ #/}; ./X4.exe", "echo 'a # b'; ./X4.exe", 'echo "a # b"; ./X4.exe',
                      "curl http://a/#x; ./X4.exe", "echo $# ; ./X4.exe", 'x="$(echo "a # b")"; ./X4.exe',
+                     # Found only by the reading without comments, which must not take `${#x}` for one.
+                     "ls # don't\necho ${#x}; ./X4.exe",
                      # An apostrophe in a heredoc body: read as shell text it would turn the quoted # below into a comment.
                      "cat > n.md <<'EOF'\ndon't\nEOF\necho 'a # b'; ./X4.exe"):
             with self.subTest(text=text):

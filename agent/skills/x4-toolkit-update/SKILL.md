@@ -56,7 +56,8 @@ tell the user the update has to be done by hand from the release page -- never i
 6. **Conflicts need the user's choices.** For every file the user changed that the release also changes, the user
    picks `keep` (theirs), `candidate` (the release's) or, for a hook settings file, `merged_settings`. Each agent's
    hook settings file always needs a choice, even when unchanged (an apply without one is refused and names it):
-   explain that `merged_settings` keeps the user's own hooks and takes the release's. Write their
+   explain that `merged_settings` keeps the user's own hooks and takes the release's. An update is refused, with nothing
+   changed, when the user has a `PreToolUse` hook of their own. Write their
    answers as one JSON object (`{"README.md": "keep"}`) to the choices file the review's `next:` block names (beside
    the bundle, outside the install) and pass it as `--choices`. Never pick for them. `x4-paths.env` and `X4-NOTES.md`
    are always kept; an update never replaces them.
