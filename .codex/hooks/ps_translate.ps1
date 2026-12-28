@@ -804,12 +804,17 @@ function IsStopParsing($e) {
 }
 # The verbatim text as the program's own command line reads it: whitespace separates words, double quotes group
 # and are removed. A `%NAME%` part is environment text at run time, so it is an UNRESOLVED part, never literal.
+# `""` inside a quoted word is a literal quote to most programs, so where the words end is not known: reported unread.
 function Split-Verbatim([string]$text) {
     $words = New-Object Collections.Generic.List[string]
     $cur = New-Object Text.StringBuilder
-    $inq = $false; $have = $false
+    $inq = $false; $have = $false; $justClosed = $false
     foreach ($ch in $text.ToCharArray()) {
-        if ($ch -eq '"') { $inq = -not $inq; $have = $true; continue }
+        if ($ch -eq '"') {
+            if ($justClosed) { Unknown "--%: a doubled quote inside quotes the guard cannot place: $text" }
+            $justClosed = $inq; $inq = -not $inq; $have = $true; continue
+        }
+        $justClosed = $false
         if (-not $inq -and [char]::IsWhiteSpace($ch)) {
             if ($have) { $words.Add($cur.ToString()); [void]$cur.Clear(); $have = $false }
             continue

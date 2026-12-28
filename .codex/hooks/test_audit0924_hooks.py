@@ -2125,6 +2125,22 @@ class TestStopParsingIsReadVerbatim(_PSE2E):
                 got, reason = self.verdict_with(command, "PowerShell", cwd=other)
                 self.assertEqual(got, "deny", reason)
 
+    def test_a_doubled_quote_inside_quotes_after_stop_parsing_is_refused(self):
+        # `""` inside a quoted word is the other spelling of a literal quote: Windows PowerShell 5.1 hands
+        # `Remove-Item "<path with spaces>"` to the nested one, while the guard saw the path cut at its spaces.
+        nested = 'powershell -NoProfile -Command --% "'
+        for command in (nested + 'Remove-Item -Recurse -Force ""' + self.G + '"""',
+                        nested + 'robocopy ""C:' + BS + 'empty"" ""' + self.G + '"" /MIR"'):
+            with self.subTest(command=command):
+                got, reason = self.verdict_with(command, "PowerShell")
+                self.assertEqual(got, "deny", reason)
+
+    def test_an_empty_argument_after_stop_parsing_is_not_refused(self):
+        for command in ('cmd /c --% start "" notepad', 'git --% log --format="" -n 1', 'cmd /c --% echo "" "" "a"'):
+            with self.subTest(command=command):
+                got, reason = self.verdict_with(command, "PowerShell")
+                self.assertIn(got, ("allow", "advise"), reason)
+
     def test_a_path_ending_in_a_backslash_before_its_quote_stays_refused(self):
         # `"<dir>\"` is how a folder is often typed. cmd's rd and robocopy take it as that folder, so reading `\"` as a
         # literal quote (the C runtime's rule) would turn these refusals into allows.
