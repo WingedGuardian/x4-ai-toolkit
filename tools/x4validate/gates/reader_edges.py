@@ -130,8 +130,9 @@ def main() -> int:
         check("valid archive", valid_archive)
 
         # Expectations are the reader's MEASURED behaviour today, and every one of
-        # them is the right answer: a malformed index yields NO members, and an
-        # index that points at bad bytes yields a member that REFUSES on read.
+        # them is the right answer: a line that names no file yields NO member, and a
+        # line that names a file but gives a bad size, md5 or place yields a member
+        # that REFUSES on read, so the caller reports the file instead of missing it.
         check("zero-byte .cat", cat_case("z", b"", b"", 0, 0))
         check("truncated .cat line",
               cat_case("t", b"libraries/wares.xml 7", good_body, 0, 0))
@@ -140,7 +141,7 @@ def main() -> int:
         check("wrong md5 in index", cat_case(
             "m", b"libraries/wares.xml 7 0 " + b"0" * 32 + b"\n", good_body, 1, 1))
         check("negative size", cat_case(
-            "n", f"libraries/wares.xml -5 0 {md5}\n".encode(), good_body, 0, 0))
+            "n", f"libraries/wares.xml -5 0 {md5}\n".encode(), good_body, 1, 1))
         check("garbage index text",
               cat_case("g", b"\x00\x01\x02 not an index\n", good_body, 0, 0))
 
