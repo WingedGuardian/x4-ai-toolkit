@@ -55,6 +55,7 @@ class Unreadable:
     packed: bool = False
     folder: bool = False
     mod: str = ""
+    unread: bool = False   #: its bytes could not be read, so nothing is known about its XML
 
     def __str__(self) -> str:
         if self.folder:
@@ -238,7 +239,7 @@ def iter_mod_xml(
             root = _merge.parse_file(path)
         except (etree.XMLSyntaxError, OSError) as exc:
             if unreadable is not None:
-                unreadable.append(Unreadable(vpath, str(exc)))
+                unreadable.append(Unreadable(vpath, str(exc), unread=isinstance(exc, OSError)))
             continue
         yield vpath, root
 
@@ -251,7 +252,7 @@ def iter_mod_xml(
             root = _merge.parse_bytes(_cat.read_member(member))
         except (etree.XMLSyntaxError, OSError, ValueError) as exc:
             if unreadable is not None:
-                unreadable.append(Unreadable(vpath, str(exc), packed=True))
+                unreadable.append(Unreadable(vpath, str(exc), packed=True, unread=isinstance(exc, OSError)))
             continue
         yield vpath, root
 

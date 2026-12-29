@@ -418,3 +418,5 @@ def test_a_packed_file_that_cannot_be_read_is_reported_and_the_validation_goes_o
     found = [f.message for f in rep.findings if f.category == "file" and f.severity == "error"]
     assert found and all(f"{kind} '{name}' registered but its file cannot be read" in m and "MD5 mismatch" in m
                          for m in found), found
+    parse = [f.message for f in rep.findings if f.category == "parse"]
+    assert len(parse) == 1 and parse[0].startswith("file could not be read"), parse

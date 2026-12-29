@@ -938,10 +938,11 @@ def check_readability(mod_dir: Path, config: _merge.Config, report: Report) -> N
         segments = {s.lower() for s in u.vpath.split("/")[:-1]}
         scratch = bool(segments & SCRATCH_DIRS)
         report.skip("this file was not examined at all",
-                    f"{u.vpath}: will not parse ({u.why})")
+                    f"{u.vpath}: {'could not be read' if u.unread else 'will not parse'} ({u.why})")
         if not scratch:
             report.add("warn", "parse",
-                       f"file will not parse, so the engine cannot load it either: {u.why}",
+                       (f"file could not be read, so nothing in it was checked: {u.why}" if u.unread else
+                        f"file will not parse, so the engine cannot load it either: {u.why}"),
                        u.vpath)
 
 
@@ -2559,7 +2560,9 @@ def check_connections(mod_dir: Path, config: _merge.Config, report: Report) -> N
             refs = mnode.xpath("./component/@ref")
             return refs[0] if refs else None
         mf = _resolve.read_indexed(macro_index, macro_name)
-        if mf is None:
+        if mf is None:   # a missing file is the file check's finding; an unreadable one may be another mod's
+            if why := _resolve.unreadable_file("macro", macro_name, macro_index):
+                report.skip("connection checks", f"{why}; its loadout targets were not verified", degraded=True)
             return None
         try:
             mr = _merge.parse_bytes(mf.data)

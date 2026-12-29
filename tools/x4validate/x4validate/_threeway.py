@@ -347,7 +347,7 @@ def three_way(base: Path | list[Path], archived: Path, current: Path) -> ThreeWa
             if o is None or n is None:
                 bad = "BASE" if o is None else side.upper()
                 r.unreadable.append(
-                    f"{other_map[key]}: the {bad} copy would not parse - not "
+                    f"{other_map[key]}: the {bad} copy would not parse or could not be read - not "
                     f"compared, and NOT counted as unchanged")
                 continue
             fd = _diff.diff_file(o, n, other_map[key])

@@ -204,6 +204,10 @@ def _bare_value_root(value: str, writer: Path, ordered: list[Path],
     for root in reversed(ordered):
         if root != writer and complete(root):
             return root
+    try:
+        _registered_bytes(writer, value)
+    except OSError:
+        return writer   # silent-ok: nothing else has the file, so the caller names the writer's and the reason
     return config.reference
 
 
@@ -482,14 +486,20 @@ def file_present(index: dict[str, tuple[Path, str]], name: str) -> Path | None:
     return p if p.is_file() else None
 
 
+def unreadable_file(kind: str, name: str, index: dict[str, tuple[Path, str]]) -> str:
+    """The message for a registered name whose file is there and cannot be read; "" for any other name."""
+    if name in index:
+        try:
+            _registered_bytes(*index[name])
+        except OSError as exc:
+            return f"{kind} '{name}' registered but its file cannot be read: {resolve_path(*index[name])} ({exc})"
+    return ""
+
+
 def missing_file(kind: str, name: str, index: dict[str, tuple[Path, str]]) -> str:
-    """The message for a registered name `read_indexed` gave no file for: it is missing, or cannot be read."""
-    path = resolve_path(*index[name])
-    try:
-        _registered_bytes(*index[name])
-    except OSError as exc:
-        return f"{kind} '{name}' registered but its file cannot be read: {path} ({exc})"
-    return f"{kind} '{name}' registered but file missing: {path}"
+    """The message for a registered name `read_indexed` gave no file for: it cannot be read, or is missing."""
+    return (unreadable_file(kind, name, index)
+            or f"{kind} '{name}' registered but file missing: {resolve_path(*index[name])}")
 
 
 def macro_component_links(
