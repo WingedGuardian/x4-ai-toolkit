@@ -61,7 +61,7 @@
 - **Defects found by a full audit of the toolkit are fixed.** Most had one shape: a tool, installer or gate reported a clean or complete
   answer for something it had not read or checked. ([#83](https://github.com/WingedGuardian/x4-ai-toolkit/issues/83),
   [#84](https://github.com/WingedGuardian/x4-ai-toolkit/issues/84))
-  - Upgrade: update while the PC is idle. The updater of 4.3.x stops after 120 seconds and puts the old version back; trying again is safe. When it asks about six skill files, choose `candidate` unless you edited them.
+  - Upgrade: update while the PC is idle. The updater of 4.3.x stops after 120 seconds and puts the old version back; trying again is safe. When it asks about skill files in `.agents/skills/`, choose `candidate` for those you did not edit.
   - Upgrade: rebuild the derived stores once (`x4fresh rebuild`); the code and the freshness record behind them changed.
   - Upgrade: some commands now exit non-zero where they used to exit 0 or crash. Exit 3 means only part of the input was examined:
     `x4compat`, `x4similar --geometry`, `x4live oracle`, `groundtruth` and `harvest`, `x4validate --entity` without a usable type, and
