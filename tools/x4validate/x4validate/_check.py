@@ -2699,7 +2699,7 @@ def check_fitting_compatibility(mod_dir: Path, config: _merge.Config, report: Re
         mf = _resolve.read_indexed(macro_index, macro_name)
         if mf is None:
             why = ("is not registered in index/macros.xml" if macro_name not in macro_index
-                   else "is registered but its file is missing")
+                   else "is registered but its file is missing or cannot be read")
             return None, "", why
         try:
             mr = _merge.parse_bytes(mf.data)
@@ -2725,7 +2725,7 @@ def check_fitting_compatibility(mod_dir: Path, config: _merge.Config, report: Re
             if comp_ref not in component_index:
                 why_not = f"component '{comp_ref}' is not registered in index/components.xml"
             elif _resolve.read_indexed(component_index, comp_ref) is None:
-                why_not = f"component '{comp_ref}' is registered but its file is missing"
+                why_not = f"component '{comp_ref}' is registered but its file is missing or cannot be read"
             else:
                 why_not = ""  # unreadable component: ports_of already recorded it, once per component
         else:

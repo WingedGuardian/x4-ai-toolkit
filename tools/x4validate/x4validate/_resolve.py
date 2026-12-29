@@ -430,11 +430,22 @@ def _rel_of(value: str) -> str:
     return _merge.index_value_rel(value)
 
 
+def _registered_bytes(root: Path, value: str) -> tuple[bytes | None, bool]:
+    """(bytes, packed) of the file an index entry points at; (None, False) if there is none.
+
+    OSError when the file is there and cannot be read: a packed one whose md5 or size is wrong too."""
+    p = resolve_path(root, value)
+    if p.is_file():
+        return p.read_bytes(), False
+    data = _cat.read_path(root, _rel_of(value))
+    return data, data is not None
+
+
 def read_indexed(index: dict[str, tuple[Path, str]], name: str) -> Located | None:
     """Contents of the file *name* is registered to, loose or inside a .cat.
 
-    None means "not registered, or registered to a file that does not exist" —
-    the caller distinguishes those by checking `name in index` first.
+    None means "not registered, or registered to a file that does not exist or cannot be read".
+    The caller tells the first apart by checking `name in index`; `missing_file` words the rest.
 
     Packed-awareness is not optional here. `code_vgr_battlecruiser` registers
     `ship_vgr_battlecruiser_01_a_macro` and ships the macro inside its `.cat`;
@@ -450,17 +461,13 @@ def read_indexed(index: dict[str, tuple[Path, str]], name: str) -> Located | Non
     if merged is not None:
         # The MERGED document at the path (`_with_merged`): the file there lacks the name.
         return Located(p, merged)
-    if p.is_file():
-        try:
-            return Located(p, p.read_bytes())
-        except OSError:
-            # silent-ok: an unreadable file is treated as absent, which is what the
-            # caller then reports — "registered but file missing" names the path.
-            return None
-    data = _cat.read_path(root, _rel_of(value))
-    if data is None:
+    try:
+        data, packed = _registered_bytes(root, value)
+    except OSError:
+        # silent-ok: the caller reports the None through `missing_file`, which names the reason. Raising
+        # here ended the whole validation of a mod over one damaged packed file.
         return None
-    return Located(p, data, packed=True)
+    return None if data is None else Located(p, data, packed)
 
 
 def file_present(index: dict[str, tuple[Path, str]], name: str) -> Path | None:
@@ -476,8 +483,13 @@ def file_present(index: dict[str, tuple[Path, str]], name: str) -> Path | None:
 
 
 def missing_file(kind: str, name: str, index: dict[str, tuple[Path, str]]) -> str:
-    """The message for a name registered to a file that does not exist."""
-    return f"{kind} '{name}' registered but file missing: {resolve_path(*index[name])}"
+    """The message for a registered name `read_indexed` gave no file for: it is missing, or cannot be read."""
+    path = resolve_path(*index[name])
+    try:
+        _registered_bytes(*index[name])
+    except OSError as exc:
+        return f"{kind} '{name}' registered but its file cannot be read: {path} ({exc})"
+    return f"{kind} '{name}' registered but file missing: {path}"
 
 
 def macro_component_links(
