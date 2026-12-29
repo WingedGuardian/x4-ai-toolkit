@@ -865,7 +865,8 @@ jobs:
           # Installers keep the user's files, DERIVED: ubuntu +8 (`ps51` cases of test_installer_keeps_user_files), windows 0.
           #   Its recycle test +1: 549 + 9 = 558. Ceiling 558 + 3 = 561. Re-READ on the next run.
           # Release review fixes, DERIVED: ubuntu +13, windows 0. test_installer_keeps_user_files 8 (`ps51` cases),
-          #   test_x4testdeploy 5 (Windows NTFS publication). 558 + 13 = 571. Ceiling 571 + 3 = 574. Re-READ on the next run.
+          #   test_x4testdeploy 5 (Windows NTFS publication). 558 + 13 = 571. Ceiling 571 + 3 = 574.
+          #   READ on run 52422542539 (5fd38280): ubuntu 571, windows 95, both as derived.
           X4_MAX_SKIPS: ${{ matrix.os == 'ubuntu-latest' && '574' || '98' }}
           # No .pyc from CI: a stale cache cannot then masquerade as the source.
           PYTHONDONTWRITEBYTECODE: '1'
@@ -1054,7 +1055,8 @@ jobs:
     # +24, DERIVED: test_installer_keeps_user_files, 8 tests on 3 shells (REPO-ONLY), and its recycle test 3.
     # READ on run 52186999755 (f78334e3): 1300. Only the 9 `ps51` cases skip; the tests bring their own source. Ceiling 1300 + 3 = 1303.
     # Release review fixes, DERIVED +28: installer lane 10 (8 of them `ps51`), test_x4testdeploy 5, test_claude_settings_update 11
-    # (REPO-ONLY), test_save_store_busy 2 (Codex not installed). 1300 + 28 = 1328. Ceiling 1331. Re-READ on the next run.
+    # (REPO-ONLY), test_save_store_busy 2 (Codex not installed). 1300 + 28 = 1328. Ceiling 1331.
+    # READ on run 52422542539 (5fd38280): 1327, one under the derived count.
     runs-on: ubuntu-latest
     timeout-minutes: 120
     steps:
