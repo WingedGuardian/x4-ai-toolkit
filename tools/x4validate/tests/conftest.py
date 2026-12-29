@@ -562,11 +562,21 @@ def _fresh_effective_index():
 def _no_machine_launch_queue(tmp_path_factory, request):
     """x4run reads the machine's shared launch queue setting from its DEFAULT state folder too, so a moved
     $X4RUN_STATE_DIR cannot hide it. Tests must never see this machine's real setting (they would join the
-    real queue), so the default folder is an empty private one unless a test patches it itself."""
+    real queue), so the default folder is an empty private one unless a test patches it itself. The queue program
+    is the shipped one, but it sees no running game and no machine pin: a game the user plays would make it wait."""
     from x4validate import _x4runqueue
     empty = tmp_path_factory.mktemp("no-machine-queue")
+    shipped = empty / "shared_claims.py"
+    shipped.write_text(f"""from pathlib import Path
+source = Path({str(_x4runqueue.SHIPPED)!r})
+text = source.read_text(encoding="utf-8")
+assert text.count("def running_games(") == 1
+exec(compile(text.replace("def running_games(", "running_games = lambda: []\\ndef _real_running_games("), str(source), "exec"))
+machine_pin_path = lambda: Path({str(empty / 'no-pin.json')!r})
+""", encoding="utf-8")
     with pytest.MonkeyPatch.context() as monkeypatch:
         monkeypatch.setattr(_x4runqueue, "_default_dir", lambda: empty)
+        monkeypatch.setattr(_x4runqueue, "SHIPPED", shipped)
         yield
 
 

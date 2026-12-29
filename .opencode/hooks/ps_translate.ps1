@@ -804,12 +804,17 @@ function IsStopParsing($e) {
 }
 # The verbatim text as the program's own command line reads it: whitespace separates words, double quotes group
 # and are removed. A `%NAME%` part is environment text at run time, so it is an UNRESOLVED part, never literal.
+# `""` inside a quoted word is a literal quote to most programs, so where the words end is not known: reported unread.
 function Split-Verbatim([string]$text) {
     $words = New-Object Collections.Generic.List[string]
     $cur = New-Object Text.StringBuilder
-    $inq = $false; $have = $false
+    $inq = $false; $have = $false; $justClosed = $false
     foreach ($ch in $text.ToCharArray()) {
-        if ($ch -eq '"') { $inq = -not $inq; $have = $true; continue }
+        if ($ch -eq '"') {
+            if ($justClosed) { Unknown "--%: a doubled quote inside quotes the guard cannot place: $text" }
+            $justClosed = $inq; $inq = -not $inq; $have = $true; continue
+        }
+        $justClosed = $false
         if (-not $inq -and [char]::IsWhiteSpace($ch)) {
             if ($have) { $words.Add($cur.ToString()); [void]$cur.Clear(); $have = $false }
             continue
@@ -1167,6 +1172,10 @@ function Translate-Command([CommandAst]$c) {
         if (IsStopParsing $e) {
             # Everything after it is the program's own command line: its words, as the program reads them.
             if ($i + 1 -lt $c.CommandElements.Count) {
+                # Programs disagree about a backslash before a quote: the C runtime passes a literal quote on (so a nested
+                # PowerShell reads a path inside it), cmd's rd and robocopy take `"<dir>\"` as the folder. Reading it either
+                # way hides a target from the rules, so the command is reported as unread instead.
+                if ($c.CommandElements[$i + 1].Extent.Text.Contains('\"')) { Unknown "--%: an escaped quote the guard cannot place: $($c.Extent.Text)" }
                 foreach ($v in (Split-Verbatim ([string]$c.CommandElements[$i + 1].Extent.Text))) { $w.Add((Q $v)) }
             }
             break

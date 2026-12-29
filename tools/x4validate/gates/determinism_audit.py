@@ -59,19 +59,20 @@ def normalize(s: str) -> str:
 
 
 #: (label, argv, exit codes that mean the case ANSWERED). Anything else -- a refusal
-#: (2), a degraded run (3), a crash -- means the output compared was not an answer.
+#: (2), a crash -- means the output compared was not an answer. 3 counts only for a tool
+#: that gives it for a real answer with part of its input unread (one bad file in the modlist).
 #: x4compat: 1 = collisions found, which is an answer (see `_compat.main`).
 #: `x4compat check` with no candidate is the whole ACTIVE set -- installed, enabled (the
 #: profile entry decides; the manifest's `enabled` is only the default), and every
 #: REQUIRED dependency loading (`--all` was removed, AUDIT-2026-09-24 AN-7).
 CASES = [
-    ("x4compat check (whole set)", ["x4compat", "check"], {0, 1}),
-    ("x4similar sweep", ["x4similar", "--threshold", "0.9"], {0}),
+    ("x4compat check (whole set)", ["x4compat", "check"], {0, 1, 3}),
+    ("x4similar sweep", ["x4similar", "--threshold", "0.9"], {0, 3}),
     ("x4xref who-calls", ["x4xref", "who-calls", "find_station"], {0}),
     ("x4xref who-listens", ["x4xref", "who-listens", "event_player_ejected"], {0}),
     ("x4effective ls macro", ["x4effective", "ls", "macro", "--limit", "300"], {0}),
     ("x4effective diff-mod", ["x4effective", "diff-mod", "base"], {0}),
-    ("x4effective dump", ["x4effective", "dump", "libraries/wares.xml"], {0}),
+    ("x4effective dump", ["x4effective", "dump", "libraries/wares.xml"], {0, 3}),
     ("x4stats macro", ["x4stats", "macro", str(
         _env.reference() / "assets/props/SurfaceElements/macros"
         / "shield_arg_l_standard_01_mk1_macro.xml")], {0}),

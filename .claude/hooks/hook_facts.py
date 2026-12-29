@@ -9221,8 +9221,10 @@ def _check_deadline():
 # heredoc / here-string body that is written somewhere instead of run (cat > file, git commit -F -).
 # A false deny costs an agent one rewording; a missed launch is the failure this exists for.
 # LIMITS, stated: a script FILE that launches X4 when run (`python my_launcher.py`) is not seen here, nor a path
-# passed through a second variable in code, nor a bare `X4` path inside code; x4run's own
-# queue check and the queue program's ledger pin are the enforcement for that path.
+# passed through a second variable in code, nor a bare `X4` path inside code. Nor is a launch on the lines after
+# `$((1<<n))`, or after `<<EOF` inside quotes or a comment (each is read as the start of a heredoc); a `$(...)` in an
+# unquoted heredoc body; what follows a backtick-escaped quote in PowerShell text; what follows an odd quote in a
+# PowerShell `<# ... #>` comment. x4run's own queue check and the queue program's ledger pin are the enforcement there.
 _X4_STEAM_RE = re.compile(r"(?:-applaunch[\s'\",]+392160\b|steam://(?:rungameid|run|launch)/392160\b)", re.I)
 # X4.exe (not X4.exe.bak). The extension-less name PowerShell and Git Bash resolve to it (`& "<game>\X4"`,
 # `start "" /d <game> X4`) is matched only where it is RUN (_x4_runs_bare_x4): `X4` is also the process name
@@ -9266,7 +9268,8 @@ _X4_DATA_UNLESS = {"find": re.compile(r"\s-(?:exec|execdir|ok)\b", re.I),
 _X4_SHELLS = frozenset(("bash", "sh", "pwsh", "powershell", "cmd"))
 _X4_INTERP_RE = re.compile(r"(?:^|[\s/\\\"'|])(?:python[\d.]*|py|node|pwsh|powershell|perl|ruby)(?:\.exe)?"
                            r"(?=[\s\"']|$)", re.I)
-_X4_HEREDOC_RE = re.compile(r"<<-?\s*['\"]?([A-Za-z_][A-Za-z0-9_]*)['\"]?")
+# `<<<` is a here-string: its text ends on its own line, so the lines after it are commands.
+_X4_HEREDOC_RE = re.compile(r"(?<!<)<<(?!<)-?\s*['\"]?([A-Za-z_][A-Za-z0-9_]*)['\"]?")
 
 
 def _x4_segments(text: str, powershell: bool = False) -> list:
@@ -9638,6 +9641,33 @@ def _x4_split_text(text: str, powershell: bool = False) -> tuple:
     return "\n".join(shell), "\n".join(code)
 
 
+def _x4_drop_comments(shell: str, powershell: bool = False) -> str:
+    """Shell text without its `# ...` comments. Takes text whose heredoc bodies are gone: an apostrophe in a body
+    would turn a quoted `#` further down into a comment. Quotes inside a `"$( )"` are not followed, so it can cut
+    too much; x4_game_launch therefore judges its result as a second reading, never as the only one."""
+    escape = "`" if powershell else "\\"
+    out, quote, prev, i = [], "", "\n", 0
+    while i < len(shell):
+        ch = shell[i]
+        if ch == escape and quote != "'":
+            out.append(shell[i:i + 2])
+            prev = "x"
+            i += 2
+            continue
+        if ch == "#" and not quote and prev in " \t\n;|&()":
+            end = shell.find("\n", i)
+            i = len(shell) if end < 0 else end
+            continue
+        if quote:
+            quote = "" if ch == quote else quote
+        elif ch in "'\"":
+            quote = ch
+        out.append(ch)
+        prev = ch
+        i += 1
+    return "".join(out)
+
+
 def x4_game_launch(cmd: str, powershell: bool = False, _depth: int = 0) -> str:
     """'' when the command does not start X4; otherwise a short description of what does."""
     if not cmd or ("392160" not in cmd and "x4" not in cmd.lower()):
@@ -9650,6 +9680,19 @@ def x4_game_launch(cmd: str, powershell: bool = False, _depth: int = 0) -> str:
     m = _X4_STEAM_RE.search(code)
     if m:
         return "Steam is asked to start X4 (%s)" % m.group(0).strip()
+    found = _x4_shell_launch(shell, powershell, _depth)
+    if not found and "#" in shell:
+        # An apostrophe in a comment (`ls # don't`) opens no string, but read as one it hides the next lines.
+        found = _x4_shell_launch(_x4_drop_comments(shell, powershell), powershell, _depth)
+    if found:
+        return found
+    if _x4_code_launches(_X4_DATA_RE.sub(" ", code)):
+        return "code fed to an interpreter starts X4.exe"
+    return ""
+
+
+def _x4_shell_launch(shell: str, powershell: bool, _depth: int) -> str:
+    """x4_game_launch for shell text alone (heredoc bodies already taken out)."""
     segments = [s for s in _x4_segments(shell, powershell) if _x4_command(s) not in _X4_TEXT_ONLY]
     for seg in segments:
         m = _X4_STEAM_RE.search(seg)
@@ -9684,8 +9727,6 @@ def x4_game_launch(cmd: str, powershell: bool = False, _depth: int = 0) -> str:
                 return "inline code starts X4.exe (%s)" % seg[:120]
             continue
         return "X4.exe is named by a command that may run it (%s)" % seg[:120]
-    if _x4_code_launches(_X4_DATA_RE.sub(" ", code)):
-        return "code fed to an interpreter starts X4.exe"
     return ""
 
 

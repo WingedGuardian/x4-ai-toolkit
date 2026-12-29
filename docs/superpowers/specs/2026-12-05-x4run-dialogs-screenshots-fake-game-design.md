@@ -1,7 +1,7 @@
 # x4run: name blocking dialogs, take screenshots, test against a fake game (R2, R4, R10)
 
-Status: APPROVED by the user 2026-12-05 00:50 ("ok"), with both open questions at their defaults: keep the last 10 runs' screenshots; build the DXGI fallback only if `PrintWindow` returns a blank frame. Roadmap rows R2, R4, R10 of the 2026-12-03 x4run/x4live
-maturity roadmap (plan `approved-cheeky-moon.md`). Nothing here is built yet.
+Status: APPROVED by the user 2026-12-05 00:50 ("ok"), with both open questions at their defaults: keep the last 10 runs' screenshots; build the DXGI fallback only if `PrintWindow` returns a blank frame. Part of the x4run/x4live roadmap of
+2026-12-03. Built; `docs/x4run.md` describes the result.
 
 ## Why
 

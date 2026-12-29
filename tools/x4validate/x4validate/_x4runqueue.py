@@ -1,4 +1,7 @@
-"""Use a configured shared claims provider without changing standalone x4run."""
+"""Take a turn in the launch queue before x4run starts X4.
+
+The queue program ships with the toolkit (tools/shared_claims.py), so every machine has a queue and no launch skips
+it. A machine whose toolkits share one queue names it in a setting or a pin, and that one wins."""
 from __future__ import annotations
 
 from contextlib import contextmanager
@@ -13,6 +16,11 @@ from ._livepersistence import _route
 PROVIDER_ENV = "X4RUN_SHARED_CLAIMS"
 OWNER_ENV = "X4RUN_SHARED_OWNER"
 SLOTS = ("active_shared_config_owner", "active_live_test_owner")
+#: The queue program of this toolkit, the same file the Skyrim toolkit ships.
+SHIPPED = Path(__file__).resolve().parents[2] / "shared_claims.py"
+#: Its ledger when nothing else is named: one per user, beside the pin that would name another. The Skyrim toolkit
+#: from 4.7 on looks in the same place, so the two then share one queue without any setup.
+LEDGER_FILE = "shared-claims.json"
 
 
 def _provider(configured):
@@ -118,8 +126,22 @@ def _declared(provider, approval):
     return {"kind": "play"} if approval.mode == "play" else {"kind": "test", "files": []}
 
 
+def _shipped_queue():
+    """(the shipped program, its ledger). A ledger this machine pins for every toolkit goes before our own."""
+    pin = _provider(SHIPPED).machine_pin_path()
+    if not pin.exists():
+        return str(SHIPPED), pin.with_name(LEDGER_FILE)
+    try:
+        ledger = Path(json.loads(pin.read_text(encoding="utf-8-sig"))["ledger"])
+        if not ledger.is_absolute():
+            raise ValueError("the ledger must be an absolute path")
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        raise ValueError(f"the machine's launch ledger pin {pin} is unreadable ({exc}); nothing was started") from exc
+    return str(SHIPPED), ledger
+
+
 def configured_provider(state_dir):
-    """(provider path, required ledger or None), or (None, None) when this machine has no shared queue.
+    """(provider path, required ledger or None). Without a machine setting it is the queue the toolkit ships.
 
     User ruling 2026-12-03: "the ONLY way to get the game open ... should be via the queue". On 2026-12-03
     20:52 a run launched X4 that the shared queue never saw: it used the same queue program with
@@ -130,7 +152,7 @@ def configured_provider(state_dir):
     env = os.getenv(PROVIDER_ENV)
     setting = _machine_setting(state_dir)
     if setting is None:
-        return env, None
+        return (env, None) if env and not _same(env, SHIPPED) else _shipped_queue()
     if env is not None and not _same(env, setting["provider"]):
         raise ValueError(f"{PROVIDER_ENV}={env} differs from the machine's shared launch queue "
                          f"{setting['provider']}; nothing was started")
@@ -192,17 +214,31 @@ def _release_stale_turns(provider, owner, ledger, say):
                 f"stale-release rule ({done.get('why')})")
 
 
+#: A run record that exists and cannot be read. Never equal to another reading, so it always keeps the turn.
+_UNREADABLE = object()
+
+
+def _run_record(state_file):
+    """The run record at `state_file`, None when there is none, or `_UNREADABLE`."""
+    from . import _x4run
+    try:
+        return _x4run._state_from(json.loads(Path(state_file).read_bytes().decode("utf-8")))
+    except FileNotFoundError:
+        return None  # silent-ok: no record is the defined answer; anything unreadable is named below
+    except (OSError, ValueError, TypeError):
+        return _UNREADABLE  # silent-ok: the caller keeps the turn for a record it cannot read
+
+
 @contextmanager
 def shared_turn(approval, state_file, *, say, sleep, deployment=None, recovery=False):
     configured, required_ledger = configured_provider(Path(state_file).parent)
     if deployment is not None and required_ledger is None:
-        raise ValueError("temporary deployment requires the pinned machine launch queue")
-    if configured is None:
-        yield _no_play_binding(say, "no launch queue is configured")
-        return
+        raise ValueError(f"{PROVIDER_ENV} names a queue program without a ledger for this machine; unset it to use "
+                         f"the toolkit's own queue, or name both in {MACHINE_FILE}")
     provider = _provider(configured)
-    ledger = provider.ledger_path()
-    if not ledger.is_absolute() or not ledger.is_file():
+    shipped = _same(configured, SHIPPED)   # its ledger is always passed on, and its first ticket creates the file
+    ledger = required_ledger if shipped else provider.ledger_path()
+    if not ledger.is_absolute() or not (shipped or ledger.is_file()):
         raise ValueError("configure the existing shared ownership ledger before queuing X4")
     if required_ledger is not None and not callable(getattr(provider, "write_ledger_path", None)):
         # A queue program without the machine pin (shared_claims before 2026-12-03 22:49) would let a
@@ -213,7 +249,17 @@ def shared_turn(approval, state_file, *, say, sleep, deployment=None, recovery=F
         raise ValueError(f"the launch queue resolves to ledger {ledger}, not the machine's shared ledger "
                          f"{required_ledger} (is SHARED_CLAIMS_LEDGER set?); a private queue is not the "
                          "queue, nothing was started")
-    _route(ledger)
+    try:
+        if shipped and not ledger.exists():
+            ledger.parent.mkdir(parents=True, exist_ok=True)
+            _route(ledger.parent)
+        else:
+            _route(ledger)
+        if shipped:
+            provider.Ledger(ledger)
+    except (OSError, ValueError) as exc:
+        raise ValueError(f"the launch queue's ledger {ledger} cannot be used ({exc}); nothing was started. If the "
+                         "file is damaged and no x4run launch is active, move it away and the next launch makes a new one") from exc
     # env-ok: a per-run handoff from the outer queue holder that started this process, not configuration
     outer = os.getenv(OWNER_ENV)
     if outer:
@@ -267,17 +313,19 @@ def shared_turn(approval, state_file, *, say, sleep, deployment=None, recovery=F
     if deployment is not None and not recovery:
         deployment.reserve(owner)
     claimed = False
+    earlier = _run_record(state_file)
     try:
         reason = "X4 temporary context recovery" if recovery else f"X4 {approval.mode} {approval.target}"
         ticket = provider.enqueue(owner, reason, os.getpid(), approval.desktop, approved_at=approval.recorded_at,
                                   path=ledger, **_declared(provider, approval))
-        say(f"queued X4 launch {ticket['ticket']} (position {ticket['position']})")
+        say(f"queued X4 launch {ticket['ticket']} (position {ticket['position']}) in {ledger}")
         previous = None
         waits = 0
         while True:
             turn = provider.take_turn(owner, path=ledger)
             if turn["turn"]:
                 claimed = True
+                earlier = _run_record(state_file)       # one that appeared during the wait is not this run's either
                 for slot in SLOTS:
                     provider.check(slot, owner, path=ledger)
                 provider.touch(owner, path=ledger)
@@ -285,7 +333,8 @@ def shared_turn(approval, state_file, *, say, sleep, deployment=None, recovery=F
                 break
             if turn["waiting_for"] != previous:
                 previous = turn["waiting_for"]
-                say(f"X4 launch queue waiting for {previous}")
+                say(f"X4 launch queue waiting for {previous}. X4 starts by itself when the turn comes; "
+                    "stop this command to cancel")
             if str(turn["waiting_for"]).startswith("slot held") and waits % STALE_CHECK_EVERY == 0:
                 _release_stale_turns(provider, owner, ledger, say)
             waits += 1
@@ -320,7 +369,11 @@ def shared_turn(approval, state_file, *, say, sleep, deployment=None, recovery=F
             except Exception as exc:
                 say(f"could not verify cancelled X4 turn ownership for {owner}: {exc}")
             provider.dequeue(owner, path=ledger)
-        if claimed and not state_file.exists() and not (deployment is not None and deployment.active):
+        # A new or changed record means this run's game may still be running. An unchanged one was there before
+        # this run and says nothing about it: keeping the turn for it would block every session for nothing.
+        record = _run_record(state_file)
+        unfinished = record is _UNREADABLE or (record is not None and record != earlier)
+        if claimed and not unfinished and not (deployment is not None and deployment.active):
             for slot in reversed(SLOTS):
                 provider.release(slot, owner, path=ledger)
         elif claimed:

@@ -685,6 +685,27 @@ def _forward_steam(argv, *, timeout, **options):
         raise _SteamWaitError(str(exc)) from exc
 
 
+def refuse_running_game(run, sleep) -> None:
+    """Refuse a launch while an X4.exe runs, or while that cannot be told.
+
+    A failed read refuses (the third state is never "no game"). In particular a game process whose
+    path/start time the driver cannot read (an elevated X4 against a non-elevated driver) makes
+    every read fail, which refuses here: the safe direction.
+    """
+    try:
+        running = read_processes(run, name=_GAME_EXE, sleep=sleep)
+    except ProcessReadError as exc:
+        raise StartRefused(
+            f"the running processes could not be read, so whether {_GAME_EXE} is already "
+            f"running is unknown: {exc}. Refused: nothing was started and no run record was written.",
+            launch_attempted=False) from exc
+    if running:
+        pids = ", ".join(str(p.pid) for p in running)
+        raise StartRefused(
+            f"{_GAME_EXE} is already running (pid {pids}). Refused: nothing was started and no "
+            f"run record was written.", launch_attempted=False)
+
+
 def start(game_root: Path, approval: Approval | None, store: StateStore, *,
           run=subprocess.run, sleep=time.sleep, clock=time.monotonic,
           timeout_s: float = START_TIMEOUT_S, protect_saves: bool = False, profile_id: str | None = None,
@@ -734,20 +755,7 @@ def start(game_root: Path, approval: Approval | None, store: StateStore, *,
         argv += ["-personalfolderid", profile_id]
     own_exe = Path(game_root) / _GAME_EXE
 
-    # A failed read refuses the start (the third state is never "no game"). In particular a
-    # game process whose path/start time the driver cannot read (an elevated X4 against a
-    # non-elevated driver) makes every read fail, which refuses here: the safe direction.
-    try:
-        running = read_processes(run, name=_GAME_EXE, sleep=sleep)
-    except ProcessReadError as exc:
-        raise before_launch(
-            f"the running processes could not be read, so whether {_GAME_EXE} is already "
-            f"running is unknown: {exc}. Refused: nothing was started and no run record was written.") from exc
-    if running:
-        pids = ", ".join(str(p.pid) for p in running)
-        raise before_launch(
-            f"{_GAME_EXE} is already running (pid {pids}). Refused: nothing was started and no "
-            f"run record was written.")
+    refuse_running_game(run, sleep)
     # No X4.exe runs: a finished `x4run play` session's leftover record can go (user decision
     # 2026-12-04: play must not depend on the starting agent staying open).
     _settle_play_record(store, run, sleep, say)
@@ -1494,13 +1502,21 @@ def _size_text(store: StateStore) -> str:
     return "an empty file (0 bytes)" if n == 0 else f"{n} bytes that do not form a run record"
 
 
+class PlaySessionRunning(RuntimeError):
+    """The recorded game is one the user is playing (or may be). Nothing was closed."""
+
+
 def stop(store: StateStore, *, run=subprocess.run, sleep=time.sleep, clock=time.monotonic,
-         **close_kw) -> CloseReport | None:
+         close_play_session: bool = False, **close_kw) -> CloseReport | None:
     """Close the game named by the run record (the recovery path for a driver that died).
 
     None when there is no record. A record in phase "starting" has no process, so `close`
     makes no call and keeps it: the returned report is "unclosed" and says so. A record that
     cannot be read raises `StopCannotRead`, which says what to do by hand.
+
+    A play session's game holds the user's unsaved progress, so unless `close_play_session` is
+    given, `PlaySessionRunning` is raised until that game is known to have closed. Its record is
+    then cleared like any other.
     """
     try:
         state = store.read()
@@ -1513,6 +1529,16 @@ def stop(store: StateStore, *, run=subprocess.run, sleep=time.sleep, clock=time.
             f"read shows no X4.exe running.") from exc
     if state is None:
         return None
+    if state.approval.mode == "play" and state.process is not None and not close_play_session:
+        gone = _play_game_gone(state.process, run, sleep)
+        if not gone:
+            why = ("is still running" if gone is False
+                   else "may still be running (the running processes could not be read)")
+            raise PlaySessionRunning(
+                f"the recorded X4 (pid {state.process.pid}) is the user's own play session and {why}. "
+                f"Nothing was closed: closing it loses unsaved progress. Let the user close the game; the "
+                f"next x4run launch then clears the record. If the user asked you to close it, use "
+                f"`x4run stop --close-play-session`.")
     return close(state, store, run=run, sleep=sleep, clock=clock, **close_kw)
 
 
@@ -1526,7 +1552,7 @@ def forget(store: StateStore, *, run=subprocess.run, sleep=time.sleep, now=time.
     """Remove the run record, but only if it is old enough and ONE successful read shows no
     X4.exe running.
 
-    Never parses the record, so it works on an empty or corrupt one. A record whose file was
+    Never needs to parse the record, so it works on an empty or corrupt one. A record whose file was
     written less than `FORGET_MIN_AGE_S` ago (`now()` minus its mtime) is refused without a
     process read: a live start in another shell may still be recording its game, and "no
     X4.exe yet" is exactly what such a start looks like. A failed read (the third state) or
@@ -1537,6 +1563,14 @@ def forget(store: StateStore, *, run=subprocess.run, sleep=time.sleep, now=time.
             return _forget_locked(store, run, sleep, now)
     except UnfinishedRun as exc:
         raise ForgetRefused(str(exc)) from exc
+
+
+def _is_play_record(store: StateStore) -> bool:
+    try:
+        state = store.read()
+    except (CorruptState, OSError):
+        return False  # silent-ok: only selects the wording of a refusal
+    return state is not None and state.approval.mode == "play"
 
 
 def _forget_locked(store: StateStore, run, sleep, now) -> str:
@@ -1565,9 +1599,11 @@ def _forget_locked(store: StateStore, run, sleep, now) -> str:
             f"unknown: {exc}. The run record {store.path} was left in place.") from exc
     if running:
         pids = ", ".join(str(p.pid) for p in running)
+        advice = ("the record is of the user's own play session, so let the user close it"
+                  if _is_play_record(store) else "close it (`x4run stop` closes the recorded one)")
         raise ForgetRefused(
-            f"{_GAME_EXE} is running (pid {pids}): close it (`x4run stop` closes the recorded "
-            f"one) before forgetting. The run record {store.path} was left in place.")
+            f"{_GAME_EXE} is running (pid {pids}): {advice} before forgetting. "
+            f"The run record {store.path} was left in place.")
     what = _size_text(store).replace(" that do not form a run record", "")
     try:
         store._clear_locked()
@@ -1590,6 +1626,22 @@ class PlayReport:
     process: ProcessInfo
 
 
+def _play_game_gone(process: ProcessInfo, run, sleep) -> bool | None:
+    """True once the game is absent on `EXIT_MISSES` consecutive successful reads, False if it was
+    seen, None if a read failed."""
+    watch = ExitWatch(process)
+    for i in range(EXIT_MISSES):
+        if i:
+            sleep(PLAY_SETTLE_PAUSE_S)
+        try:
+            procs = read_processes(run, name=_GAME_EXE, sleep=sleep)
+        except ProcessReadError:
+            return None  # silent-ok: the third state; every caller keeps the record for it
+        if watch.observe(procs):
+            return True
+    return False
+
+
 def _settle_play_record(store: StateStore, run, sleep, say) -> None:
     """Clear the record a finished `x4run play` left, once its game has provably closed.
 
@@ -1606,20 +1658,11 @@ def _settle_play_record(store: StateStore, run, sleep, say) -> None:
     if (state is None or state.approval.mode != "play" or state.phase != "running"
             or state.process is None):
         return
-    watch = ExitWatch(state.process)
-    for i in range(EXIT_MISSES):
-        if i:
-            sleep(PLAY_SETTLE_PAUSE_S)
-        try:
-            procs = read_processes(run, name=_GAME_EXE, sleep=sleep)
-        except ProcessReadError:
-            return  # silent-ok: a failed read keeps the record (never an exit); the caller's own reads then refuse
-        if watch.observe(procs):
-            store._clear_locked()
-            if say:
-                say(f"x4run: cleared the record of the finished play session (X4 pid "
-                    f"{state.process.pid} has closed)")
-            return
+    if _play_game_gone(state.process, run, sleep):
+        store._clear_locked()
+        if say:
+            say(f"x4run: cleared the record of the finished play session (X4 pid "
+                f"{state.process.pid} has closed)")
 
 
 def play(game_root: Path, approval: Approval | None, store: StateStore, *, run=subprocess.run,

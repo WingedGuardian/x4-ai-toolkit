@@ -1,6 +1,6 @@
 # x4run liveness (R1), test-profile readiness (R11) and SETA activation — design
 
-Status: APPROVED by the user 2026-12-05 17:22 ("ok"). Ledger: L5323f7 (R1), L12cdfe (R11), L9194db (SETA).
+Status: APPROVED by the user 2026-12-05 17:22 ("ok").
 
 ## Why
 
@@ -40,8 +40,8 @@ folder).
 - UNMEASURED, and the first real run must confirm both:
   - (a) `GetCurrentGameTime` stops while paused;
   - (b) the helper's pump keeps answering while paused (INFERRED from 2026-09-13).
-- The helper's BUILD changes. The user's install runs an older `live_query.lua` (5095314e), so `gametime` reaches the
-  installed game only after a helper deploy, which is asked separately. Until then x4run reports `held` vs `running`
+- The helper's BUILD changes. An install with an older `live_query.lua` answers `gametime` only after
+  a helper deploy. Until then x4run reports `held` vs `running`
   as UNKNOWN, never as a guess.
 
 ## Rate (shared with SETA)

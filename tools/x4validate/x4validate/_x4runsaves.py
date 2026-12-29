@@ -85,10 +85,12 @@ def resolve(game_root: Path, state_dir: Path):
     workspace = _workspace()
     profile = _harness.module("profiles").GameProfile("x4", (folder,), (".xml.gz", ".xml"))
     store = _harness.module("workspace").save_store(workspace, profile)
-    protected_roots = [game_root, folder]
-    if profile_dir is not None:
-        protected_roots.append(profile_dir)
-    if not all(_separate(root, target) for root in protected_roots for target in (state_dir, store.root)):
+    contains = _harness.module("preservation").contains
+    pairs = [(root, target) for root in (folder, profile_dir) if root is not None for target in (state_dir, store.root)]
+    pairs.append((game_root, state_dir))
+    if not (contains(game_root, workspace) and contains(workspace, store.root)):
+        pairs.append((game_root, store.root))   # a toolkit installed in the game folder keeps its store with it
+    if not all(_separate(root, target) for root, target in pairs):
         raise SaveCheckFailed("use state and save-store directories outside the game and profile")
 
     _check_local(state_dir)

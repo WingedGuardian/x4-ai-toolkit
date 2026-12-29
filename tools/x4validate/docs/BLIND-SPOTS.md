@@ -14358,7 +14358,7 @@ wildcard-only (ship_testfield_gamestart's map macros), 1 genuine (Station_ink re
 which nothing defines). The new walk reads the wildcard names (`_resolve.wildcard_names`) and discloses them instead of
 judging them, and grades "not registered" INFO when the mod is checked alone and WARN under --tier b; re-measured:
 16 INFO, 0 WARN, as predicted. Still OPEN: the diff route of `check_file_existence` reports a dependency-supplied
-component as an ERROR under Tier A (1 of 240: zmasrormychanges `ishield_ror_xl_mk3`, registered by ror), and other
+component as an ERROR under Tier A (1 of 240: a personal overlay's `ishield_ror_xl_mk3`, registered by the mod it extends), and other
 readers that treat index membership as registration were not audited for wildcards.
 
 ## F395 - Claude Code's Monitor tool reached no guard · **DEFECT (read)** · PRE-ARC · confidence 95% · FIXED (4.4, #49)
@@ -14387,7 +14387,8 @@ both read and faithful (a curly-quote misparse; `cmd /c --% rd`, where cmd runs 
 
 After an unquoted `--%` the rest of the line, up to the next pipe, goes to the program verbatim; the guard read it word
 by word as PowerShell, so 5 delete shapes x (PowerShell tool, Monitor) were allowed. `ps_translate.ps1` now splits that
-text the way the program's command line is split and stops reading PowerShell there. KNOWN LIMIT: a delete aimed only at
+text the way the program's command line is split and stops reading PowerShell there. A line with `\"`, or with `""` inside
+quotes, is refused as unread: the C runtime and cmd's own commands disagree about where its words end. KNOWN LIMIT: a delete aimed only at
 an unknown `%VAR%` is judged like the same `$env:` form. Re-derived by `TestStopParsingIsReadVerbatim` in
 `.claude/hooks/test_audit0924_hooks.py`.
 

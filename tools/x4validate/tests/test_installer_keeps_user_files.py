@@ -2,12 +2,14 @@
 from __future__ import annotations
 
 import hashlib
+import re
+import subprocess
 from pathlib import Path
 
 import pytest
 
 from test_install_over_existing import _agent_source, _fresh, _install, _ok
-from test_installer_relative_paths import INSTALLERS, _config
+from test_installer_relative_paths import INSTALLERS, _config, _guard_denies
 
 pytestmark = pytest.mark.usefixtures("drop_tmp_path_on_pass")
 OWN = {"README.md": "# My mod\n", ".gitignore": "build/\n", "LICENSE": "All rights reserved\n"}
@@ -82,6 +84,46 @@ def test_a_dry_run_names_the_files_it_would_keep(installer, tmp_path):
     assert r.returncode == 0, _ok(r)
     assert "README.md" in r.stdout.split("KEPT", 1)[1]
     assert "      README.md\n" not in r.stdout.replace("\r", "").split("would be copied:", 1)[1]
+
+
+def _lines_to_add(r) -> list[str]:
+    """The .gitignore lines the installer names, as a user copies them from the screen."""
+    said = r.stdout.replace("\r", "")
+    if "add these lines to your .gitignore" not in said:
+        return []
+    return said.split("add these lines to your .gitignore", 1)[1].split("\n\n", 1)[0].split("\n")[1:]
+
+
+@INSTALLERS
+def test_a_kept_gitignore_comes_with_the_lines_that_keep_private_files_out_of_git(installer, tmp_path):
+    src, dest = _source(tmp_path), _fresh(tmp_path)
+    _own_files(dest)
+    r = _install(installer, tmp_path, dest, "--agent", "claude", source=src, over_existing=False)
+    assert r.returncode == 0, _ok(r)
+    lines = _lines_to_add(r)
+    assert lines, _ok(r)
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    # core.excludesFile: this machine's own ignore rules must not answer for the printed ones.
+    git = ["git", "-C", str(repo), "-c", f"core.excludesFile={(tmp_path / 'none').as_posix()}"]
+    subprocess.run([*git, "init", "-q"], check=True)
+    (repo / ".gitignore").write_text(OWN[".gitignore"] + "\n".join(lines) + "\n", encoding="utf-8")
+    private = ["x4-paths.env", "x4-paths.env.bak-1", ".claude/x4-paths.env", ".claude/settings.local.json",
+               ".claude/backups/a.xml", "reference/libraries/wares.xml", "CLAUDE.local.md"]
+    public = ["x4-paths.env.example", ".claude/settings.local.json.example", "content.xml", "extensions/x/content.xml",
+              ".claude/skills/a/reference/b.md"]
+    ignored = subprocess.run([*git, "check-ignore", "--no-index", "--", *private, *public],
+                             capture_output=True, text=True).stdout.split()
+    assert ignored == private, lines
+
+
+@INSTALLERS
+def test_TWIN_no_lines_are_named_when_the_toolkits_gitignore_is_installed(installer, tmp_path):
+    src, dest = _source(tmp_path), _fresh(tmp_path)
+    (dest / "README.md").write_text(OWN["README.md"], encoding="utf-8")
+    r = _install(installer, tmp_path, dest, "--agent", "claude", source=src, over_existing=False)
+    assert r.returncode == 0 and "KEPT" in r.stdout, _ok(r)
+    assert _lines_to_add(r) == [], _ok(r)
 
 
 @INSTALLERS
@@ -162,3 +204,89 @@ def test_an_upgrade_with_only_custom_paths_in_a_locked_config_leaves_it_alone(in
         config.chmod(0o644)
     assert r.returncode == 0, _ok(r)
     assert config.read_bytes() == before
+
+
+def _set_raw(dest: Path, **values: str) -> None:
+    """Replace whole values in the config, quotes and comments included, as a user edits them by hand."""
+    config = dest / "x4-paths.env"
+    text = config.read_text(encoding="utf-8")
+    for key, value in values.items():
+        text, n = re.subn(rf"(?m)^{key}=.*$", lambda m: f"{key}={value}", text)
+        assert n == 1, key
+    config.write_text(text, encoding="utf-8")
+
+
+@INSTALLERS
+def test_an_upgrade_reads_a_custom_path_that_has_a_comment_behind_it(installer, tmp_path):
+    """The quotes and the comment were written back as part of the path. A `#` inside a path is no comment."""
+    src, dest = _source(tmp_path), _fresh(tmp_path)
+    custom = {"X4_REFERENCE": tmp_path / "unpacked #2", "X4_EXTENSIONS": tmp_path / "ext #1",
+              "X4_PROFILE": tmp_path / "me#1", "X4_DEBUGLOG": tmp_path / "logs" / "x4.log"}
+    custom["X4_PROFILE"].mkdir()
+    _configured(tmp_path, dest, **custom)
+    ref, ext, profile, log = (p.as_posix() for p in custom.values())
+    _set_raw(dest, X4_REFERENCE=f'"{ref}"  # the 9.0 unpack', X4_EXTENSIONS=f"'{ext}'  # it's mine",
+             X4_PROFILE=f"{profile}  # main", X4_DEBUGLOG=f'"{log}"  # was "old"')
+    r = _install(installer, tmp_path, dest, "--agent", "claude", source=src, omit=("reference", "extensions", "profile"))
+    assert r.returncode == 0, _ok(r)
+    config = _config(dest)
+    for key, want in custom.items():
+        assert config[key] == want.as_posix(), (key, config[key], _ok(r))
+
+
+@INSTALLERS
+def test_an_upgrade_warns_about_a_path_it_cannot_read_and_uses_its_own(installer, tmp_path):
+    src, dest = _source(tmp_path), _fresh(tmp_path)
+    _configured(tmp_path, dest, X4_REFERENCE=tmp_path, X4_EXTENSIONS=tmp_path, X4_DEBUGLOG=tmp_path)
+    _set_raw(dest, X4_REFERENCE='"C:/a""/b"', X4_EXTENSIONS='"C:/never closed', X4_DEBUGLOG=" # nothing set")
+    r = _install(installer, tmp_path, dest, "--agent", "claude", source=src, omit=("reference", "extensions"))
+    assert r.returncode == 0, _ok(r)
+    config = _config(dest)
+    for key, want in {"X4_REFERENCE": dest / "reference", "X4_EXTENSIONS": tmp_path / "game" / "extensions",
+                      "X4_DEBUGLOG": tmp_path / "profile" / "debug.txt"}.items():
+        assert config[key] == want.as_posix(), (key, config[key])
+        assert (f"[WARNING] {key} " in r.stdout) == (key != "X4_DEBUGLOG"), _ok(r)
+
+
+@INSTALLERS
+def test_an_upgrade_still_guards_a_custom_reference_folder_with_a_comment_in_the_config(installer, tmp_path):
+    """The folder has no `.unpacked-and-locked` file, so only the configured path tells the guard about it."""
+    dest, custom = _fresh(tmp_path), tmp_path / "unpacked"
+    (custom / "libraries").mkdir(parents=True)
+    _configured(tmp_path, dest, X4_REFERENCE=custom)
+    _set_raw(dest, X4_REFERENCE=f'"{custom.as_posix()}"  # the 9.0 unpack')
+    r = _install(installer, tmp_path, dest, "--agent", "claude", omit=("reference",))
+    assert r.returncode == 0, _ok(r)
+    assert _guard_denies(dest, custom / "libraries" / "wares.xml"), _ok(r)
+    assert not _guard_denies(dest, dest / "dev" / "mod" / "wares.xml")
+
+
+def _detects_scratch_folders(src: Path, tmp_path: Path) -> None:
+    """Make the installers' own detection find the scratch game and profile, never this machine's."""
+    game, profile = ((tmp_path / d).as_posix() for d in ("game", "profile"))
+    for name, call, found in (
+            ("install.sh", "detect_game; detect_profile;", f"GAME='{game}'; PROFILE='{profile}';"),
+            ("install.ps1", "$Game = Detect-Game; $Profile = Detect-Profile;", f"$Game = '{game}'; $Profile = '{profile}';")):
+        text = (src / name).read_bytes().decode("utf-8")
+        assert text.count(call) == 1, name
+        (src / name).write_bytes(text.replace(call, found).encode("utf-8"))
+
+
+@INSTALLERS
+@pytest.mark.parametrize("raw, kept", [('"{0}"', True), ('"{0}"  # my copy', True), ('"$HOME/{1}"', False)],
+                         ids=["plain", "with a comment", "built from a variable"])
+def test_an_upgrade_keeps_a_custom_game_and_profile_or_says_it_did_not(installer, tmp_path, raw, kept):
+    src, dest = _source(tmp_path), _fresh(tmp_path)
+    _detects_scratch_folders(src, tmp_path)
+    custom = {"X4_GAME": tmp_path / "second game", "X4_PROFILE": tmp_path / "me"}
+    for folder in custom.values():
+        folder.mkdir()
+    _configured(tmp_path, dest, **custom)
+    _set_raw(dest, **{key: raw.format(p.as_posix(), p.name) for key, p in custom.items()})
+    r = _install(installer, tmp_path, dest, "--agent", "claude", source=src, omit=("game", "extensions", "profile"))
+    assert r.returncode == 0, _ok(r)
+    config = _config(dest)
+    for key, want in custom.items():
+        found = tmp_path / ("game" if key == "X4_GAME" else "profile")
+        assert config[key] == (want if kept else found).as_posix(), (key, config[key], _ok(r))
+        assert (f"[WARNING] {key} " in r.stdout) != kept, _ok(r)

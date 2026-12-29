@@ -197,7 +197,7 @@ save/load. Usage: [the automation reference](live-automation-cli.md).
 not loaded") until a helper composed with `scripts/prepare_live_helper.py` is installed.
 That script only returns the files; the toolkit has no command that writes or installs a
 composed helper. In game, so far, only two parts have run: the start-menu save load, and `time.start` /
-`time.stop` (SETA) through `x4run --seta` (2026-12-05, one run); everything else in it is unqualified.
+`time.stop` (SETA) through `x4run --seta` (three runs, 2026-12-05 and 06); everything else in it is unqualified.
 
 Before you compose one, know its limits:
 

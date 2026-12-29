@@ -284,7 +284,7 @@ _ALL_CELLS: list[Cell] = [
     # diff-mod needs a mod that actually WINS something, discovered from the
     # store rather than named — otherwise this cell only passes on one machine.
     Cell("x4effective", "diff-mod", ["diff-mod", _owning_mod()], expect=(0,)),
-    Cell("x4effective", "dump", ["dump", "libraries/wares.xml"], expect=(0,), wants="<"),
+    Cell("x4effective", "dump", ["dump", "libraries/wares.xml"], expect=(0, 3), wants="<"),
     Cell("x4effective", "dump md/ path", ["dump", "md/encounters.xml"], expect=(0, 1),
          findings_ok=True),
     Cell("x4effective", "dump unknown vpath", ["dump", "no/such/file.xml"], expect=(0, 1, 2),
@@ -351,15 +351,16 @@ _ALL_CELLS: list[Cell] = [
          expect=(0, 2), findings_ok=True),
 
     # ---- x4diff ---------------------------------------------------------
+    # 3 = compared, except for a file that could not be read; discovery may pick such a mod.
     Cell("x4diff", "two mod versions",
          [_MOD, _MOD2],
-         expect=(0, 1), findings_ok=True),
+         expect=(0, 1, 3), findings_ok=True),
     Cell("x4diff", "--detail",
          [_MOD, _MOD2, "--detail"],
-         expect=(0, 1), findings_ok=True),
+         expect=(0, 1, 3), findings_ok=True),
     Cell("x4diff", "same dir (no-op diff)",
          [_MOD, _MOD],
-         expect=(0, 1), findings_ok=True),
+         expect=(0, 1, 3), findings_ok=True),
 
     # ---- x4debug --------------------------------------------------------
     # The log is a real artifact of a real launch, so these cells depend on one

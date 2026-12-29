@@ -37,6 +37,13 @@ def _selected_input(folder, slot, inventory):
     return expected["sha256"]
 
 
+#: Requests the start-menu wait may send. The helper's startup pipe stops for good at its 129th request
+#: (live_startpipe.lua), and the connection (2) and the load request (1) need some of the 128 too.
+START_MENU_PACKETS = 110
+#: Passes of that wait at 0.25 s each, for a menu that is ready within a few seconds.
+QUICK_PASSES = 20
+
+
 #: R2 (design 2026-12-05): x4run never answers a dialog. Said with every dialog it names.
 NEVER_ANSWERS = ("x4run never answers a dialog: answer it in the game, or start the test profile once by hand so "
                  "it stops appearing")
@@ -275,6 +282,27 @@ class SaveLoader:
         self._seta_journal(state, {"step": "stop", **result})
         return f"SETA {result['status']}"
 
+    def _wait_for_start_menu(self, client, journal, deadline):
+        """Return once the start menu is on its main page and lists the approved save.
+
+        Asks every 0.25 s at first, then spreads the rest of `START_MENU_PACKETS` over the time that is left."""
+        sent = passes = 0
+        while True:
+            self.pipe.timeout = min(5.0, self._remaining(deadline))
+            observed = client.observe()
+            sent, passes = sent + 1, passes + 1
+            self._note_blocking(journal, observed)
+            if observed.get("status") == "OBSERVED" and observed.get("page") == "main":
+                sent += 1
+                if client.load_candidate(self.slot):
+                    break
+            remaining = self._remaining(deadline)
+            pause = 0.25
+            if passes >= QUICK_PASSES:
+                pause = max(pause, remaining / max(1, (START_MENU_PACKETS - sent) // 2))     # a pass sends up to two
+            self.sleep(min(pause, remaining))
+        self._blocked = None
+
     def _load(self, state):
         deadline = self.clock() + self.timeout
         path = _x4runsaves.receipt_path(self.state_dir, state.run_id)
@@ -317,14 +345,7 @@ class SaveLoader:
                                       "the menu") from exc
         expected = client.identity()["peer"]
         self._require_owned_peer(expected, state.process)
-        while True:
-            self.pipe.timeout = min(5.0, self._remaining(deadline))
-            observed = client.observe()
-            self._note_blocking(journal, observed)
-            if observed.get("status") == "OBSERVED" and observed.get("page") == "main" and client.load_candidate(self.slot):
-                break
-            self.sleep(min(0.25, self._remaining(deadline)))
-        self._blocked = None
+        self._wait_for_start_menu(client, journal, deadline)
         self.pipe.timeout = min(5.0, self._remaining(deadline))
         request_id = client.request_save_load(self.slot, evidence)
         # Keep the startup pipe open until the world answers (closed in __exit__). The helper runs the native

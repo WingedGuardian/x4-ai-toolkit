@@ -250,7 +250,8 @@ mechanism is unmeasured — do not record an explanation for it. Never quote a `
 debug.txt as an op count; `x4debug triage` / `crosscheck` already de-duplicate.
 
 **#29 — The engine opens exactly ONE language's t-file** — MEASURED 21 of 21 opens are `l044`,
-zero of any other id, plus the language-neutral `t/0001.xml`. Consequence: **a malformed
+zero of any other id. A mod's language-neutral `t/0001.xml` is read only when the mod ships no file for
+the active language (21 of 21 mods with both: only the English one was opened), so never split text over the two. Consequence: **a malformed
 t-file in a non-active language is INVISIBLE** — it can never produce an error line, because
 the file is never opened. Of 12 malformed documents across 114 active mods, exactly one sits at
 a vpath the engine ever opens. *"The engine logs no error"* means *"the engine never opened
