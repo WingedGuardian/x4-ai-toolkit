@@ -138,7 +138,9 @@ setup: the first launch creates its ledger, `shared-claims.json`, in
 **With the Skyrim toolkit on the same PC**, versions up to 4.6 keep a queue of their own. A turn is still refused
 while the other game runs, but two launches in the same moments do not see each other. To share one queue with such
 a version, name one provider and ledger as described below. Later versions are planned to use the same ledger
-without any setup.
+without any setup. If your `shared-queue.json` names a ledger inside the Skyrim folder, x4run may then refuse to start
+because the two no longer agree. Name the ledger above instead, as a full path with forward slashes and without
+`%LOCALAPPDATA%`; the file must exist.
 
 **Calling the queue program yourself.** On its own it uses a ledger inside the toolkit, which x4run does not read.
 Name the ledger that x4run prints when it queues (`queued X4 launch ... in <ledger>`), for example
