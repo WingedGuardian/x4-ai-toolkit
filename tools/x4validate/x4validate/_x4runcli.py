@@ -68,8 +68,8 @@ from ._x4run import (
 )
 
 #: Printed on every `run` and in the top-level `--help`.
-BANNER = ("x4run: only --mode load-save has run against the real game end to end (two passing runs, "
-          "2026-12-05); menu-only ran once, with an earlier version. --mode new-game and the terminate fallback "
+BANNER = ("x4run: only --mode load-save has run against the real game end to end (three passing runs, "
+          "the last on 2026-12-29); menu-only ran once, with an earlier version. --mode new-game and the terminate fallback "
           "never have; treat their results as unverified.")
 
 #: The exception types that are REFUSALS (exit 2) unless they carry the unclosed note.

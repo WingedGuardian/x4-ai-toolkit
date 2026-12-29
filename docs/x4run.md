@@ -324,7 +324,7 @@ window's hung ("not responding") and minimized flags. The ready line names the r
 A window check that cannot be made is reported as unavailable and decides nothing; a minimized window is reported
 and never restored. Every reading goes to `startup-loads/<run>/liveness.jsonl`. A load after which no world client
 connects at all (the 2026-12-03 20:38 shape) never reaches this check and still fails as `no client connected`.
-UNMEASURED until an approved run: that game time stops while the game is paused, and that the helper keeps
+MEASURED 2026-12-05 and 2026-12-29: game time stops while the game is paused, and the helper keeps
 answering while paused. The rate is reported, never assumed. Normal play should read near 1.0; the game's
 Reduced Game Speed Mode (an accessibility toggle; its speed is `<gamespeed>` in the profile's `config.xml`,
 vanilla default 0.5) would read lower, so the rate is never compared with a fixed value.
@@ -525,5 +525,5 @@ Two more load-save runs with `--seta` on 2026-12-06 also reached a running world
    reach the main menu, check the pipe, close, verify nothing is left; measures the items
    above. No save is loaded. Needs its own approval.
 3. **A full run** (done 2026-12-05, `--mode load-save`): load a named test save, wait for a running world,
-   run `x4live` checks, close. Two passing runs on two profiles. New-game and the other modes are still
+   run `x4live` checks, close. Three passing runs on two profiles, the last on 2026-12-29. New-game and the other modes are still
    unbuilt. Each launch needs its own approval.
