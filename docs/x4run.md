@@ -266,6 +266,10 @@ from Steam directly is not affected by any of this: the hooks govern agents only
 
 ## Automatic save loading
 
+**Not available with the helper this toolkit ships.** It needs a fuller helper that `scripts/prepare_live_helper.py` composes
+in memory; no command builds and installs it yet, and the [x4live guide](x4live.md#the-optional-automation-bundle) lists what to know
+before doing it by hand. With the shipped helper, x4run refuses before it starts X4 and says that the startup save-load bundle is missing.
+
 Use `--mode load-save` with a standard manual slot from `save_001` through
 `save_010`. The game's load menu lists only those ten, so a profile carried over from an older game version
 that still holds `save_011` or higher cannot have that save loaded automatically: copy it into a free manual
