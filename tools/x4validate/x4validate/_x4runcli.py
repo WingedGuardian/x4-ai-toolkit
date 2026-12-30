@@ -56,6 +56,7 @@ from ._x4run import (
     RUN_MODES,
     COMMAND_TAIL_BYTES,
     FORGET_MIN_AGE_S,
+    _check_seconds,
     _play_game_gone,
     _settle_play_record,
     forget,
@@ -737,9 +738,14 @@ CANCEL_WAIT_S = 300
 
 def _cancel_private_run(store: StateStore, state, hold_s: float, sleep, io: _Io) -> int | None:
     """`stop` while a private run is alive: it closes its own game. None when it died without doing so."""
+    try:
+        _check_seconds("hold_s", hold_s)
+        _x4rundesktop.request_cancel(store.folder, state.private_desktop, hold_s)
+    except (OSError, ValueError) as exc:
+        io.err(f"x4run: refused: the run could not be told to end: {exc}")
+        return 2
     limit = int(CANCEL_WAIT_S + hold_s)
     io.say(f"x4run: the run on the private desktop was told to close X4 and end (waiting up to {limit} s)")
-    _x4rundesktop.request_cancel(store.folder, state.private_desktop, hold_s)
     for _ in range(limit):
         sleep(1)
         if not _driver_busy(store):

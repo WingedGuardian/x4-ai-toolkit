@@ -506,6 +506,14 @@ def test_stop_closes_the_game_itself_when_the_run_dies_without_doing_so(commands
     assert commands.go("stop", record=_state("running", "X4Run_a")) == (7, [(["stop", "--", "x"], "X4Run_a")])
 
 
+@pytest.mark.parametrize("hold", [float("nan"), float("inf"), -1.0])
+def test_stop_refuses_a_hold_that_is_no_number_of_seconds(commands, monkeypatch, hold):
+    commands.busy = 1
+    monkeypatch.setattr(sys.modules[__name__], "_args", lambda cmd, desktop=None: SimpleNamespace(cmd=cmd, hold=hold))
+    assert commands.go("stop", record=_state("running", "X4Run_a")) == (2, [])
+    assert list(commands.folder.glob("cancel-*")) == [] and commands.waited == 0
+
+
 def test_stop_says_so_when_the_run_does_not_end(commands):
     commands.busy = 1
     code, went = commands.go("stop", record=_state("running", "X4Run_a"))

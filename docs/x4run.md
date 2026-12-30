@@ -279,12 +279,12 @@ What differs from `--desktop main`:
 * Ctrl+C cancels the run: it leaves the queue, or closes X4 and compares the saves, and only then ends. While X4 is
   still starting it waits until the game is recorded. A second Ctrl+C only stops watching. `x4run stop` from another
   window asks the run for the same, waits for it and reports the save comparison; when the run has died, it closes the
-  game itself. `--hold` counts for both.
+  game itself. `--hold` counts for both, unless the run is already closing.
 * Do not give the command a time limit that kills its child processes, as agent tools often do: that kills X4 as well.
   `x4run stop` then compares the saves and clears the record, and `x4run context recover` puts test files back.
 * When the x4run you started is killed alone, a queued run gives up its place; one that has started X4 finishes by itself.
 * The PC must not be locked when you start, stop or take a picture: Windows then refuses to open the private desktop.
-  Locking it while a run waits in the queue or runs is fine.
+  Locking it later does not stop x4run; how X4 itself behaves on a locked PC is not measured.
 * `x4run stop` of toolkit 4.4.1 and older cannot reach the hidden window: it ends the game by force after 60 seconds.
 * Messages of the run that would go to standard error arrive on standard output.
 * `x4run play` always uses the user's desktop.
