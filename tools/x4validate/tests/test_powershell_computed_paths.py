@@ -13,12 +13,13 @@ import pytest
 from _layout import claude_hooks_source
 
 REPO = Path(__file__).resolve().parents[3]
-PWSH = shutil.which("pwsh") or shutil.which("powershell")
-pytestmark = pytest.mark.skipif(PWSH is None, reason="no PowerShell installed")
+#: Every PowerShell on this machine: the two parse some of these texts differently.
+SHELLS = [s for s in ("pwsh", "powershell") if shutil.which(s)]
+pytestmark = pytest.mark.skipif(not SHELLS, reason="no PowerShell installed")
 
 
-@pytest.fixture(scope="module")
-def judge(tmp_path_factory):
+@pytest.fixture(scope="module", params=SHELLS or [None])
+def judge(request, tmp_path_factory):
     """judge(command) -> (decision, message), with <reference>, <save>, <profile>, <safe> and <base> filled in."""
     hooks = claude_hooks_source(REPO, why="the shell guard")
     base = tmp_path_factory.mktemp("computed").resolve()
@@ -33,7 +34,7 @@ def judge(tmp_path_factory):
     env = {k: v for k, v in os.environ.items() if not k.startswith("X4_")}
     env.update(X4_TOOLKIT=str(toolkit), X4_GAME=str(at["game"]), X4_EXTENSIONS=str(at["game"] / "extensions"),
                X4_REFERENCE=str(at["reference"]), X4_PROFILE=str(at["profile"]), X4_SAVES=str(at["save"]),
-               X4_MODS=str(base / "mods"), X4_CONFIG="/nonexistent", X4_HOUSEKEEP_SWEEP="off", X4_NO_KNOWN_FOLDERS="1")
+               X4_PWSH=shutil.which(request.param), X4_MODS=str(base / "mods"), X4_CONFIG="/nonexistent", X4_HOUSEKEEP_SWEEP="off", X4_NO_KNOWN_FOLDERS="1")
 
     def run(command):
         for name, path in at.items():
@@ -72,6 +73,11 @@ REFUSED = {
     "a list changed before other text is run": r"$l = @('<base>', 'safe'); $l[1] = 'reference'; iex 'Get-Date'; Remove-Item -Recurse ('{0}\{1}' -f $l)",
     "a list of one loop value": r"foreach ($d in '<safe>\a', '<reference>\a') { $l = @($d); Remove-Item -Recurse ($l -join '\') }",
     "a variable whose name starts like another": '$p = \'<base>\'; $path = \'reference\'; Remove-Item -Recurse "$p\\$path"',
+    "text run with a date that may come out empty": "$d = (Get-Date).ToString('yyyy'); iex \"Remove-Item -Recurse '<reference>$d'\"",
+    "text run on a folder below a protected one's parent": "$d = (Get-Date).ToString('yyyy'); iex \"Remove-Item -Recurse '<base>\\$d'\"",
+    "a script block made from text with a date": "$d = (Get-Date).ToString('yyyy'); [scriptblock]::Create(\"Remove-Item -Recurse '<reference>$d'\").Invoke()",
+    ".. out of a dated folder made by Combine": r"cd ([IO.Path]::Combine('<base>', (Get-Date -Format yyyyMMdd))); Remove-Item -Recurse ..\reference",
+    ".. out of a dated folder with its end trimmed": "$d = (Get-Date).ToString('yyyyMMdd'); Set-Location (\"<base>\\run-$d\".TrimEnd('-')); Remove-Item -Recurse ..\\reference",
     "a word put into a date": "Remove-Item -Recurse \"<base>\\$((Get-Date).ToString('yyyy').Replace('2026', 'reference'))\"",
     "quoted words in a date format": 'Remove-Item -Recurse "<base>\\$(Get-Date -Format "\'reference\'")"',
     "a copy into the second value of a loop": r"foreach ($d in '<safe>\a', '<reference>\a') { Copy-Item '<safe>\b' $d }",
@@ -151,6 +157,7 @@ ALLOWED = {
     "a date format with a quoted T": "$f = \"yyyy-MM-dd'T'HHmm\"; Remove-Item \"<safe>\\log-$(Get-Date -Format $f).txt\"",
     "the start of a random name": "Remove-Item \"<safe>\\$([IO.Path]::GetRandomFileName().Substring(0, 8))\" -Recurse",
     "a date format with a culture": "Remove-Item \"<safe>\\$((Get-Date).ToString('yyyyMMdd', [cultureinfo]::InvariantCulture)).log\"",
+    "harmless text run for each value of a loop": r"""foreach ($f in 'a','b') { iex "git -C '<safe>\$f' status" }""",
     "a date in text that is run": "$d = (Get-Date).ToString('yyyyMMdd'); Invoke-Expression \"git tag v-$d\"",
     "a dated folder it works in": "$d = (Get-Date).ToString('yyyyMMdd'); Set-Location \"<safe>\\run-$d\"; Remove-Item -Recurse .\\out",
 }

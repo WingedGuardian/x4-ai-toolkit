@@ -602,13 +602,16 @@ function OneOrAll($vals) {
     $script:Guessed = $true
     return $vals[0]
 }
-# The same where only one can be written down (a folder to change to, text to run): several are UNKNOWN. Not when they
-# differ only in a fresh name being there or not: then it is the one with the name, so that `..` after it is followed.
+# The same for a folder to change to, where only one can be written down: several are UNKNOWN. Not when the two differ only
+# in a fresh name being there or not: then it is the one with the name, so that `..` after it is followed. What joined the
+# name to the rest may be gone as well: Combine drops the separator before an empty part, TrimEnd('-') the dash.
 function OneOrUnknown($vals) {
     $v = @(OneOrAll $vals)
     if ($v.Count -le 1) { return $v }
-    if (@($v | ForEach-Object { ([string]$_).Replace('x4fresh', '') } | Select-Object -Unique).Count -eq 1) {
-        return ($v | Sort-Object { ([string]$_).Length } | Select-Object -Last 1)
+    $named = @($v | Where-Object { ([string]$_).Contains('x4fresh') })
+    if ($v.Count -eq 2 -and $named.Count -eq 1 -and
+        @($v | ForEach-Object { ([string]$_).Replace('x4fresh', '').TrimEnd('/', '\', '-', '_', '.', ' ') } | Select-Object -Unique).Count -eq 1) {
+        return $named[0]
     }
     return (UVar 'PS_COMPUTED')
 }
@@ -1834,8 +1837,10 @@ function Translate-Code($ast, [string]$what, [string]$label) {
     $textual = $null -ne $ast -and (
         $ast -is [StringConstantExpressionAst] -or $ast -is [ExpandableStringExpressionAst] -or
         $ast -is [VariableExpressionAst] -or $ast -is [BinaryExpressionAst])
-    $txt = if ($textual) { OneOrUnknown (Vals $ast) } else { $null }
-    if (-not $textual -or -not $txt -or $txt -match "[$SOH$STX]") {
+    # Each text it can be is judged, one after the other, as a loop runs them. A date in it is judged present and empty.
+    # shortcut: more than 8 texts stay UNKNOWN; each may run text of its own, four levels deep.
+    $texts = if ($textual) { @(OneOrAll (Vals $ast)) } else { @() }
+    if (-not $texts.Count -or $texts.Count -gt 8 -or @($texts | Where-Object { -not $_ -or $_ -match "[$SOH$STX]" }).Count) {
         Unknown "$what of text the guard cannot read: $label"
         return @()
     }
@@ -1844,7 +1849,7 @@ function Translate-Code($ast, [string]$what, [string]$label) {
         return @()
     }
     $script:Depth++
-    try { return @(Translate-Text $txt) }
+    try { return @(foreach ($t in $texts) { Translate-Text $t }) }
     catch [FormatException] { Unknown "$what of text that does not parse as PowerShell: $label"; return @() }
     finally { $script:Depth-- }
 }
