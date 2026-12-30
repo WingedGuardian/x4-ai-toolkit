@@ -329,3 +329,27 @@ def test_TWIN_a_literal_cd_still_names_the_directory(cd, want):
     """A single-quoted `$` is literal text in bash and PowerShell: not an expansion."""
     body, got = pp.shell_patch(f"cd {cd} && codex --codex-run-as-apply-patch '{_ADD}'")
     assert got == want and pp.parse_patch(body) == [("add", "libraries/x.xml")]
+
+
+# --- a file header the shell expands: `apply_patch <<EOF` with `*** Add File: $X4_REFERENCE/x.xml` ----------------
+def _patch_to(path):
+    return f"*** Begin Patch\n*** Add File: {path}\n+<a/>\n*** End Patch"
+
+
+@pytest.mark.parametrize("path", ["$X4_REFERENCE/x.xml", "${X4_GAME}/x.xml", "$(echo C:/ref)/x.xml", "`echo C:/ref`/x.xml"])
+@pytest.mark.parametrize("form", ["apply_patch <<EOF\n{p}\nEOF", "apply_patch <<-EOF\n{p}\nEOF", 'apply_patch "{p}"',
+                                  "cd dev && apply_patch <<EOF\n{p}\nEOF"])
+def test_a_shell_patch_with_an_expanded_file_name_is_refused(path, form):
+    with pytest.raises(pp.PatchParseError, match="expands"):
+        pp.shell_patch(form.format(p=_patch_to(path)))
+
+
+@pytest.mark.parametrize("form", ["apply_patch <<'EOF'\n{p}\nEOF", 'apply_patch <<"EOF"\n{p}\nEOF', "apply_patch '{p}'"])
+def test_TWIN_a_dollar_in_a_quoted_patch_is_literal(form):
+    body, _ = pp.shell_patch(form.format(p=_patch_to("dev/$weird.xml")))
+    assert pp.parse_patch(body) == [("add", "dev/$weird.xml")]
+
+
+def test_TWIN_a_variable_in_the_patched_text_is_not_a_file_name():
+    body, _ = pp.shell_patch("apply_patch <<EOF\n" + _patch_to("dev/a.sh").replace("<a/>", 'echo "$HOME"') + "\nEOF")
+    assert pp.parse_patch(body) == [("add", "dev/a.sh")]
