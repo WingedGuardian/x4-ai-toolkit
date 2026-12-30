@@ -826,10 +826,11 @@ def start(game_root: Path, approval: Approval | None, store: StateStore, *,
     launch_unknown = ""  # why the launch call's outcome is unknown, if it is
     requested_at = _utc_now()
     forward = run if run is not subprocess.run else _start_game if private else _forward_steam
-    options = {}
+    options, asked = {}, "Steam was asked to start the game"
     if private:     # Steamworks: with its app id named, a game does not restart itself through the Steam client
         options = {"cwd": str(game_root), "env": {**os.environ, "SteamAppId": _paths.STEAM_APPID,  # env-ok: handed on
                                                   "SteamGameId": _paths.STEAM_APPID}}
+        asked = "the game was started on a private desktop"
     try:
         # No captured pipes: a grandchild (Steam's helpers, the game) that inherited a pipe
         # would keep this call blocked until the timeout. Output goes nowhere.
@@ -850,7 +851,7 @@ def start(game_root: Path, approval: Approval | None, store: StateStore, *,
         # The ONLY definite failure: steam.exe could not be started, so the call never ran
         # and nothing can have been started.
         raise before_launch(
-            f"the Steam launch call could not be made ({exc}); it is not retried. Nothing was "
+            f"the launch call could not be made ({exc}); it is not retried. Nothing was "
             f"started, no game was recorded and {_clear_note(store, state.run_id)}.") from exc
 
     # The poll gets its OWN full `timeout_s`, counted from when the launch call returned (or
@@ -873,7 +874,7 @@ def start(game_root: Path, approval: Approval | None, store: StateStore, *,
                 # The last word was a failed read: whether a game exists is UNKNOWN, so the
                 # record is KEPT (clearing it could orphan a running game).
                 raise after_launch(
-                    f"Steam was asked to start the game, but the last {_GAME_EXE} process read "
+                    f"{asked}, but the last {_GAME_EXE} process read "
                     f"failed ({failed_reads} read(s) failed in all) before the {timeout_s:g} s "
                     f"deadline: a game may be running unseen. The run record was KEPT (phase "
                     f"starting, no process). Check for an {_GAME_EXE} by hand"
@@ -886,7 +887,7 @@ def start(game_root: Path, approval: Approval | None, store: StateStore, *,
                    f"Steam may still start the game late: check for an {_GAME_EXE} before "
                    f"starting again. ")
             raise after_launch(
-                f"Steam was asked to start the game but no {_GAME_EXE} appeared within "
+                f"{asked} but no {_GAME_EXE} appeared within "
                 f"{timeout_s:g} s{note}. {why}The launch call was made once and is not retried; "
                 f"the run record was KEPT with no process. {_NO_GAME_RECOVERY}")
 

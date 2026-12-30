@@ -149,8 +149,8 @@ def build_parser() -> argparse.ArgumentParser:
                "running: see the output), a game not confirmed closed, an X4.exe left (or not "
                "checkable) after the game closed, or any other failure. Do not start X4 yourself "
                "while a run is starting (up to about 3.5 min): the driver cannot tell your game "
-               "from its own and would close it. The game appears on the current desktop and "
-               "takes focus. The command's output goes to last-command.out/.err in the state "
+               "from its own and would close it. With --desktop main the game appears on the current desktop and "
+               "takes focus; with --desktop background it runs on a private one that is never shown. The command's output goes to last-command.out/.err in the state "
                "folder.",
         formatter_class=argparse.RawDescriptionHelpFormatter)
     pr.add_argument("--approved-by", required=True, metavar="WHO",
