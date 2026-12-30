@@ -1040,6 +1040,7 @@ def test_recycle_reports_native_refusal_per_path(tmp_path, monkeypatch):
     item = tmp_path / "owned-item"
     item.write_bytes(b"fixture")
     monkeypatch.setattr(hk, "bin_refusal", lambda p: "")
+    monkeypatch.setattr(hk.recycle_room, "refusals", lambda paths: {})
     monkeypatch.setattr(windows_recycle, "recycle", lambda paths: dict.fromkeys(paths, "recycle refused"))
     assert _REAL_RECYCLE([item]) == {str(item): "recycle refused"}
     assert item.read_bytes() == b"fixture"

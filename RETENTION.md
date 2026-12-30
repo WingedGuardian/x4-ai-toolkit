@@ -286,7 +286,19 @@ records, which is slow with many items, so it is queried at most once every 24 h
 answer (or the failure) is kept in `.claude/diag/housekeep/recycle-bin.json`. The size is logical
 contents, not guaranteed reclaimable space. Housekeep never lists or opens the Bin's items.
 
-Windows decides whether to accept each item under its normal Recycle Bin retention policy.
-Housekeep verifies the returned payload and reports refusals individually.
+A drive's Recycle Bin has a maximum size, and Windows permanently deletes the oldest items in it
+when a new one would pass that size. So nothing the toolkit recycles (cleanup, installers, mod
+deploys, replaced snapshots, old screenshots) is sent when it would not fit: the files stay in place,
+with the size of the Bin, its maximum and the size of the batch. Empty the Bin or raise its maximum,
+then run the command again. What cannot be read counts as not fitting. A drive whose Bin was never
+configured has no recorded maximum and counts as 5% of the drive. The Bin is measured once per
+command: under a second as a rule, about a minute after a restart with 170,000 files in it. Two
+commands running at once each check the room alone, so together they can still pass the maximum.
+
+The session note also says when Windows' Storage Sense empties the Bin after a number of days:
+anything recycled is then kept only that long.
+
+Within that room, Windows decides whether to accept each item. Housekeep verifies the returned
+payload and reports refusals individually.
 
 Restore a verified task archive with `python scripts/x4housekeep.py restore STUB.md`.

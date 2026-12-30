@@ -11,7 +11,7 @@ from pathlib import Path
 
 import pytest
 
-from x4validate import _check, _diffcli, _merge, _stats
+from x4validate import _check, _compat, _diffcli, _merge, _stats
 
 DAMAGE = pytest.mark.parametrize("damage", ["damaged checksum", "wrong checksum", "damaged size"])
 WARES = "libraries/wares.xml"
@@ -118,3 +118,56 @@ def test_an_index_path_without_the_mods_folder_still_names_the_file_in_the_mod(t
     rep = _check.validate(ships, _merge.Config(reference=ref))
     found = [f.message for f in rep.findings if f.category == "file"]
     assert found and all(str(ships / "assets" / "m_macro.xml") in m and "cannot be read" in m for m in found), found
+
+
+def _compat_run(tmp_path, monkeypatch, capsys, ext: Path) -> tuple[int, str]:
+    monkeypatch.setattr(_merge, "REFERENCE", tmp_path / "reference")
+    monkeypatch.setattr(_merge, "GAME_ROOT", tmp_path)          # its packed DLC count as the game's
+    rc = _compat.main(["check", "--ext-dir", str(ext)])
+    said = capsys.readouterr()
+    return rc, said.out
+
+
+def _macro(name: str) -> str:
+    return f'<macros><macro name="{name}" class="bullet"/></macros>'
+
+
+@pytest.mark.parametrize("damage", ["", "damaged checksum", "wrong checksum", "damaged size"])
+def test_x4compat_names_a_macro_file_it_could_not_read_instead_of_no_name_clash(tmp_path, monkeypatch, capsys, damage):
+    ext, second = tmp_path / "extensions", "assets/y/macros/dup_macro.xml"
+    _w(tmp_path / "reference" / WARES, "<wares/>")
+    _pack(ext / "aaa", {"assets/x/macros/dup_macro.xml": _macro("dup_macro")})
+    _pack(ext / "bbb", {second: _macro("dup_macro")}, second if damage else "", damage)
+    rc, out = _compat_run(tmp_path, monkeypatch, capsys, ext)
+    if not damage:
+        assert "NAME-CLASH" in out and "NOT ANALYSED" not in out, out
+    else:
+        assert rc == 3 and "NOT ANALYSED" in out and second in out, out
+
+
+@pytest.mark.parametrize("damage", ["", "damaged checksum", "wrong checksum", "damaged size"])
+def test_x4compat_names_a_dlc_file_it_could_not_read_under_two_mods_patches(tmp_path, monkeypatch, capsys, damage):
+    ext = tmp_path / "extensions"
+    _w(tmp_path / "reference" / WARES, '<wares><ware id="ore"/></wares>')
+    _pack(ext / "ego_dlc_mini_01", {WARES: '<diff><add sel="/wares"><ware id="dlc"><price average="1"/></ware></add></diff>'},
+          WARES if damage else "", damage)
+    for mod, value in ("aaa", 8), ("bbb", 9):
+        _pack(ext / mod, {WARES: f"<diff><replace sel=\"//ware[@id='dlc']/price/@average\">{value}</replace></diff>"})
+    rc, out = _compat_run(tmp_path, monkeypatch, capsys, ext)
+    if not damage:
+        assert rc == 1 and "=== HARD" in out and "NOT ANALYSED" not in out, out
+    else:
+        assert rc == 3 and "NOT ANALYSED" in out and "ego_dlc_mini_01" in out, out
+
+
+@pytest.mark.parametrize("damage", ["", "damaged checksum", "wrong checksum", "damaged size"])
+def test_x4stats_says_the_ware_list_is_incomplete_when_another_mods_wares_cannot_be_read(tmp_path, capsys, damage):
+    ref, ext = tmp_path / "reference", tmp_path / "extensions"
+    _w(ref / WARES, '<wares><ware id="ore"><price average="1"/></ware></wares>')
+    mod = _pack(ext / "mod", {WARES: '<diff><add sel="/wares"><ware id="a"><price average="2"/></ware></add></diff>'})
+    _pack(ext / "peer", {WARES: '<diff><add sel="/wares"><ware id="p"><price average="3"/></ware></add></diff>'},
+          WARES if damage else "", damage)
+    rc = _stats.main(["wares", str(mod), "--ext-dir", str(ext), "--reference", str(ref)])
+    said = capsys.readouterr()
+    assert rc == (3 if damage else 0), said
+    assert ("INCOMPLETE" in said.out and "peer" in said.out) == bool(damage), said.out

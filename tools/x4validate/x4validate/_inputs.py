@@ -53,6 +53,7 @@ import hashlib
 import json
 import os
 import shutil
+import sys
 import time
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -617,6 +618,15 @@ def proven_rebuildable(base: Path) -> list[str]:
     return verify_files(Snapshot(base, manifest, _sha_bytes(body)))
 
 
+def _bin_room(paths) -> dict:
+    """scripts/recycle_room.py `refusals`: why each path must not go to the Recycle Bin now (its drive's Bin is full)."""
+    scripts = str(Path(__file__).resolve().parents[3] / "scripts")
+    if scripts not in sys.path:
+        sys.path.append(scripts)
+    import recycle_room
+    return recycle_room.refusals(paths)
+
+
 def _recycle(path: Path) -> str | None:
     """Move *path* to the Recycle Bin. None on success, else why it is still there.
     In-process (no helper console). A network drive has no bin and is refused up front:
@@ -631,6 +641,8 @@ def _recycle(path: Path) -> str | None:
     k32 = ctypes.windll.kernel32
     if k32.GetDriveTypeW(ctypes.c_wchar_p(full[:3])) == 4:   # DRIVE_REMOTE
         return "a network drive has no Recycle Bin"
+    if why := _bin_room([full]).get(full):
+        return why
 
     class SHFILEOPSTRUCTW(ctypes.Structure):
         _fields_ = [("hwnd", wintypes.HWND), ("wFunc", wintypes.UINT),
