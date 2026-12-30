@@ -89,9 +89,13 @@ INTERP_TOKEN = r"(?:" + INTERP_BASE + r"|" + CMD_POS + VAR + r")"
 INTERP = re.compile(r"(?im)" + INTERP_TOKEN)  # heredoc headers, here-string tails ("$PY" - <<EOF counts)
 PIPE_TO_INTERP = re.compile(r"(?i)\|\s*&?\s*(?:" + INTERP_BASE + r"|" + VAR + r")(?:\s+-{1,2}[\w.-]+)*(?:\s+-)?\s*$")
 HERE3 = re.compile(r"(?im)" + INTERP_TOKEN + r"[^|;&\n]*?<<<\s*(\"(?:[^\"\\]|\\.)*\"|'[^']*')")
-CODE_PATH = r"[\"']?[^\s\"'|;&<>]+(?:" + "|".join(re.escape(e) for e in CODE_FILES) + r")\b"
+_CODE_END = "(?:" + "|".join(re.escape(e) for e in CODE_FILES) + ")"
+# a whole quoted path, spaces included, or a bare one (a backslash keeps the space after it)
+CODE_PATH = (r"(?:\"[^\"\n]*" + _CODE_END + r"\"|'[^'\n]*" + _CODE_END + r"'"
+             r"|[\"']?(?:\\ |[^\s\"'|;&<>])+" + _CODE_END + r"\b)")
 WRITES_CODE = re.compile(r"(?i)(?:>>?\s*" + CODE_PATH + r"|\b(?:Set-Content|Add-Content|Out-File|tee)\b[^|;\n]*?" +
                          CODE_PATH + ")")
+CODE_NAME = re.compile(r"(?i)[\"'][^\"'|;&<>\n]*" + _CODE_END + r"[\"']")  # a quoted word that is only a code file's path
 HEREDOC = re.compile(r"(?<!<)<<(?!<)-?[ \t]*(['\"]?)([A-Za-z_][A-Za-z0-9_]*)\1")
 HERESTRING = re.compile(r"@(['\"])\r?\n(.*?)\r?\n\1@", re.S)
 # interpreter, then only its own options (-B, -3, -NoProfile, /d /s), then the script flag and a quoted script
@@ -367,7 +371,7 @@ def shell_payloads(command, depth=0):
         if depth < 3:
             out.extend(shell_payloads(body, depth + 1))
     for seg in segments(plain):  # echo "..." > x.py / "..." | Set-Content x.py / echo "..." | python -
-        writes = WRITES_CODE.search(QUOTED_ML.sub("''", seg))
+        writes = WRITES_CODE.search(QUOTED_ML.sub(lambda m: m.group(0) if CODE_NAME.fullmatch(m.group(0)) else "''", seg))
         piped = PIPE_TO_INTERP.search(seg.rstrip(" \t;&"))
         if writes or piped:
             kind = (writes.group(0) if writes else "") + (piped.group(0) if piped else "")
