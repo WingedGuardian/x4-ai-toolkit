@@ -4,6 +4,8 @@ Real private desktops and a stand-in window, never the game. The start is tested
 import os
 import subprocess
 import sys
+import time
+from datetime import datetime
 from types import SimpleNamespace
 
 import pytest
@@ -49,8 +51,150 @@ def test_the_second_copy_runs_on_a_private_desktop_and_passes_on_output_and_exit
     text = "\n".join(said)
     assert code == 0 and "x4run" in text and "status" in text, text
     assert warned == [] and D.ENV not in os.environ
-    assert D.recorded(tmp_path).startswith(D.PREFIX)
-    assert [p.name for p in tmp_path.iterdir()] == [D.NAME_FILE]
+    assert list(tmp_path.iterdir()) == []            # nothing is left behind after a normal end
+
+
+@pytest.fixture
+def second(tmp_path, monkeypatch):
+    """`rerun` with a stand-in for the second copy: SECOND(code) runs `code` there and returns (exit code, said, warned)."""
+    monkeypatch.delenv(D.ENV, raising=False)
+    monkeypatch.chdir(tmp_path)
+
+    def go(code, **kw):
+        said, warned = [], []
+        monkeypatch.setattr(D, "SECOND_COPY", ("-P", "-u", "-X", "utf8", "-c", code))
+        return D.rerun([], tmp_path, say=said.append, warn=warned.append, **kw), said, warned
+    return go
+
+
+@windows_only
+def test_every_line_the_second_copy_prints_arrives_whole(second):
+    code, said, _ = second("for i in range(60000): print('line', i, 'ü')\nprint('no newline at the end', end='')")
+    assert code == 0
+    lines = "\n".join(said).splitlines()
+    assert lines == [f"line {i} ü" for i in range(60000)] + ["no newline at the end"]
+
+
+@windows_only
+def test_the_second_copy_does_not_come_from_the_current_folder(tmp_path, monkeypatch):
+    (tmp_path / "x4validate").mkdir()
+    (tmp_path / "x4validate/__init__.py").write_text("print('THE WRONG ONE')", encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv(D.ENV, raising=False)
+    said = []
+    assert D.rerun(["--help"], tmp_path / "state", say=said.append, warn=said.append) == 0
+    assert "THE WRONG ONE" not in "\n".join(said)
+
+
+SLOW = "import time\nprint('up', flush=True)\ntime.sleep(2)\nprint('done')"
+
+
+@windows_only
+@pytest.mark.parametrize("error", [PermissionError(5, "Access is denied"), RuntimeError("the input desktop changed")])
+def test_a_locked_pc_during_the_run_is_not_reported_as_nothing_started(second, monkeypatch, error):
+    def boundary(self, pids):
+        raise error
+    monkeypatch.setattr(D.core().BackgroundDesktop, "boundary", boundary)
+    code, said, warned = second(SLOW, game_pid=lambda name: 4)
+    assert (code, warned) == (0, []) and "done" in "\n".join(said)
+
+
+@windows_only
+def test_a_run_that_can_no_longer_be_watched_is_exit_1_and_names_the_way_back(second, tmp_path, monkeypatch):
+    def wait(self, pid, timeout):
+        raise OSError("gone")
+    monkeypatch.setattr(D.core().BackgroundDesktop, "wait", wait)
+    code, _, warned = second("print('x')")
+    assert code == 1 and "x4run stop" in " ".join(warned)
+
+
+@windows_only
+def test_a_second_copy_that_dies_is_exit_1_and_names_the_way_back(second):
+    code, _, warned = second("import os; os._exit(77)")
+    assert code == 1 and "exit code 77" in " ".join(warned) and "x4run stop" in " ".join(warned)
+
+
+@windows_only
+def test_a_game_window_on_the_users_desktop_is_reported_once(second, monkeypatch):
+    monkeypatch.setattr(D.core().BackgroundDesktop, "boundary", lambda self, pids: {"isolated": False})
+    _, _, warned = second(SLOW, game_pid=lambda name: 4)
+    assert len(warned) == 1 and "YOUR desktop" in warned[0]
+
+
+@windows_only
+def test_ctrl_c_asks_the_run_to_end_and_a_second_one_stops_watching(second, tmp_path, monkeypatch):
+    real, presses = D.core().BackgroundDesktop.wait, []
+
+    def wait(self, pid, timeout):
+        if len(presses) < 2:
+            presses.append(sorted(p.name.split("-")[0] for p in tmp_path.iterdir()))
+            raise KeyboardInterrupt
+        return real(self, pid, timeout)
+    monkeypatch.setattr(D.core().BackgroundDesktop, "wait", wait)
+    code, _, warned = second(SLOW)
+    assert code == 1 and presses == [["private"], ["cancel", "private"]]
+    assert "cancelling" in warned[0] and "x4run stop" in warned[-1]
+
+
+# ------------------------------------------------------------------------------------ what the second copy does with it
+def _state(phase, desktop, process=True):
+    game = ProcessInfo(5, "X4.exe", "C:/g/X4.exe", "2026-12-30T12:00:00+00:00") if process else None
+    return RunState("1" * 32, _approval("background"), phase, game, "2026-12-30T12:00:00+00:00", private_desktop=desktop)
+
+
+@windows_only
+@pytest.mark.parametrize("record,cancel,first_copy,interrupted", [
+    (None, False, True, False), (None, True, True, True), (None, False, False, True),
+    ("starting", True, True, False), ("running", True, True, True), ("running", False, False, False),
+    ("closing", True, True, False),
+])
+def test_when_a_private_run_gives_up(tmp_path, monkeypatch, record, cancel, first_copy, interrupted):
+    monkeypatch.setenv(D.PARENT_ENV, str(os.getpid()) if first_copy else "0")
+    store = SimpleNamespace(folder=tmp_path, read=lambda: record and _state(record, "X4Run_a"))
+    sleep = D.CancellableSleep(store, "X4Run_a", lambda s: None)
+    if cancel:
+        D.request_cancel(tmp_path, "X4Run_a")
+    if interrupted:
+        with pytest.raises(KeyboardInterrupt):
+            sleep(1)
+    sleep(1)                                # and only once: the clean-up after it must not be interrupted
+
+
+@windows_only
+def test_a_cancel_after_the_close_does_not_interrupt_the_clean_up(tmp_path, monkeypatch):
+    monkeypatch.setenv(D.PARENT_ENV, str(os.getpid()))
+    states = [_state("running", "X4Run_a")]
+    store = SimpleNamespace(folder=tmp_path, read=lambda: states[0])
+    sleep = D.CancellableSleep(store, "X4Run_a", lambda s: None)
+    sleep(1)
+    states[0] = None
+    D.request_cancel(tmp_path, "X4Run_a")
+    sleep(1)
+
+
+@windows_only
+def test_another_runs_record_does_not_hold_up_a_cancel_in_the_queue(tmp_path, monkeypatch):
+    monkeypatch.setenv(D.PARENT_ENV, str(os.getpid()))
+    store = SimpleNamespace(folder=tmp_path, read=lambda: _state("closing", "X4Run_other"))
+    D.request_cancel(tmp_path, "X4Run_a")
+    with pytest.raises(KeyboardInterrupt):
+        D.CancellableSleep(store, "X4Run_a", lambda s: None)(1)
+
+
+def test_a_cancel_ends_the_check_command(tmp_path):
+    began = time.monotonic()
+
+    def sleep(seconds):
+        raise KeyboardInterrupt
+    with pytest.raises(KeyboardInterrupt):
+        X._run_command(subprocess.run, [sys.executable, "-c", "import time; time.sleep(30)"], sleep, 60)
+    assert time.monotonic() - began < 15
+
+
+def test_the_check_command_still_ends_at_its_timeout_and_returns_its_code():
+    with pytest.raises(subprocess.TimeoutExpired):
+        X._run_command(subprocess.run, [sys.executable, "-c", "import time; time.sleep(30)"], lambda s: None, 1)
+    assert X._run_command(subprocess.run, [sys.executable, "-c", "raise SystemExit(7)"], lambda s: None, 60).returncode == 7
 
 
 @windows_only
@@ -109,41 +253,83 @@ def _approval(desktop):
     return Approval("the user", "menu-only", "main menu", desktop, "2026-12-30T12:00:00+00:00", True)
 
 
-@pytest.mark.parametrize("desktop,own", [("main", False), ("background", True)])
-def test_only_a_private_run_starts_the_game_itself_and_with_its_steam_id(tmp_path, monkeypatch, desktop, own):
+@pytest.fixture
+def world(tmp_path, monkeypatch):
+    """x4run's fake system behind `subprocess.run`, so that the real choice of how to start the game is made."""
     from _x4run_fake import FakeSystem
     from test_x4run_cli import GAME, GAME_ROOT, STEAM
     fake = FakeSystem([STEAM])
-    fake.launch_spawns(GAME, after=5)
-    calls = []
+    calls = {}
 
-    def run(argv, **kw):
-        calls.append((list(argv), kw))
-        if own and "powershell" not in argv[0].lower():
+    def starter(name):
+        def start(argv, **kw):
+            calls[name] = (list(argv), kw)
+            fake.table.append(GAME)
             return subprocess.CompletedProcess(argv, 0)
-        return fake.run(argv, **kw)
+        return start
+    monkeypatch.setattr(X, "_utc_now", lambda: datetime.fromisoformat("2026-11-24T10:00:00Z"))    # before GAME's start
     monkeypatch.setattr(X, "_launch_preflight", lambda *a: None)
+    monkeypatch.setattr(X, "_verify_steam_client", lambda *a: None)
+    monkeypatch.setattr(X._x4testcontext, "check_launch", lambda *a, **k: None)
+    monkeypatch.setattr(X, "_start_game", starter("directly"))
+    monkeypatch.setattr(X, "_forward_steam", starter("through Steam"))
+    monkeypatch.setattr(X.subprocess, "run", fake.run)
     store = X.StateStore(tmp_path / "state", sleep=fake.sleep, clock=fake.clock)
-    try:
-        X.start(GAME_ROOT, _approval(desktop), store, run=run, sleep=fake.sleep, clock=fake.clock)
-    except X.StartRefused:
-        pass            # the fake system only knows Steam's way to a game; the request is what is tested here
-    request = [(argv, kw) for argv, kw in calls if "powershell" not in argv[0].lower()]
-    assert len(request) == 1
-    argv, kw = request[0]
-    if own:
-        assert argv[0].endswith("X4.exe") and "-applaunch" not in argv
-        # Steam's launch options do not reach a game it did not start: without these there is no log of the run
-        assert argv[1:] == ["-debug", "all", "-logfile", "debug.txt", "-skipintro"]
-        assert kw["env"]["SteamAppId"] == kw["env"]["SteamGameId"] == argv_appid() and kw["cwd"] == str(GAME_ROOT)
-    else:
-        assert argv[0].lower().endswith("steam.exe") and argv[1:3] == ["-applaunch", argv_appid()]
-        assert "env" not in kw
+
+    def start(desktop):
+        return X.start(GAME_ROOT, _approval(desktop), store, run=subprocess.run, sleep=fake.sleep, clock=fake.clock)
+    return SimpleNamespace(fake=fake, calls=calls, store=store, start=start, game=GAME, root=GAME_ROOT)
 
 
-def argv_appid():
-    from x4validate import _paths
-    return _paths.STEAM_APPID
+def test_a_private_run_starts_the_game_itself_with_its_steam_id_and_records_where_it_is(world, monkeypatch):
+    monkeypatch.setattr(D, "here", lambda: "X4Run_a")
+    state = world.start("background")
+    assert (state.phase, state.process, state.private_desktop) == ("running", world.game, "X4Run_a")
+    assert world.store.read() == state
+    assert list(world.calls) == ["directly"]
+    argv, kw = world.calls["directly"]
+    # Steam's launch options do not reach a game it did not start: without these there is no log of the run
+    assert argv == [str(world.root / "X4.exe"), "-debug", "all", "-logfile", "debug.txt", "-skipintro"]
+    assert kw["env"]["SteamAppId"] == kw["env"]["SteamGameId"] == X._paths.STEAM_APPID and kw["cwd"] == str(world.root)
+
+
+def test_an_ordinary_run_still_goes_through_steam(world):
+    state = world.start("main")
+    assert state.process == world.game and state.private_desktop is None
+    assert list(world.calls) == ["through Steam"]
+    argv, kw = world.calls["through Steam"]
+    assert argv[0].lower().endswith("steam.exe") and argv[1:] == ["-applaunch", X._paths.STEAM_APPID] and "env" not in kw
+
+
+def test_a_private_start_from_the_users_desktop_is_refused(world, monkeypatch):
+    monkeypatch.setattr(D, "here", lambda: None)
+    with pytest.raises(X.StartRefused, match="not on a private desktop"):
+        world.start("background")
+    assert world.calls == {} and world.store.read() is None
+
+
+@pytest.mark.parametrize("desktop", ["background", "main"])
+def test_only_a_private_games_window_is_closed_by_x4run_itself(world, monkeypatch, desktop):
+    monkeypatch.setattr(D, "here", lambda: "X4Run_a")
+    asked = []
+
+    def request_close(process):
+        asked.append(process)
+        world.fake.table.remove(process)
+    monkeypatch.setattr(D, "request_close", request_close)
+    world.fake.close_exits_after(3)
+    report = X.close(world.start(desktop), world.store, run=subprocess.run, sleep=world.fake.sleep, clock=world.fake.clock)
+    assert report.closed and report.method == "window-close"
+    assert (asked, len(world.fake.close_calls)) == (([world.game], 0) if desktop == "background" else ([], 1))
+
+
+def test_a_record_written_before_this_field_existed_is_still_read(world):
+    import json
+    world.start("main")
+    data = json.loads(world.store.path.read_text(encoding="utf-8"))
+    del data["private_desktop"]
+    world.store.path.write_text(json.dumps(data), encoding="utf-8")
+    assert world.store.read().private_desktop is None
 
 
 # ----------------------------------------------------------------------------------- which command goes to which desktop
@@ -151,24 +337,79 @@ def _args(cmd, desktop=None):
     return SimpleNamespace(cmd=cmd, desktop=desktop)
 
 
+@pytest.fixture
+def commands(tmp_path, monkeypatch):
+    """`_on_private_desktop` with its surroundings replaced: go(cmd, desktop, record) -> (exit code, where it went)."""
+    from contextlib import contextmanager
+    monkeypatch.setattr(D, "here", lambda: None)
+    env = SimpleNamespace(gone=False, busy=0, said=[], waited=0, folder=tmp_path, on_wait=lambda: None)
+
+    def go(cmd, desktop=None, record=None):
+        env.record = record
+        went = []
+        monkeypatch.setattr(D, "rerun", lambda raw, folder, **kw: went.append((raw, kw["name"])) or 7)
+        monkeypatch.setattr(cli, "_play_game_gone", lambda process, run, sleep: env.gone)
+
+        @contextmanager
+        def locked():
+            if env.busy:
+                raise cli.UnfinishedRun("held")
+            yield
+
+        def sleep(seconds):
+            env.waited += 1
+            env.on_wait()
+        path = tmp_path / "record"
+        path.touch() if record else path.unlink(missing_ok=True)
+        store = SimpleNamespace(folder=tmp_path, path=path, read=lambda: env.record, _locked=locked)
+        io = SimpleNamespace(say=env.said.append, err=env.said.append)
+        code = cli._on_private_desktop(_args(cmd, desktop), [cmd, "--", "x"], store, io, sleep=sleep)
+        return code, went
+    env.go = go
+    return env
+
+
 @pytest.mark.parametrize("cmd,asked,recorded,moved", [
     ("run", "background", None, "new"), ("run", "main", None, None), ("play", "background", None, None),
-    ("stop", None, "background", "recorded"), ("screenshot", None, "background", "recorded"),
-    ("stop", None, "main", None), ("stop", None, None, None), ("status", None, "background", None),
+    ("stop", None, "X4Run_a", "X4Run_a"), ("screenshot", None, "X4Run_a", "X4Run_a"),
+    ("stop", None, None, None), ("status", None, "X4Run_a", None),
 ])
-def test_only_commands_that_need_the_games_desktop_go_there(tmp_path, monkeypatch, cmd, asked, recorded, moved):
-    monkeypatch.setattr(D, "here", lambda: None)
-    went = []
-    monkeypatch.setattr(D, "rerun", lambda raw, folder, **kw: went.append((raw, kw["name"])) or 7)
-    (tmp_path / D.NAME_FILE).write_text(D.PREFIX + "abc", encoding="ascii")
-    process = ProcessInfo(5, "X4.exe", "C:/g/X4.exe", "2026-12-30T12:00:00+00:00")
-    state = recorded and RunState("1" * 32, _approval(recorded), "running", process, "2026-12-30T12:00:00+00:00")
-    store = SimpleNamespace(folder=tmp_path, read=lambda: state)
-    code = cli._on_private_desktop(_args(cmd, asked), [cmd, "--", "x"], store, SimpleNamespace(say=print, err=print))
+def test_only_commands_that_need_the_games_desktop_go_there(commands, cmd, asked, recorded, moved):
+    code, went = commands.go(cmd, asked, _state("running", recorded) if recorded else None)
     if moved is None:
         assert code is None and went == []
     else:
-        assert code == 7 and went == [([cmd, "--", "x"], None if moved == "new" else D.PREFIX + "abc")]
+        assert code == 7 and went == [([cmd, "--", "x"], None if moved == "new" else moved)]
+
+
+def test_stop_needs_no_desktop_when_the_game_is_already_gone(commands):
+    commands.gone = True
+    assert commands.go("stop", record=_state("running", "X4Run_a")) == (None, [])
+
+
+def test_stop_asks_a_living_run_to_close_its_own_game(commands):
+    commands.busy = 1
+
+    def on_wait():
+        assert (commands.folder / "cancel-X4Run_a").exists()
+        if commands.waited == 3:            # the run closes the game, clears its record and ends
+            commands.busy = 0
+            (commands.folder / "record").unlink()
+    commands.on_wait = on_wait
+    assert commands.go("stop", record=_state("running", "X4Run_a")) == (0, [])
+    assert commands.waited == 3 and not (commands.folder / "cancel-X4Run_a").exists()
+
+
+def test_stop_closes_the_game_itself_when_the_run_dies_without_doing_so(commands):
+    commands.busy = 1
+    commands.on_wait = lambda: setattr(commands, "busy", 0)
+    assert commands.go("stop", record=_state("running", "X4Run_a")) == (7, [(["stop", "--", "x"], "X4Run_a")])
+
+
+def test_stop_says_so_when_the_run_does_not_end(commands):
+    commands.busy = 1
+    code, went = commands.go("stop", record=_state("running", "X4Run_a"))
+    assert (code, went, commands.waited) == (1, [], cli.CANCEL_WAIT_S) and "not ended yet" in commands.said[-1]
 
 
 def test_the_second_copy_does_the_work_itself(tmp_path, monkeypatch):
@@ -177,8 +418,15 @@ def test_the_second_copy_does_the_work_itself(tmp_path, monkeypatch):
     assert cli._on_private_desktop(_args("run", "background"), [], SimpleNamespace(folder=tmp_path), None) is None
 
 
+def test_a_caller_that_passes_its_own_objects_is_refused_not_ignored(tmp_path, capsys):
+    argv = ["run", "--approved-by", "u", "--mode", "menu-only", "--target", "t", "--desktop", "background",
+            "--exclusive-launch", "--no-ready-check", "--", "x"]
+    assert cli.main(argv, store=X.StateStore(tmp_path)) == 2
+    assert "cannot take over the objects" in capsys.readouterr().err
+
+
 def test_x4runs_only_window_message_is_a_close_request():
     """The exception to test_x4run_no_os_input.py, held to one message."""
     source = open(D.__file__, encoding="utf-8").read()
-    assert source.count("PostMessageW(") == 1 and 'PostMessageW(windows[0]["hwnd"], WM_CLOSE, 0, 0)' in source
+    assert source.count("PostMessageW(") == 1 and 'PostMessageW(window["hwnd"], WM_CLOSE, 0, 0)' in source
     assert D.WM_CLOSE == 0x10

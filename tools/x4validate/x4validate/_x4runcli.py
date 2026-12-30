@@ -10,7 +10,7 @@ mapping of outcomes to exit codes and the wording. The logic (preflight, start, 
 ladder, the run record) is `x4validate._x4run`.
 
 EXIT CODES. 0 success. 2 a REFUSAL before any launch call (`StartRefused.launch_attempted`
-False): an incomplete approval, a `--desktop` other than `main`, a refused preflight, a run
+False): an incomplete approval, an unknown `--desktop`, a refused preflight, a run
 record in the way, an unreadable record, a refused `forget`, a refused `stop` of a play session,
 a bad argument, the stubbed
 readiness probe; nothing was started, so it is safe to retry once the cause is fixed.
@@ -56,6 +56,7 @@ from ._x4run import (
     RUN_MODES,
     COMMAND_TAIL_BYTES,
     FORGET_MIN_AGE_S,
+    _play_game_gone,
     _settle_play_record,
     forget,
     play,
@@ -721,36 +722,72 @@ def _cmd_forget(*, run, sleep, store, io: _Io) -> int:
     return 0
 
 
-def _on_private_desktop(args, raw: list[str], store: StateStore, io: _Io) -> int | None:
+def _driver_busy(store: StateStore) -> bool:
+    """True while another x4run holds the run record: a `run` does so from its launch to its close."""
+    try:
+        with store._locked():
+            return False
+    except UnfinishedRun:
+        return True
+
+
+#: How long `stop` waits for a private run to close its game: starting it may take 180 s, closing it 90 s.
+CANCEL_WAIT_S = 300
+
+
+def _cancel_private_run(store: StateStore, name: str, sleep, io: _Io) -> int | None:
+    """`stop` while a private run is alive: it closes its own game. None when it died without doing so."""
+    io.say(f"x4run: the run on the private desktop was told to close X4 and end (waiting up to {CANCEL_WAIT_S} s)")
+    _x4rundesktop.request_cancel(store.folder, name)
+    for _ in range(CANCEL_WAIT_S):
+        sleep(1)
+        if not _driver_busy(store):
+            break
+    else:
+        io.err("x4run: the run has not ended yet; it closes X4 as soon as it can. Run `x4run status` to see it")
+        return 1
+    _x4rundesktop.forget_cancel(store.folder, name)
+    if store.path.exists():
+        return None
+    io.say("x4run: the run closed X4 and ended. The x4run that started it shows the full report")
+    return 0
+
+
+def _on_private_desktop(args, raw: list[str], store: StateStore, io: _Io, *, run=subprocess.run,
+                        sleep=time.sleep) -> int | None:
     """The exit code of a second copy that did this command on a private desktop, or None to do it right here.
 
     `run --desktop background` gets a new desktop. `stop` and `screenshot` go to the one the recorded game is on: from
     any other desktop its window cannot be reached."""
-    try:
-        if _x4rundesktop.here() is not None:
+    if _x4rundesktop.here() is not None:
+        return None
+    name = None
+    if args.cmd in ("stop", "screenshot"):
+        try:
+            state = store.read()
+        except (CorruptState, OSError):
+            return None  # silent-ok: the command itself reads the record next and says what is wrong with it
+        if state is None or not state.private_desktop:
             return None
-        name = None
-        if args.cmd in ("stop", "screenshot"):
-            try:
-                state = store.read()
-            except (CorruptState, OSError):
-                return None  # silent-ok: the command itself reads the record next and says what is wrong with it
-            if state is None or state.approval.desktop != _x4rundesktop.BACKGROUND:
-                return None
-            name = _x4rundesktop.recorded(store.folder)
-        elif args.cmd != "run" or args.desktop != _x4rundesktop.BACKGROUND:
-            return None
+        name = state.private_desktop
+        if args.cmd == "stop":
+            if _driver_busy(store):
+                code = _cancel_private_run(store, name, sleep, io)
+                if code is not None:
+                    return code
+            if state.process is None or _play_game_gone(state.process, run, sleep):
+                return None             # no window to reach
+    elif args.cmd != "run" or args.desktop != _x4rundesktop.BACKGROUND:
+        return None
 
-        def game_pid():
-            try:
-                state = store.read()
-            except (CorruptState, OSError):
-                return None  # silent-ok: read again in half a second; the second copy owns and reports the record
-            return state.process.pid if state is not None and state.process is not None else None
-        return _x4rundesktop.rerun(raw, store.folder, say=io.say, warn=io.err, name=name, game_pid=game_pid)
-    except _x4rundesktop.DesktopUnavailable as exc:
-        io.err(f"x4run: refused: {exc}; nothing was started")
-        return 2
+    def game_pid(desktop_name):
+        try:
+            state = store.read()
+        except (CorruptState, OSError):
+            return None  # silent-ok: read again in half a second; the second copy owns and reports the record
+        mine = state is not None and state.private_desktop == desktop_name and state.process is not None
+        return state.process.pid if mine else None
+    return _x4rundesktop.rerun(raw, store.folder, say=io.say, warn=io.err, name=name, game_pid=game_pid)
 
 
 @_paths.refuses_unconfigured
@@ -765,6 +802,7 @@ def main(argv: list[str] | None = None, *, run=subprocess.run, sleep=time.sleep,
         pass  # silent-ok: console encoding shim. It changes how output LOOKS, never what was examined.
     raw = list(sys.argv[1:] if argv is None else argv)
     whole = list(raw)
+    injected = run is not subprocess.run or any(x is not None for x in (game_root, store, ready_probe, test_context))
     # The command is everything after the first `--`, split off BEFORE argparse sees it: an
     # `nargs="*"` positional would be matched empty ahead of the options that follow it.
     command = None
@@ -778,9 +816,20 @@ def main(argv: list[str] | None = None, *, run=subprocess.run, sleep=time.sleep,
             store = StateStore(state_folder())
         except StateFolderError as exc:
             return _failure(exc, io)
-    moved = _on_private_desktop(args, whole, store, io)
-    if moved is not None:
-        return moved
+    if injected and getattr(args, "desktop", None) == _x4rundesktop.BACKGROUND:
+        io.err("x4run: refused: --desktop background starts a second x4run, which cannot take over the objects this "
+               "caller passed to main(); nothing was started")
+        return 2
+    if not injected:
+        try:
+            moved = _on_private_desktop(args, whole, store, io)
+            if moved is not None:
+                return moved
+            if args.cmd == "run" and (private := _x4rundesktop.here()) is not None:
+                sleep = _x4rundesktop.CancellableSleep(store, private, sleep)
+        except _x4rundesktop.DesktopUnavailable as exc:
+            io.err(f"x4run: refused: {exc}; nothing was {'started' if args.cmd == 'run' else 'done'}")
+            return 2
     if args.cmd in ("status", "stop", "forget"):
         if args.cmd == "status":
             rc = _cmd_status(store, run, sleep, io)

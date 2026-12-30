@@ -266,6 +266,7 @@ class RunState:
     process: ProcessInfo | None
     started_at: str
     save_receipt: bool = False
+    private_desktop: str | None = None      # where its window is, when it was started out of the user's sight
 
 
 def require_approval(a: Approval | None) -> Approval:
@@ -367,9 +368,13 @@ def _state_from(data: object) -> RunState:
         raise ValueError("state.save_receipt is not a boolean")
     if save_receipt:
         _x4runsaves.receipt_path(Path(), run_id)
+    private_desktop = data.get("private_desktop")
+    if private_desktop is not None and not isinstance(private_desktop, str):
+        raise ValueError("state.private_desktop is not text")
     return RunState(run_id=run_id, approval=approval, phase=phase,
                     process=_process_from(data.get("process")),
-                    started_at=_str(data, "started_at", "state"), save_receipt=save_receipt)
+                    started_at=_str(data, "started_at", "state"), save_receipt=save_receipt,
+                    private_desktop=private_desktop)
 
 
 def _encode(state: RunState) -> bytes:
@@ -718,6 +723,8 @@ def start(game_root: Path, approval: Approval | None, store: StateStore, *,
           say=None, test_context=None) -> RunState:
     """Start X4 through Steam ONCE, wait for its process, record it. Never retries.
 
+    On a private desktop (`approval.desktop` "background") X4.exe is started directly instead: see `_x4rundesktop`.
+
     Order: approval (before any call at all) -> the launch argv (a game root too shallow to
     have a Steam root is refused here) -> one `X4.exe` read -> one `steam.exe` read (Steam must
     ALREADY be running: this driver never starts the Steam client) -> run record ("starting",
@@ -761,7 +768,9 @@ def start(game_root: Path, approval: Approval | None, store: StateStore, *,
             raise before_launch("invalid startup profile identity")
         argv += ["-personalfolderid", profile_id]
     own_exe = Path(game_root) / _GAME_EXE
-    private = approval.desktop == _x4rundesktop.BACKGROUND
+    private = _x4rundesktop.here() if approval.desktop == _x4rundesktop.BACKGROUND else None
+    if approval.desktop == _x4rundesktop.BACKGROUND and not private:
+        raise before_launch("this process is not on a private desktop; nothing was started")
     if private:     # Steam would open the game on its own desktop, the user's; the running client still serves it
         argv = [str(own_exe), *_x4rundesktop.GAME_OPTIONS, *argv[3:]]
 
@@ -788,7 +797,7 @@ def start(game_root: Path, approval: Approval | None, store: StateStore, *,
         raise before_launch(f"{exc}. Refused: nothing was started and no run record was written.") from exc
 
     state = RunState(run_id=uuid.uuid4().hex, approval=approval, phase="starting", process=None,
-                     started_at=_utc_now().isoformat())
+                     started_at=_utc_now().isoformat(), private_desktop=private)
     if protect_saves:
         if store.read() is not None:
             raise UnfinishedRun(f"a run record already exists at {store.path}; use x4run stop or forget")
@@ -881,7 +890,8 @@ def start(game_root: Path, approval: Approval | None, store: StateStore, *,
                     + (f"; {launch_unknown}" if launch_unknown else "")
                     + ". The launch call was made once and is not retried.")
             note = (f" ({failed_reads} earlier process read(s) failed)" if failed_reads else "")
-            why = (f"{launch_unknown[0].upper()}{launch_unknown[1:]}, so Steam may still start "
+            why = (f"Check for an {_GAME_EXE} before starting again. " if private else
+                   f"{launch_unknown[0].upper()}{launch_unknown[1:]}, so Steam may still start "
                    f"the game: check for an {_GAME_EXE} before starting again. "
                    if launch_unknown else
                    f"Steam may still start the game late: check for an {_GAME_EXE} before "
@@ -914,7 +924,7 @@ def start(game_root: Path, approval: Approval | None, store: StateStore, *,
             f"The run record was kept with no process: {_NO_GAME_RECOVERY}") from exc
     if process_started < requested_at:
         raise after_launch(
-            f"the new {_GAME_EXE} predates the Steam request ({listed}); it was not recorded. "
+            f"the new {_GAME_EXE} predates the start request ({listed}); it was not recorded. "
             f"The run record was kept with no process: {_NO_GAME_RECOVERY}")
 
     state.process, state.phase = new[0], "running"
@@ -1167,7 +1177,7 @@ def _close_locked(state, store, run, sleep, clock, grace_s, kill_wait_s, hold_s)
         sleep(POLL_INTERVAL_S)
 
     # --- 2. ask the window to close, then give it the grace period (plus any hold)
-    problem = (_x4rundesktop.request_close(rec) if state.approval.desktop == _x4rundesktop.BACKGROUND
+    problem = (_x4rundesktop.request_close(rec) if state.private_desktop
                else _ask(run, _CLOSE_SCRIPT, rec))
     note(f"window-close request for pid {rec.pid} " + (f"failed: {problem}" if problem else "sent"))
     watch = ExitWatch(rec)
@@ -1399,6 +1409,26 @@ def run_cycle(game_root: Path, approval: Approval | None, store: StateStore, com
                                  test_context)
 
 
+def _run_command(run, command, sleep, timeout, **options):
+    """`subprocess.run`, but waiting in short steps through `sleep`, which is how a private run hears of a cancel."""
+    if run is not subprocess.run:
+        return run(command, timeout=timeout, **options)
+    deadline = time.monotonic() + timeout
+    with subprocess.Popen(command, **options) as process:
+        try:
+            while True:
+                try:
+                    code = process.wait(timeout=max(0.0, min(0.5, deadline - time.monotonic())))
+                    return subprocess.CompletedProcess(command, code)
+                except subprocess.TimeoutExpired:
+                    sleep(0)
+                    if time.monotonic() >= deadline:
+                        raise subprocess.TimeoutExpired(command, timeout) from None
+        except BaseException:
+            process.kill()
+            raise
+
+
 def _run_cycle_locked(game_root, approval, store, command, ready_probe, run, sleep,
                       clock, ready_timeout_s, command_timeout_s, close_kw, protect_saves, world_loader,
                       test_context):
@@ -1448,8 +1478,8 @@ def _run_cycle_locked(game_root, approval, store, command, ready_probe, run, sle
             ready = _wait_ready(ready_probe, sleep, clock, ready_timeout_s, notes)
         if ready and opened:
             try:
-                res = run(command, stdin=subprocess.DEVNULL, stdout=out_fh, stderr=err_fh,
-                          timeout=command_timeout_s, creationflags=NO_WINDOW, shell=False)
+                res = _run_command(run, command, sleep, command_timeout_s, stdin=subprocess.DEVNULL, stdout=out_fh,
+                                   stderr=err_fh, creationflags=NO_WINDOW, shell=False)
                 rc = res.returncode
             except subprocess.TimeoutExpired:
                 notes.append(f"the command timed out after {command_timeout_s:g} s and was killed")
