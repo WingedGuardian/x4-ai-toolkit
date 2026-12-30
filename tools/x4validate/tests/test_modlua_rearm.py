@@ -1611,7 +1611,7 @@ def test_outside_the_start_menu_nothing_is_logged_before_Init():
     install point is the world one and its refusal waits for Init's load marker."""
     rt = _build(pre=_START_MENU + "_G.fake_C.IsStartmenu = function() return false end\n")
     logs, start, guard = _start_marker_then_guard(rt)
-    assert len(start) == 1 and "NOT_START_MENU" in logs[start[0]] and guard == [], logs
+    assert start == [] and guard == [], logs
     live(rt)
     assert len(_guard_logs(rt)) == 1
 

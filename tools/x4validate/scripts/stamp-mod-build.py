@@ -25,6 +25,8 @@ import re
 import sys
 
 _LINE = re.compile(r'^local BUILD = "([0-9a-f]{8})"$', re.M)
+#: A generated bundle carries the full hash of itself; scripts/live_automation_bundle.py writes it, never this script.
+_GENERATED = re.compile(r'^local BUILD = "([0-9a-f]{64})"$', re.M)
 
 
 #: The extension ships at `mods/` in the public toolkit and at `dev/` in the private
@@ -59,7 +61,7 @@ def mod_lua_files() -> list[pathlib.Path]:
     for d in roots():
         found = sorted(d.glob("*/ui/*.lua"))
         if found:
-            return [p for p in found if _LINE.search(p.read_text(encoding="utf-8"))]
+            return [p for p in found if current(p.read_text(encoding="utf-8"))]
     return out
 
 
@@ -75,12 +77,14 @@ def mod_lua() -> pathlib.Path | None:
 
 def expected(text: str) -> str:
     """The fingerprint of *text* with the BUILD line masked out."""
+    if _GENERATED.search(text):
+        return hashlib.sha256(_GENERATED.sub('local BUILD = "' + "0" * 64 + '"', text).encode("utf-8")).hexdigest()
     masked = _LINE.sub('local BUILD = "<STAMP>"', text)
     return hashlib.sha256(masked.encode("utf-8")).hexdigest()[:8]
 
 
 def current(text: str) -> str | None:
-    m = _LINE.search(text)
+    m = _LINE.search(text) or _GENERATED.search(text)
     return m.group(1) if m else None
 
 
@@ -101,7 +105,7 @@ def main(argv: list[str]) -> int:
         covered = {q.resolve() for q in d.glob("*/ui/*.lua")}
         outside = [str(q.relative_to(d)) for q in every if q.resolve() not in covered]
         bare = [str(q.relative_to(d)) for q in every
-                if q.resolve() in covered and not _LINE.search(q.read_text(encoding="utf-8"))]
+                if q.resolve() in covered and not current(q.read_text(encoding="utf-8"))]
         if bare:
             print("NOT COVERED (no `local BUILD` line, so no staleness check): "
                   + ", ".join(bare))
@@ -138,6 +142,10 @@ def main(argv: list[str]) -> int:
             continue
         if "--check" in argv:
             print(f"{q.name}: BUILD is STALE -- stamped {c}, content says {e}")
+            rc = 1
+            continue
+        if _GENERATED.search(t):
+            print(f"{q.name}: BUILD is STALE -- run: python scripts/live_automation_bundle.py --write-startload")
             rc = 1
             continue
         q.write_bytes(_LINE.sub(f'local BUILD = "{e}"', t, count=1).encode("utf-8"))

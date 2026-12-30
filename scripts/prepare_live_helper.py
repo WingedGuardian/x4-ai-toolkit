@@ -103,7 +103,8 @@ def build(manifest:bytes,ui:bytes,sources:dict[str,bytes],*,extensions=(),capaci
         raise ValueError("unambiguous uncomposed helper loader required")
     content.set("description",DESCRIPTION)
     for node in files:     # the larger bundle does what the shipped start-menu bundle does
-        if node.get("name")=="ui/live_startload_bundle.lua":env.remove(node)
+        if node.get("name")=="ui/live_startload_bundle.lua":
+            env.remove(node.getprevious());env.remove(node)     # and the comment that describes it
     generated=E.Element("file",name="ui/live_automation_bundle.lua")
     generated.tail=target[0].tail
     env.insert(env.index(target[0]),generated)

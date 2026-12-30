@@ -266,8 +266,8 @@ from Steam directly is not affected by any of this: the hooks govern agents only
 
 ## Automatic save loading
 
-It needs the toolkit helper, version 104 or later, installed and enabled ([how](x4live.md#installing-the-helper)). With an older
-helper, x4run refuses before it starts X4 and says so. The game runs so far used a larger helper built by hand; the shipped one uses
+It needs the toolkit helper, version 104 or later, and Mod Support APIs, both installed and enabled
+([how](x4live.md#installing-the-helper)). With an older or disabled helper, x4run refuses before it starts X4 and says so. The game runs so far used a larger helper built by hand; the shipped one uses
 the same start-menu code and has only been tested offline.
 
 Use `--mode load-save` with a standard manual slot from `save_001` through

@@ -4,6 +4,7 @@ from __future__ import annotations
 import contextlib
 import json
 import re
+import xml.etree.ElementTree as ET
 from dataclasses import asdict
 from datetime import datetime, timezone
 from pathlib import Path
@@ -45,13 +46,16 @@ def helper_bundle(game_root):
     """The bundle file the installed helper LOADS, by its ui.xml: a file left over from another helper is not used."""
     helper = game_root / "extensions/x4_toolkit_helper"
     try:
-        addon = (helper / "ui.xml").read_bytes()
+        files = [node.get("name", "") for node in ET.parse(helper / "ui.xml").iter("file")]
     except OSError as exc:
         raise SaveLoadUnavailable("the X4 toolkit helper is not installed in the game's extensions folder "
                                   "(docs/x4live.md, Installing the helper)") from exc
-    loaded = set(re.findall(rb'<file\s+name="ui/([^"]+)"', re.sub(rb"<!--.*?-->", b"", addon, flags=re.S)))
+    except ET.ParseError as exc:
+        raise SaveLoadUnavailable(f"the installed helper's ui.xml cannot be read ({exc}): install the helper again") from exc
+    query = "ui/live_query.lua"         # it starts the bundle, so only one listed before it counts
+    loaded = files[:files.index(query)] if query in files else []
     for name in BUNDLES:
-        if name.encode() in loaded:
+        if "ui/" + name in loaded:
             return helper / "ui" / name
     raise SaveLoadUnavailable("the installed helper is too old to load a save: install the one this toolkit ships "
                               "(docs/x4live.md, Installing the helper)")
@@ -365,8 +369,8 @@ class SaveLoader:
             if not isinstance(exc.__cause__, (TimeoutError, OSError)):
                 raise
             raise SaveLoadUnavailable("the helper never answered on the startup pipe: it is not running at the "
-                                      "main menu, or a dialog the game draws outside its UI scripts is holding "
-                                      "the menu") from exc
+                                      "main menu (Protected UI Mode in the game's Extensions options can stop it), or a "
+                                      "dialog the game draws outside its UI scripts is holding the menu") from exc
         expected = client.identity()["peer"]
         self._require_owned_peer(expected, state.process)
         self._wait_for_start_menu(client, journal, deadline)

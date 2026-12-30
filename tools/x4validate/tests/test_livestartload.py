@@ -123,8 +123,10 @@ def test_new_game_requests_are_refused_and_touch_nothing(client, op, args):
     assert pipe.rt.eval("#calls") == before
 
 
-def test_without_a_listener_it_stops_after_the_first_failed_read(rt):
-    rt.rt.execute("reads=0;pipes.Read_Pipe=function() reads=reads+1;error('no server') end")
+@pytest.mark.parametrize("answer", ["return false,'open_pipe returned nil'", "error('no server')"])
+def test_without_a_listener_it_stops_after_the_first_failed_read(rt, answer):
+    """The pipe library answers `false, message` when nobody listens."""
+    rt.rt.execute(f"reads=0;pipes.Read_Pipe=function() reads=reads+1;{answer} end")
     assert start(rt) == "SCHEDULED"
     rt.rt.execute("for i=1,50 do local cb=table.remove(pending,1);if not cb then break end;age=age+0.2;cb() end")
     assert rt.rt.eval("reads") == 1 and rt.rt.eval("#pending") == 0
@@ -165,3 +167,66 @@ def test_x4run_says_what_to_do_about_the_helper(tmp_path, state, said):
         (helper / "ui.xml").write_bytes(addon.replace(line, b"" if state == "old" else b"<!-- " + line + b" -->"))
     with pytest.raises(SaveLoadUnavailable, match=said + ".*x4live.md"):
         helper_bundle(tmp_path)
+
+
+def test_x4run_reads_ui_xml_as_xml_and_minds_the_order(tmp_path):
+    from x4validate._x4runload import SaveLoadUnavailable, helper_bundle
+    addon = installed(tmp_path) / "ui.xml"
+    small, query = "<file name='ui/live_startload_bundle.lua' />", "<file name = 'ui/live_query.lua'/>"
+    addon.write_text(f"<addon><environment>{small}{query}</environment></addon>", encoding="utf-16")
+    assert helper_bundle(tmp_path).name == "live_startload_bundle.lua"
+    addon.write_text(f"<addon><environment>{query}{small}</environment></addon>", encoding="utf-8")
+    with pytest.raises(SaveLoadUnavailable):        # live_query.lua would never start it
+        helper_bundle(tmp_path)
+    addon.write_text("<addon", encoding="utf-8")
+    with pytest.raises(SaveLoadUnavailable, match="cannot be read"):
+        helper_bundle(tmp_path)
+
+
+# --- inside live_query.lua, with the shipped bundle ------------------------------------------------------------
+def query_file(in_menu):
+    """live_query.lua's own startup code with the shipped bundle loaded before it, as ui.xml orders them."""
+    from test_modlua_rearm import _build
+    return _build(pre=f"fake_C={{IsStartmenu=function() return {str(in_menu).lower()} end}}\n"
+                  + SHIPPED.read_text(encoding="utf-8"))
+
+
+def test_loading_the_interface_in_a_world_logs_nothing_new():
+    rt = query_file(False)
+    assert not [line for line in rt.globals().log.values() if "X4TOOLKIT_UI_START" in line]
+
+
+@pytest.mark.parametrize("verb", ["ui_state", "session_connect", "bound"])
+def test_every_automation_command_is_refused(verb):
+    from test_livepipeautomation import ask
+    from test_modlua_rearm import init
+    rt = query_file(False)
+    init(rt)
+    reply = ask(rt, verb, "a" * 32)
+    assert reply.status == "ERR" and "automation bundle not loaded" in reply.payload
+
+
+@pytest.mark.parametrize("small_first", [True, False])
+def test_the_real_larger_bundle_wins_in_either_load_order(small_first):
+    pipe = HOST.ActualLuaPipe()
+    large, receipt = BUNDLE.build({k: (ROOT / p).read_bytes() for k, p in BUNDLE.SOURCES.items()}, "a" * 64)
+    order = [SHIPPED.read_text(encoding="utf-8"), large.decode()]
+    for source in order if small_first else reversed(order):
+        pipe.rt.execute(source)
+    assert pipe.rt.eval("X4ToolkitAutomationBundle.build") == receipt["build"]
+    assert pipe.rt.eval("type(X4ToolkitAutomationBundle.new)") == "function"
+
+
+def test_the_composed_larger_helper_drops_the_small_bundle_and_its_comment():
+    composer = _module("startload_composer", ROOT / "scripts/prepare_live_helper.py")
+    files, _ = composer.build((HELPER / "content.xml").read_bytes(), (HELPER / "ui.xml").read_bytes(),
+                              {k: (ROOT / p).read_bytes() for k, p in composer.BUNDLE.SOURCES.items()})
+    assert b"live_startload_bundle" not in files["ui.xml"] and b"Loads one save" not in files["ui.xml"]
+
+
+def test_the_stamp_check_reads_the_generated_bundle():
+    stamp = _module("startload_stamp", ROOT / "tools/x4validate/scripts/stamp-mod-build.py")
+    text = SHIPPED.read_text(encoding="utf-8")
+    assert SHIPPED.name in {p.name for p in stamp.mod_lua_files()}
+    assert stamp.current(text) == stamp.expected(text)
+    assert stamp.current(text) != stamp.expected(text + "-- edited by hand\n")

@@ -37,7 +37,8 @@ The pipe name defaults to `x4live`; set `X4_LIVE_PIPE` to use another. Every pip
 also takes `--pipe` and `--timeout`.
 
 While no `x4live` command is running, the helper retries the pipe at growing intervals (2 s,
-up to 10 s) and logs `pipe idle: no client` to `debug.txt`; that is expected, not an error. A
+up to 10 s) and logs `pipe idle: no client` to `debug.txt`; that is expected, not an error. At the start
+menu it logs one `X4TOOLKIT_UI_START` line, which is expected too. A
 command waits at least 15 s for the game to connect, so the first one after a quiet spell can
 take up to about 10 s to start, and it prints a WARNING on stderr when the helper the game
 loaded is a different build from the toolkit's copy.
