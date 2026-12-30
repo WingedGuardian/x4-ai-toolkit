@@ -118,7 +118,7 @@ def test_the_charter_hook_round_trips_through_the_rendered_tree(tmp_path):
         hook = REPO / ".codex" / "hooks" / "charter.py"
         r = subprocess.run([sys.executable, "-B", str(hook), "prompt"], timeout=60, capture_output=True,
                            input=json.dumps({"session_id": sid, "prompt": "port the patch"}).encode())
-        assert (r.returncode, r.stdout) == (0, b""), r.stderr
+        assert r.returncode == 0 and b"has no mission" in r.stdout, r.stderr
         assert "> port the patch" in charter_file.read_text(encoding="utf-8")
         r = subprocess.run([sys.executable, "-B", str(hook), "session-start"], timeout=60, capture_output=True,
                            input=json.dumps({"session_id": sid, "source": "compact"}).encode())
@@ -192,7 +192,7 @@ def test_a_hook_only_game_root_loads_the_core_from_the_toolkit(tmp_path, monkeyp
     assert not (REPO / ".agent-sessions" / "gr1.md").exists()          # the charter stays in the hook's project
 
 
-def test_the_prompt_fast_path_still_shows_an_existing_ledger(tmp_path):
+def test_every_prompt_asks_for_the_goal_until_it_is_set_and_shows_the_open_rows(tmp_path):
     import json
     import os
     import subprocess
@@ -202,13 +202,20 @@ def test_the_prompt_fast_path_still_shows_an_existing_ledger(tmp_path):
     env.pop("PYTHONPATH", None)
     hook = project / ".codex" / "hooks" / "charter.py"
     event = json.dumps({"session_id": "gr2", "prompt": "first"}).encode()
-    r = subprocess.run([sys.executable, "-B", str(hook), "prompt"], timeout=60, capture_output=True, env=env,
-                       input=event)
-    assert (r.returncode, r.stdout) == (0, b""), r.stderr               # charter created, no ledger: silent
+    for _ in range(2):                                                  # also once the charter exists
+        r = subprocess.run([sys.executable, "-B", str(hook), "prompt"], timeout=60, capture_output=True, env=env,
+                           input=event)
+        assert r.returncode == 0 and b"has no mission" in r.stdout, r.stderr
     ledger = REPO / "tools" / "modding_harness" / "ledger.py"
     r = subprocess.run([sys.executable, "-B", str(ledger), "--workspace", str(project), "--session=gr2", "add", "--",
                         "keep this visible"], timeout=60, capture_output=True, env=env)
     assert r.returncode == 0, r.stdout + r.stderr
     r = subprocess.run([sys.executable, "-B", str(hook), "prompt"], timeout=60, capture_output=True, env=env,
                        input=event)
-    assert "keep this visible" in r.stdout.decode("utf-8"), r.stderr
+    assert "keep this visible" in r.stdout.decode("utf-8") and b"has no mission" in r.stdout, r.stderr
+    r = subprocess.run([sys.executable, "-B", str(ledger), "--workspace", str(project), "--session=gr2", "mission", "--",
+                        "the goal"], timeout=60, capture_output=True, env=env)
+    assert r.returncode == 0, r.stdout + r.stderr
+    r = subprocess.run([sys.executable, "-B", str(hook), "prompt"], timeout=60, capture_output=True, env=env,
+                       input=event)
+    assert "the goal" in r.stdout.decode("utf-8") and b"has no mission" not in r.stdout, r.stderr
