@@ -734,7 +734,7 @@ def _on_private_desktop(args, raw: list[str], store: StateStore, io: _Io) -> int
             try:
                 state = store.read()
             except (CorruptState, OSError):
-                return None             # the command itself says what is wrong with the record
+                return None  # silent-ok: the command itself reads the record next and says what is wrong with it
             if state is None or state.approval.desktop != _x4rundesktop.BACKGROUND:
                 return None
             name = _x4rundesktop.recorded(store.folder)
@@ -745,7 +745,7 @@ def _on_private_desktop(args, raw: list[str], store: StateStore, io: _Io) -> int
             try:
                 state = store.read()
             except (CorruptState, OSError):
-                return None
+                return None  # silent-ok: read again in half a second; the second copy owns and reports the record
             return state.process.pid if state is not None and state.process is not None else None
         return _x4rundesktop.rerun(raw, store.folder, say=io.say, warn=io.err, name=name, game_pid=game_pid)
     except _x4rundesktop.DesktopUnavailable as exc:

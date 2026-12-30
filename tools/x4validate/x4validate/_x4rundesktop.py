@@ -51,7 +51,7 @@ def recorded(folder) -> str | None:
     try:
         name = (Path(folder) / NAME_FILE).read_text(encoding="ascii").strip()
     except (OSError, UnicodeError):
-        return None
+        return None  # silent-ok: no such run is known; a new desktop is used and the close reports what it finds
     return name if name.startswith(PREFIX) else None
 
 
