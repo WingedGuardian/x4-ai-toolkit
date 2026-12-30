@@ -216,6 +216,7 @@ function LocPop([string]$s) {
 # a refusal, so a mistake in this section cannot allow what the first reading refuses.
 $script:Exact = $false
 $script:Guessed = $false
+$script:Moves = $true         # this text may change the location
 $script:Lists = @{}           # variables `+=` has made longer as lists
 $script:Resolving = @{}       # variables being worked out now: one that needs itself is unknown (`$s = $s + 'x'`)
 $script:Working = New-Object 'Collections.Generic.HashSet[object]'     # expressions ExactVals is asking Resolve-Target about
@@ -354,6 +355,21 @@ function Picks($lists) {
     }
     return , $rows
 }
+
+# Two lists as pairs: every combination while that is few lines to judge. A long loop (`Copy-Item "a\$f" "b\$f"` over 60
+# names) made 3,600, which took the guard past its time and refused the command. Then they go in step, as the loop does,
+# and every value of both is still in one pair. Never fewer than the first reading judges.
+function Pairs($a, $b, [int]$limit) {
+    $a = @($a); $b = @($b)
+    $rows = New-Object Collections.ArrayList
+    if ($a.Count * $b.Count -le $limit) {
+        foreach ($x in $a) { foreach ($y in $b) { [void]$rows.Add(@($x, $y)) } }
+    } elseif ($a.Count -and $b.Count) {
+        for ($i = 0; $i -lt [Math]::Max($a.Count, $b.Count); $i++) { [void]$rows.Add(@($a[$i % $a.Count], $b[$i % $b.Count])) }
+    }
+    return , $rows
+}
+$PAIRED_LINES = 64          # commands judged with a source and a target; about 15 ms each
 
 # What a readable target holds, as paths: a filtered listing is some entry under its folder.
 function Entries($r) {
@@ -1142,9 +1158,8 @@ function Resolve-Produced([CommandAst]$cmd, $pipe) {
             $known = $known -and $ex.known
             $tails = @($tails | ForEach-Object { $_ + '/' + (@($ex.paths) -join '/') })
         }
-        $out = @()
-        foreach ($bp in @($base.paths)) { foreach ($tp in $tails) { $out += ([string]$bp).TrimEnd('/', '\') + '/' + $tp } }
-        return (RT $known $out)
+        $limit = if ($script:Exact) { $MAX_VALUES } else { [int]::MaxValue }
+        return (RT $known @(foreach ($row in (Pairs $base.paths $tails $limit)) { ([string]$row[0]).TrimEnd('/', '\') + '/' + $row[1] }))
     }
     if ($cn -eq 'split-path') {
         $base = BTarget $b @('Path', 'LiteralPath')
@@ -1164,6 +1179,8 @@ function Resolve-Produced([CommandAst]$cmd, $pipe) {
         $f = @(BVals $b @('Filter', 'Include')) | Select-Object -First 1
         return (RT $base.known $base.paths $f $true (IsSet $b 'Recurse'))
     }
+    # The folder it runs in, as `$PWD` is read; unknown when this text may have changed it.
+    if ($cn -eq 'get-location' -and $script:Exact -and -not $script:Moves -and $cmd.CommandElements.Count -eq 1) { return (RT $true @('.')) }
     if ($cn -in 'write-output', 'echo') {
         $v = BTarget $b @('InputObject')
         if ($null -eq $v) { $v = & $fed }
@@ -1370,6 +1387,13 @@ $SAFE_VERBS = @('get', 'test', 'select', 'format', 'measure', 'join', 'split', '
                 'pop', 'enter', 'exit', 'debug', 'receive', 'invoke', 'new', 'add', 'use', 'tee',
                 'suspend', 'resume', 'confirm', 'approve', 'search', 'watch', 'ping', 'step')
 
+# The lines of a command that takes every source to one target.
+function Transfers([string]$verb, $from, $to, [string]$red) {
+    $from = @($from); $to = @($to)
+    if ($to.Count -le 1 -or $from.Count * $to.Count -le $PAIRED_LINES) { foreach ($d in $to) { "$verb $(Words $from) $(Q $d)$red" } }
+    else { foreach ($row in (Pairs $from $to 0)) { "$verb $(Q $row[0]) $(Q $row[1])$red" } }
+}
+
 function Translate-Command([CommandAst]$c) {
     $lines = New-Object Collections.Generic.List[string]
     $raw = $c.GetCommandName()
@@ -1453,21 +1477,22 @@ function Translate-Command([CommandAst]$c) {
             $dsts = @(OneOrAll (WriteDest $binding @('Destination') $raw))
             if (-not $dsts) { $dsts = @('.') }
             $verb = if ($name -eq 'move-item') { 'mv' } else { 'cp -r' }
-            if ($t.paths.Count) { foreach ($dst in $dsts) { $lines.Add("$verb $(Words $t.paths) $(Q $dst)$red") } }
+            if ($t.paths.Count) { foreach ($l in (Transfers $verb $t.paths $dsts $red)) { $lines.Add($l) } }
             return $lines
         }
         'rename-item' {
             $t = Targets $c $binding @('Path', 'LiteralPath') $true
             $nns = @(OneOrAll (BVals $binding @('NewName')))
             if (-not $nns.Count) { $nns = @($null) }
-            foreach ($p in $t.paths) { foreach ($nn in $nns) {
+            foreach ($row in (Pairs $t.paths $nns $PAIRED_LINES)) {
+                $p, $nn = $row
                 $dst = $nn
                 if ($nn -and $nn -notmatch '[/\\]') {
                     $cut = [Math]::Max($p.LastIndexOf('/'), $p.LastIndexOf('\'))
                     $dst = if ($cut -ge 0) { $p.Substring(0, $cut + 1) + $nn } else { $nn }
                 }
                 $lines.Add("mv $(Q $p) $(Q $dst)$red")
-            } }
+            }
             return $lines
         }
         { $_ -in 'set-content', 'out-file', 'add-content' } {
@@ -1510,7 +1535,7 @@ function Translate-Command([CommandAst]$c) {
             $t = Targets $c $binding @('Path', 'LiteralPath')
             $ds = @(OneOrAll (WriteDest $binding @('DestinationPath') $raw))
             if (-not $ds) { $ds = @('.') }
-            foreach ($d in $ds) { $lines.Add("cp -r $(Words $t.paths) $(Q $d)$red") }
+            foreach ($l in (Transfers 'cp -r' $t.paths $ds $red)) { $lines.Add($l) }
             return $lines
         }
         'compress-archive' {
@@ -1567,7 +1592,8 @@ function Translate-Command([CommandAst]$c) {
                 $linkTo = @(BVals $binding @('Value')) | Select-Object -First 1
                 if ($null -eq $linkTo -or "$linkTo" -eq '') { $linkTo = UVar 'PS_LINK_TARGET' }
             }
-            foreach ($p in $paths) { foreach ($nm in $nms) {
+            foreach ($row in (Pairs $paths $nms $PAIRED_LINES)) {
+                $p, $nm = $row
                 $full = if ($nm) { $p.TrimEnd('/', '\') + '/' + $nm } else { $p }
                 if ($isLink) {
                     $lnv = if ($linkKind -eq 'hardlink') { 'ln' } else { 'ln -s' }
@@ -1576,7 +1602,7 @@ function Translate-Command([CommandAst]$c) {
                 if ($isDir) { $lines.Add("mkdir -p $(Q $full)$red") }
                 elseif (IsSet $binding 'Force') { $lines.Add(": > $(Q $full)$red") }
                 else { $lines.Add(": >> $(Q $full)$red") }
-            } }
+            }
             return $lines
         }
         'set-location' {
@@ -2329,6 +2355,7 @@ function Fold-Append([AssignmentStatementAst]$assignment) {
         else {
             $rows = Picks @($old, $suffix)
             $new = if ($null -eq $rows) { @(UVar 'PS_COMPUTED') } else { @($rows | ForEach-Object { $_ -join '' }) }
+            Use-FoldBudget (($new -join '').Length)
         }
         if ($new.Count -gt $MAX_VALUES) { $new = @(UVar 'PS_COMPUTED') }
         $script:Assign[$key] = [string[]]$new
@@ -2409,6 +2436,7 @@ try {
     $alternates = @()
     # Judge the folded reading separately so both readings start from the same working directory.
     $grows = $src.Contains('+=')
+    $tooLong = $false                     # already refused: the exact reading would only build the same text again
     if ($grows) {
         Reset-Reading
         $script:FoldAppends = $true
@@ -2416,12 +2444,15 @@ try {
             $folded = @(Translate-Text $src) -join "`n"
             if ($folded -cne ($lines -join "`n")) { $alternates += $folded }
         } catch [InsufficientMemoryException] {
+            $tooLong = $true
             Unknown $_.Exception.Message
         } finally { $script:FoldAppends = $false }
     }
-    if ($script:Guessed) {
+    if ($script:Guessed -and -not $tooLong) {
         Reset-Reading
         $script:Exact = $true
+        # Named, or possibly named: a backtick, a computed command name, text that is run.
+        $script:Moves = $src -match '(?i)\b(?:set|push|pop)-location\b|\b(?:cd|chdir|sl|pushd|popd|iex|Invoke-Expression)\b|CurrentDirectory|[`&]'
         $script:FoldAppends = $grows
         $script:FoldRemaining = 131072
         try {

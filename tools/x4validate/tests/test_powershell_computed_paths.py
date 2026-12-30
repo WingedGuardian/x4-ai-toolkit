@@ -49,7 +49,16 @@ def judge(request, tmp_path_factory):
     return run
 
 
+def _names(n, *more):
+    return ",".join(f"'{name}'" for name in [*(f"lib_{i}.xml" for i in range(n)), *more])
+
+
 REFUSED = {
+    "a protected folder last in a long copy loop": f"foreach ($f in {_names(60, 'reference')}) {{ Copy-Item '<safe>\\x' \"<base>\\$f\\a.xml\" }}",
+    "a protected folder last in a long move loop": f"foreach ($f in {_names(60, 'reference')}) {{ Move-Item \"<base>\\$f\" \"<safe>\\$f\" }}",
+    "a protected folder last in a long rename loop": f"foreach ($f in {_names(60, 'reference')}) {{ Rename-Item \"<base>\\$f\" \"$f.bak\" }}",
+    "one target of a short loop inside a loop": r"foreach ($a in 'x', '<base>') { foreach ($b in 'reference', 'y', 'z') { Copy-Item '<safe>\q' (Join-Path $a $b) } }",
+    "the current folder after a change of folder": r"Set-Location '<base>'; $r = (Get-Location).Path; Remove-Item -Recurse \"$r\reference\"".replace(chr(92) + '"', '"'),
     "Combine of a list of parts, stored": "$p = [IO.Path]::Combine('<profile>', 'save'); Remove-Item -Recurse -Force $p",
     "Combine that starts again at a rooted part": "$p = [IO.Path]::Combine('<safe>', '<reference>'); Remove-Item -Recurse -Force $p",
     "-f, stored": r"$p = '{0}\save' -f '<profile>'; Remove-Item -Recurse -Force $p",
@@ -144,6 +153,13 @@ def test_the_computed_reading_never_lifts_a_refusal(judge, command):
 
 
 ALLOWED = {
+    # 60 names once made 3,600 lines to judge, past the guard's time limit, and the command was refused.
+    "a copy loop over sixty names": f"foreach ($f in {_names(60)}) {{ Copy-Item \"<safe>\\src\\$f\" \"<safe>\\dst\\$f\" }}",
+    "a move loop over sixty names": f"foreach ($f in {_names(60)}) {{ Move-Item \"<safe>\\src\\$f\" \"<safe>\\dst\\$f\" }}",
+    "a rename loop over sixty names": f"foreach ($f in {_names(60)}) {{ Rename-Item \"<safe>\\$f\" \"$f.bak\" }}",
+    "sixty folders that hold a file of their own name": f"foreach ($f in {_names(60)}) {{ Remove-Item (Join-Path \"<safe>\\$f\" $f) }}",
+    "ten files in each of ten folders": f"foreach ($a in {_names(10)}) {{ foreach ($b in {_names(10)}) {{ Copy-Item \"<safe>\\s\\$a\\$b\" \"<safe>\\t\\$a\\$b\" }} }}",
+    "a folder below the current one": r"$r = (Get-Location).Path; Remove-Item \"$r\build\" -Recurse".replace(chr(92) + '"', '"'),
     "Combine in a work folder": "$t = [IO.Path]::Combine('<safe>', 'build'); Remove-Item -Recurse -Force $t",
     "a dated name": 'Remove-Item "<safe>\\log-$(Get-Date -Format yyyyMMdd).txt"',
     "an older dated name": "$d = (Get-Date).AddDays(-7).ToString('yyyyMMdd'); Remove-Item \"<safe>\\$d\" -Recurse",
