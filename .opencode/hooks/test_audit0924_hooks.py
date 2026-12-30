@@ -2097,7 +2097,7 @@ class TestAccountFoldersThatCannotBeListed(unittest.TestCase):
         """An error here refused every guarded call, and the save sentinel did not run."""
         import save_policy
         from unittest import mock
-        profile = pathlib.Path(tempfile.mkdtemp(prefix="x4acc_")) / "Egosoft" / "X4" / "123"
+        profile = pathlib.Path(tempfile.mkdtemp(prefix="x4qa_account_")) / "Egosoft" / "X4" / "123"
         profile.mkdir(parents=True)
         self.addCleanup(shutil.rmtree, profile.parents[2], True)
         self.assertIn(profile / "save", save_policy.folders({"profile": str(profile)}))
@@ -2109,7 +2109,7 @@ class TestSentinelNamesAccountsItCannotList(unittest.TestCase):
     def test_a_configured_profile_outside_documents_is_a_gap_not_a_removed_save(self):
         import save_sentinel
         from unittest import mock
-        profile = pathlib.Path(tempfile.mkdtemp(prefix="x4acc_")) / "X4" / "123"
+        profile = pathlib.Path(tempfile.mkdtemp(prefix="x4qa_account_")) / "X4" / "123"
         profile.mkdir(parents=True)
         self.addCleanup(shutil.rmtree, profile.parents[1], True)
         with mock.patch.object(save_sentinel, "_known_documents", return_value=[]):
