@@ -59,6 +59,9 @@ REFUSED = {
     "a protected folder last in a long rename loop": f"foreach ($f in {_names(60, 'reference')}) {{ Rename-Item \"<base>\\$f\" \"$f.bak\" }}",
     "one target of a short loop inside a loop": r"foreach ($a in 'x', '<base>') { foreach ($b in 'reference', 'y', 'z') { Copy-Item '<safe>\q' (Join-Path $a $b) } }",
     "the current folder after a change of folder": r"Set-Location '<base>'; $r = (Get-Location).Path; Remove-Item -Recurse \"$r\reference\"".replace(chr(92) + '"', '"'),
+    # Its text is not in the command: read as `.`, a -replace or Split-Path on it gave a wrong and harmless path.
+    "a folder beside the current one": r"$d = (Get-Location).Path -replace 'safe','reference'; Remove-Item -Recurse $d",
+    "the parent of the current folder": r"$d = (Split-Path (Get-Location).Path) + '\reference'; Remove-Item -Recurse $d",
     "Combine of a list of parts, stored": "$p = [IO.Path]::Combine('<profile>', 'save'); Remove-Item -Recurse -Force $p",
     "Combine that starts again at a rooted part": "$p = [IO.Path]::Combine('<safe>', '<reference>'); Remove-Item -Recurse -Force $p",
     "-f, stored": r"$p = '{0}\save' -f '<profile>'; Remove-Item -Recurse -Force $p",
@@ -159,7 +162,6 @@ ALLOWED = {
     "a rename loop over sixty names": f"foreach ($f in {_names(60)}) {{ Rename-Item \"<safe>\\$f\" \"$f.bak\" }}",
     "sixty folders that hold a file of their own name": f"foreach ($f in {_names(60)}) {{ Remove-Item (Join-Path \"<safe>\\$f\" $f) }}",
     "ten files in each of ten folders": f"foreach ($a in {_names(10)}) {{ foreach ($b in {_names(10)}) {{ Copy-Item \"<safe>\\s\\$a\\$b\" \"<safe>\\t\\$a\\$b\" }} }}",
-    "a folder below the current one": r"$r = (Get-Location).Path; Remove-Item \"$r\build\" -Recurse".replace(chr(92) + '"', '"'),
     "Combine in a work folder": "$t = [IO.Path]::Combine('<safe>', 'build'); Remove-Item -Recurse -Force $t",
     "a dated name": 'Remove-Item "<safe>\\log-$(Get-Date -Format yyyyMMdd).txt"',
     "an older dated name": "$d = (Get-Date).AddDays(-7).ToString('yyyyMMdd'); Remove-Item \"<safe>\\$d\" -Recurse",

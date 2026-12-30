@@ -216,7 +216,6 @@ function LocPop([string]$s) {
 # a refusal, so a mistake in this section cannot allow what the first reading refuses.
 $script:Exact = $false
 $script:Guessed = $false
-$script:Moves = $true         # this text may change the location
 $script:Lists = @{}           # variables `+=` has made longer as lists
 $script:Resolving = @{}       # variables being worked out now: one that needs itself is unknown (`$s = $s + 'x'`)
 $script:Working = New-Object 'Collections.Generic.HashSet[object]'     # expressions ExactVals is asking Resolve-Target about
@@ -1179,8 +1178,6 @@ function Resolve-Produced([CommandAst]$cmd, $pipe) {
         $f = @(BVals $b @('Filter', 'Include')) | Select-Object -First 1
         return (RT $base.known $base.paths $f $true (IsSet $b 'Recurse'))
     }
-    # The folder it runs in, as `$PWD` is read; unknown when this text may have changed it.
-    if ($cn -eq 'get-location' -and $script:Exact -and -not $script:Moves -and $cmd.CommandElements.Count -eq 1) { return (RT $true @('.')) }
     if ($cn -in 'write-output', 'echo') {
         $v = BTarget $b @('InputObject')
         if ($null -eq $v) { $v = & $fed }
@@ -2451,8 +2448,6 @@ try {
     if ($script:Guessed -and -not $tooLong) {
         Reset-Reading
         $script:Exact = $true
-        # Named, or possibly named: a backtick, a computed command name, text that is run.
-        $script:Moves = $src -match '(?i)\b(?:set|push|pop)-location\b|\b(?:cd|chdir|sl|pushd|popd|iex|Invoke-Expression)\b|CurrentDirectory|[`&]'
         $script:FoldAppends = $grows
         $script:FoldRemaining = 131072
         try {
