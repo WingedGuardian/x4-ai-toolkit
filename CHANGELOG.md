@@ -3,6 +3,7 @@
 ## Unreleased
 
 - **`x4run run --mode load-save` works with the helper this toolkit ships (helper version 104).** It needed a larger helper built by hand. The shipped helper can now load one manual save (`save_001` to `save_010`), only at the start menu and once until the interface reloads; it cannot start a new game. Like every helper command it answers any program of your Windows user. x4run refuses before it starts X4 when the helper is too old, or when the helper or Mod Support APIs is switched off. Run once in the game on one PC (2026-12-30): the save loaded, game time ran, and X4 closed with the saves unchanged.
+- **`x4run run --desktop background` runs X4 out of sight,** on a private Windows desktop that is never shown. Until now every test run opened in front of you and took the focus. Loading a save, your check command, screenshots, `x4run stop` and the save comparison work there. x4run starts X4 itself for this, so launch options set in Steam do not apply; it passes the ones for a log and without the intro. Steam must be running. `--desktop main` is unchanged.
 
 ## v4.4.1 — 2026-12-30
 

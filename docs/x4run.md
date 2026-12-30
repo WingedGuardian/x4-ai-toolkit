@@ -276,7 +276,15 @@ What differs from `--desktop main`:
 * x4run starts `X4.exe` itself, because Steam would open it on the user's desktop. Steam must still be running.
 * The launch options set in Steam do not apply. x4run passes `-debug all -logfile debug.txt -skipintro`, so the run has a
   log in the profile's `debug.txt`. Other options you set in Steam are not used.
-* Ctrl+C ends only the watching. The run goes on and closes the game itself; `x4run stop` closes it at once.
+* Ctrl+C cancels the run: it leaves the queue, or closes X4 and compares the saves, and only then ends. While X4 is
+  still starting it waits until the game is recorded. A second Ctrl+C only stops watching. `x4run stop` from another
+  window asks the run for the same, and closes the game itself when the run has died.
+* Do not give the command a time limit that kills its child processes, as agent tools often do: that kills X4 as well.
+  `x4run stop` then compares the saves and clears the record, and `x4run context recover` puts test files back.
+* When the x4run you started is killed alone, a queued run gives up its place; one that has started X4 finishes by itself.
+* The PC must not be locked when you start, stop or take a picture: Windows then refuses to open the private desktop.
+  Locking it during a run is fine.
+* Messages of the run that would go to standard error arrive on standard output.
 * `x4run play` always uses the user's desktop.
 
 MEASURED 2026-12-30 on one PC (X4 9.00, windowed, one run): the save loaded, game time ran, stopped on pause and went on,
