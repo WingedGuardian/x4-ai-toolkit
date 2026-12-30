@@ -1258,10 +1258,13 @@ function IsStopParsing($e) {
 # The verbatim text as the program's own command line reads it: whitespace separates words, double quotes group
 # and are removed. A `%NAME%` part is environment text at run time, so it is an UNRESOLVED part, never literal.
 # `""` inside a quoted word is a literal quote to most programs, so where the words end is not known: reported unread.
+# So are two forms only cmd reads: `"rd /s /q "<path>""`, whose outer quotes cmd takes off (seen by a quote that closes
+# after a space with text right behind it), and `^"`, a plain quote to cmd and a caret in the path to other programs.
 function Split-Verbatim([string]$text) {
     $words = New-Object Collections.Generic.List[string]
     $cur = New-Object Text.StringBuilder
     $inq = $false; $have = $false; $justClosed = $false
+    if ($text.Contains('^"') -or $text -match '^[^"]*(?:"[^"]*"[^"]*)*"[^"]*\s"[^\s"]') { Unknown "--%: a nested or escaped quote the guard cannot place: $text" }
     foreach ($ch in $text.ToCharArray()) {
         if ($ch -eq '"') {
             if ($justClosed) { Unknown "--%: a doubled quote inside quotes the guard cannot place: $text" }
@@ -1381,7 +1384,11 @@ function Translate-Command([CommandAst]$c) {
             $pat = @(BVals $binding @('Filter', 'Include')) | Select-Object -First 1
             if ($pat -and $pat -ne '*' -and $pat -ne '*.*') { $t.scoped = $true; $t.filter = $pat }
             foreach ($p in $t.paths) {
-                if ($t.scoped) { $lines.Add("find $(Q $p) -name $(Q $t.filter) -delete$red") }
+                if ($t.scoped) {
+                    $lines.Add("find $(Q $p) -name $(Q $t.filter) -delete$red")
+                    # -Recurse deletes a folder that matches WITH its files, which find -delete cannot.
+                    if (IsSet $binding 'Recurse') { $lines.Add("rm -rf $(Words (Entries @{ paths = @($p); filter = $t.filter }))") }
+                }
                 else { $lines.Add("rm -rf $(Q $p)$red") }
             }
             return $lines

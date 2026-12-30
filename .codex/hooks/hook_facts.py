@@ -7029,6 +7029,7 @@ _PS_CATEGORIES = (
     ("PowerShell translator file missing", lambda w: w.startswith("ps_translate.ps1 is missing ")),
     ("PowerShell could not be started", lambda w: re.fullmatch(r"PowerShell could not be run \(\w+\)", w)),
     ("PowerShell translator returned no verdict", lambda w: w.startswith("the PowerShell translator returned no ")),
+    ("a quote after --% that the guard cannot place: write the command without --%", lambda w: w.startswith("--%: ")),
 )
 
 
