@@ -20,7 +20,8 @@ pytestmark = pytest.mark.skipif(not SHELLS, reason="no PowerShell installed")
 
 @pytest.fixture(scope="module", params=SHELLS or [None])
 def judge(request, tmp_path_factory):
-    """judge(command) -> (decision, message), with <reference>, <save>, <profile>, <safe> and <base> filled in."""
+    """judge(command) -> (decision, message), with <reference>, <save>, <profile>, <safe>, <base> and <root> (the
+    root of the drive that holds them) filled in."""
     hooks = claude_hooks_source(REPO, why="the shell guard")
     base = tmp_path_factory.mktemp("computed").resolve()
     at = {"base": base, "reference": base / "reference", "profile": base / "profile",
@@ -35,6 +36,8 @@ def judge(request, tmp_path_factory):
     env.update(X4_TOOLKIT=str(toolkit), X4_GAME=str(at["game"]), X4_EXTENSIONS=str(at["game"] / "extensions"),
                X4_REFERENCE=str(at["reference"]), X4_PROFILE=str(at["profile"]), X4_SAVES=str(at["save"]),
                X4_PWSH=shutil.which(request.param), X4_MODS=str(base / "mods"), X4_CONFIG="/nonexistent", X4_HOUSEKEEP_SWEEP="off", X4_NO_KNOWN_FOLDERS="1")
+
+    at["root"] = Path(base.anchor)        # the other folders are made above; this one exists
 
     def run(command):
         for name, path in at.items():
@@ -81,7 +84,7 @@ REFUSED = {
     "a piece of text only the run knows": r"$n = (Get-Content '<safe>\n.txt').Substring(0,8); Remove-Item -Recurse \"<base>\$n\"".replace(chr(92) + '"', '"'),
     "the empty name after a separator": r"$n = [IO.Path]::GetFileName('<safe>\a\'); Remove-Item -Recurse \"<base>\$n\"".replace(chr(92) + '"', '"'),
     "a name after a drive letter": r"$n = [IO.Path]::GetFileName('C:reference'); Remove-Item -Recurse \"<base>\$n\"".replace(chr(92) + '"', '"'),
-    "the root of a drive": r"$d = [IO.Path]::GetDirectoryName('C:\x'); Remove-Item -Recurse -Force $d".replace(chr(92) + '"', '"'),
+    "the root of a drive": r"$d = [IO.Path]::GetDirectoryName('<root>x'); Remove-Item -Recurse -Force $d".replace(chr(92) + '"', '"'),
     "text run with a date that may come out empty": "$d = (Get-Date).ToString('yyyy'); iex \"Remove-Item -Recurse '<reference>$d'\"",
     "text run on a folder below a protected one's parent": "$d = (Get-Date).ToString('yyyy'); iex \"Remove-Item -Recurse '<base>\\$d'\"",
     "a script block made from text with a date": "$d = (Get-Date).ToString('yyyy'); [scriptblock]::Create(\"Remove-Item -Recurse '<reference>$d'\").Invoke()",
