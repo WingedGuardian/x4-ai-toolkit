@@ -19,6 +19,9 @@ BANNED = {"SendInput", "keybd_event", "mouse_event", "SetCursorPos", "PostMessag
           "SendMessageA", "SetForegroundWindow", "SetFocus", "BringWindowToTop", "SetActiveWindow",
           "AllowSetForegroundWindow", "SwitchToThisWindow", "LockSetForegroundWindow", "SendKeys", "pyautogui",
           "pynput", "keyboard", "mouse"}
+#: The close request to the game's own window on a private desktop, where Process.CloseMainWindow picks a window of
+#: Windows' own. test_x4run_private_desktop.py holds it to that one message.
+ALLOWED = {"_x4rundesktop": {"PostMessageW"}}
 PROTOTYPE = {"_livedialoginput", "_livedialogport", "_livefocus"}
 
 
@@ -77,7 +80,7 @@ def test_x4run_never_reaches_the_os_input_prototype():
 def test_nothing_x4run_reaches_names_an_os_input_or_focus_api():
     offenders = {}
     for name, path in sorted(_closure(_x4run_roots()).items()):
-        hit = _names(path) & BANNED
+        hit = _names(path) & BANNED - ALLOWED.get(name, set())
         if hit:
             offenders[name] = sorted(hit)
     assert not offenders, f"x4run reaches code that sends OS input or moves focus: {offenders}"

@@ -36,7 +36,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from threading import local
 
-from . import _harness, _paths, _x4runload, _x4runqueue, _x4runsaves, _x4testcontext
+from . import _harness, _paths, _x4rundesktop, _x4runload, _x4runqueue, _x4runsaves, _x4testcontext
 
 #: Flag every child process is started with. 0 where the platform has no such flag, so the
 #: module still imports on a non-Windows host (the logic is tested there through the fake).
@@ -685,6 +685,12 @@ def _forward_steam(argv, *, timeout, **options):
         raise _SteamWaitError(str(exc)) from exc
 
 
+def _start_game(argv, *, timeout, **options):
+    """Start the game itself (on a private desktop) and do not wait for it: it is no forwarder that ends."""
+    subprocess.Popen(argv, stdin=subprocess.DEVNULL, **options)
+    return subprocess.CompletedProcess(argv, 0)
+
+
 def refuse_running_game(run, sleep) -> None:
     """Refuse a launch while an X4.exe runs, or while that cannot be told.
 
@@ -743,7 +749,8 @@ def start(game_root: Path, approval: Approval | None, store: StateStore, *,
     # The launch argv is computed BEFORE any read or record, so a game root without a Steam
     # root above it is a clean refusal, not an IndexError after a record was written.
     try:
-        argv = [str(steam_exe(game_root)), "-applaunch", _paths.STEAM_APPID]
+        steam_path = str(steam_exe(game_root))
+        argv = [steam_path, "-applaunch", _paths.STEAM_APPID]
     except IndexError:
         raise before_launch(
             f"cannot find the Steam folder above the game root {str(game_root)!r} (the game "
@@ -754,6 +761,9 @@ def start(game_root: Path, approval: Approval | None, store: StateStore, *,
             raise before_launch("invalid startup profile identity")
         argv += ["-personalfolderid", profile_id]
     own_exe = Path(game_root) / _GAME_EXE
+    private = approval.desktop == _x4rundesktop.BACKGROUND
+    if private:     # Steam would open the game on its own desktop, the user's; the running client still serves it
+        argv = [str(own_exe), *argv[3:]]
 
     refuse_running_game(run, sleep)
     # No X4.exe runs: a finished `x4run play` session's leftover record can go (user decision
@@ -773,7 +783,7 @@ def start(game_root: Path, approval: Approval | None, store: StateStore, *,
             "client. Refused: nothing was started and no run record was written.")
 
     try:
-        _launch_preflight(game_root, argv[0], steam, store.folder, run)
+        _launch_preflight(game_root, steam_path, steam, store.folder, run)
     except (OSError, ValueError, subprocess.TimeoutExpired) as exc:
         raise before_launch(f"{exc}. Refused: nothing was started and no run record was written.") from exc
 
@@ -815,12 +825,16 @@ def start(game_root: Path, approval: Approval | None, store: StateStore, *,
     # keeps it, since a game may be starting.
     launch_unknown = ""  # why the launch call's outcome is unknown, if it is
     requested_at = _utc_now()
-    forward = _forward_steam if run is subprocess.run else run
+    forward = run if run is not subprocess.run else _start_game if private else _forward_steam
+    options = {}
+    if private:     # Steamworks: with its app id named, a game does not restart itself through the Steam client
+        options = {"cwd": str(game_root), "env": {**os.environ, "SteamAppId": _paths.STEAM_APPID,  # env-ok: handed on
+                                                  "SteamGameId": _paths.STEAM_APPID}}
     try:
         # No captured pipes: a grandchild (Steam's helpers, the game) that inherited a pipe
         # would keep this call blocked until the timeout. Output goes nowhere.
         res = forward(argv, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                      timeout=LAUNCH_CALL_TIMEOUT_S, creationflags=NO_WINDOW)
+                      timeout=LAUNCH_CALL_TIMEOUT_S, creationflags=NO_WINDOW, **options)
         if res.returncode != 0:
             # UNKNOWN, not failed: what a non-zero exit of the forwarder means is unmeasured,
             # and Steam may still start the game. Poll exactly as after a timeout.
@@ -1152,7 +1166,8 @@ def _close_locked(state, store, run, sleep, clock, grace_s, kill_wait_s, hold_s)
         sleep(POLL_INTERVAL_S)
 
     # --- 2. ask the window to close, then give it the grace period (plus any hold)
-    problem = _ask(run, _CLOSE_SCRIPT, rec)
+    problem = (_x4rundesktop.request_close(rec) if state.approval.desktop == _x4rundesktop.BACKGROUND
+               else _ask(run, _CLOSE_SCRIPT, rec))
     note(f"window-close request for pid {rec.pid} " + (f"failed: {problem}" if problem else "sent"))
     watch = ExitWatch(rec)
     terminate_problem = None

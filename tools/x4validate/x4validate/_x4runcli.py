@@ -36,7 +36,7 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import _closedpipe, _paths, _x4runload, _x4runqueue, _x4runsaves, _x4runshot
+from . import _closedpipe, _paths, _x4rundesktop, _x4runload, _x4runqueue, _x4runsaves, _x4runshot
 from . import __version__
 from ._x4run import (
     Approval,
@@ -83,10 +83,10 @@ _UNCLOSED = "NOT confirmed closed"
 #: was raised AFTER a game was started, so it is never a refusal (exit 1), whatever its type.
 _CLOSE_NOTE = "x4run: the game was"
 
-#: The only `--desktop` value accepted, and why.
+#: The `--desktop` values: `main`, where the game appears in front of the user, and for `run` also `background`.
 DESKTOP_MAIN = "main"
-_DESKTOP_REFUSAL = ("the driver cannot choose a desktop: the game appears on the current "
-                    "desktop and takes focus")
+_DESKTOP_REFUSAL = ("'main' is the user's desktop, where the game appears and takes focus; 'background' is a private one "
+                    "that is never shown (run only)")
 
 #: The hand step for a run record that names no process (phase starting).
 _STARTING_HINT = ("the run record is in phase starting and names no process: check for a running "
@@ -164,8 +164,7 @@ def build_parser() -> argparse.ArgumentParser:
     pr.add_argument("--target", required=True, metavar="WHAT",
                     help="the approved manual slot for load-save (e.g. save_010), or the approved launch target")
     pr.add_argument("--desktop", required=True, metavar="WHERE",
-                    help="the desktop the user approved; only 'main' is accepted: "
-                         + _DESKTOP_REFUSAL)
+                    help="the desktop the user approved: " + _DESKTOP_REFUSAL)
     pr.add_argument("--seta", action="store_true",
                     help="load-save only: start the game's own SETA once the world runs, report whether it "
                          "measurably sped game time up, and stop it before the close. Refused before launch "
@@ -431,9 +430,11 @@ def _cmd_run(args, command, *, run, sleep, clock, game_root, store, ready_probe,
         require_approval(approval)      # before ANY process read or call
     except UnapprovedLaunch as exc:
         return _failure(exc, io)
-    if args.desktop != DESKTOP_MAIN:
-        io.err(f"x4run: refused: --desktop {args.desktop!r}: {_DESKTOP_REFUSAL}. Only "
-               f"--desktop {DESKTOP_MAIN} is accepted; nothing was started")
+    if args.desktop not in (DESKTOP_MAIN, _x4rundesktop.BACKGROUND):
+        io.err(f"x4run: refused: --desktop {args.desktop!r}: {_DESKTOP_REFUSAL}; nothing was started")
+        return 2
+    if args.desktop == _x4rundesktop.BACKGROUND and _x4rundesktop.here() is None:
+        io.err("x4run: refused: this process is not on a private desktop; nothing was started")
         return 2
     if command is None or not command or args.command:
         io.err("x4run: refused: no command to run: put it after `--`, e.g. "
@@ -720,6 +721,38 @@ def _cmd_forget(*, run, sleep, store, io: _Io) -> int:
     return 0
 
 
+def _on_private_desktop(args, raw: list[str], store: StateStore, io: _Io) -> int | None:
+    """The exit code of a second copy that did this command on a private desktop, or None to do it right here.
+
+    `run --desktop background` gets a new desktop. `stop` and `screenshot` go to the one the recorded game is on: from
+    any other desktop its window cannot be reached."""
+    try:
+        if _x4rundesktop.here() is not None:
+            return None
+        name = None
+        if args.cmd in ("stop", "screenshot"):
+            try:
+                state = store.read()
+            except (CorruptState, OSError):
+                return None             # the command itself says what is wrong with the record
+            if state is None or state.approval.desktop != _x4rundesktop.BACKGROUND:
+                return None
+            name = _x4rundesktop.recorded(store.folder)
+        elif args.cmd != "run" or args.desktop != _x4rundesktop.BACKGROUND:
+            return None
+
+        def game_pid():
+            try:
+                state = store.read()
+            except (CorruptState, OSError):
+                return None
+            return state.process.pid if state is not None and state.process is not None else None
+        return _x4rundesktop.rerun(raw, store.folder, say=io.say, warn=io.err, name=name, game_pid=game_pid)
+    except _x4rundesktop.DesktopUnavailable as exc:
+        io.err(f"x4run: refused: {exc}; nothing was started")
+        return 2
+
+
 @_paths.refuses_unconfigured
 @_closedpipe.quiet_exit(finish=True)
 def main(argv: list[str] | None = None, *, run=subprocess.run, sleep=time.sleep,
@@ -731,6 +764,7 @@ def main(argv: list[str] | None = None, *, run=subprocess.run, sleep=time.sleep,
     except (AttributeError, ValueError):
         pass  # silent-ok: console encoding shim. It changes how output LOOKS, never what was examined.
     raw = list(sys.argv[1:] if argv is None else argv)
+    whole = list(raw)
     # The command is everything after the first `--`, split off BEFORE argparse sees it: an
     # `nargs="*"` positional would be matched empty ahead of the options that follow it.
     command = None
@@ -744,6 +778,9 @@ def main(argv: list[str] | None = None, *, run=subprocess.run, sleep=time.sleep,
             store = StateStore(state_folder())
         except StateFolderError as exc:
             return _failure(exc, io)
+    moved = _on_private_desktop(args, whole, store, io)
+    if moved is not None:
+        return moved
     if args.cmd in ("status", "stop", "forget"):
         if args.cmd == "status":
             rc = _cmd_status(store, run, sleep, io)
