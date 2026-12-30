@@ -267,8 +267,8 @@ from Steam directly is not affected by any of this: the hooks govern agents only
 ## Automatic save loading
 
 It needs the toolkit helper, version 104 or later, and Mod Support APIs, both installed and enabled
-([how](x4live.md#installing-the-helper)). With an older or disabled helper, x4run refuses before it starts X4 and says so. The game runs so far used a larger helper built by hand; the shipped one uses
-the same start-menu code and has only been tested offline.
+([how](x4live.md#installing-the-helper)). With an older or disabled helper, x4run refuses before it starts X4 and says so. Three earlier game runs used a larger helper built by hand; the run of 2026-12-30
+used the shipped one.
 
 Use `--mode load-save` with a standard manual slot from `save_001` through
 `save_010`. The game's load menu lists only those ten, so a profile carried over from an older game version
@@ -529,5 +529,5 @@ Two more load-save runs with `--seta` on 2026-12-06 also reached a running world
    reach the main menu, check the pipe, close, verify nothing is left; measures the items
    above. No save is loaded. Needs its own approval.
 3. **A full run** (done 2026-12-05, `--mode load-save`): load a named test save, wait for a running world,
-   run `x4live` checks, close. Three passing runs on two profiles, the last on 2026-12-29. New-game and the other modes are still
+   run `x4live` checks, close. Four passing runs on two profiles, the last on 2026-12-30 with the shipped helper. New-game and the other modes are still
    unbuilt. Each launch needs its own approval.
