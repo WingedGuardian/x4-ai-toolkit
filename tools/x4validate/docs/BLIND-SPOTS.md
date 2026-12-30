@@ -8244,7 +8244,9 @@ generated texts.
 sometimes is not judged as empty. `$(80462973 + 1)` and `$id++` are not added up, and a number in a folder name is not
 compared with a folder named by a number. A relative delete after `Set-Location` to an unreadable folder, or to the second
 folder of a loop, is allowed, as in the Bash half; so is one after a change to a dated folder whose date comes out empty.
-`cmd /c "rd <folder>\$date"` is judged with the date only. A delete fed by `-split` is refused, as `.Split()` was before.
+`cmd /c "rd <folder>\$date"` is judged with the date only. A delete fed by `-split` is refused. A name that only the run knows (`(Get-Content v.txt).Trim()`) is refused for a delete.
+The extra reading about doubles the time per command. Under Windows PowerShell 5.1 one command of 200 lines took 13 s and is
+refused at 10 s; 1 of 3,627 past commands was that long.
 `robocopy`/other programs get only what their words say.
 
 ## F146 — Grep and Glob honour `.gitignore`, so a git-ignored search root is INVISIBLE, and the packed-archive advisory explained the zero wrongly · **DEFECT (measured)** · confidence 95% · ✅ FIXED 2026-10-02 (hook + agent text)
@@ -14408,7 +14410,8 @@ both read and faithful (a curly-quote misparse; `cmd /c --% rd`, where cmd runs 
 After an unquoted `--%` the rest of the line, up to the next pipe, goes to the program verbatim; the guard read it word
 by word as PowerShell, so 5 delete shapes x (PowerShell tool, Monitor) were allowed. `ps_translate.ps1` now splits that
 text the way the program's command line is split and stops reading PowerShell there. A line with `\"`, or with `""` inside
-quotes, is refused as unread: the C runtime and cmd's own commands disagree about where its words end. KNOWN LIMIT: a delete aimed only at
+quotes, is refused as unread: the C runtime and cmd's own commands disagree about where its words end. Since 4.4.1 so are `^"`
+and cmd's outer quotes around a quoted path (`cmd /c --% "rd /s /q "<dir>""`). KNOWN LIMIT: a delete aimed only at
 an unknown `%VAR%` is judged like the same `$env:` form. Re-derived by `TestStopParsingIsReadVerbatim` in
 `.claude/hooks/test_audit0924_hooks.py`.
 

@@ -73,6 +73,10 @@ DENY = {
     "bash-heredoc-to-quoted-path-with-a-space": ("Bash", {"command": "cat > \"C:/a b/drive.py\" <<'EOF'\nPopen(c, creationflags=0x8)\nEOF"}),
     "bash-heredoc-to-escaped-space": ("Bash", {"command": "cat > C:/a\\ b/drive.py <<'EOF'\nPopen(c, creationflags=0x8)\nEOF"}),
     "bash-echo-to-quoted-path": ("Bash", {"command": "echo 'Popen(c, creationflags=0x8)' > \"C:/a/drive.py\""}),
+    "bash-heredoc-below-a-quoted-variable": ("Bash", {"command": "cat > \"$DIR\"/drive.py <<'EOF'\nPopen(c, creationflags=0x8)\nEOF"}),
+    "bash-heredoc-below-a-quoted-folder": ("Bash", {"command": "cat > \"C:/a b\"/drive.py <<'EOF'\nPopen(c, creationflags=0x8)\nEOF"}),
+    "bash-heredoc-to-a-quoted-name": ("Bash", {"command": "cat >| $DIR/\"drive.py\" <<'EOF'\nPopen(c, creationflags=0x8)\nEOF"}),
+    "bash-echo-to-a-name-with-an-ampersand": ("Bash", {"command": "echo 'Popen(c, creationflags=0x8)' > \"C:/a & b/drive.py\""}),
     "bash-list-command": ("Bash", {"command": ["python", "-c", "Popen(c, creationflags=0x8)"]}),
     "powershell-inline": ("PowerShell", {"command": "python -c \"import subprocess as s; s.Popen(['x'], creationflags=s.DETACHED_PROCESS)\""}),
     "monitor": ("Monitor", {"command": "python -c \"from subprocess import *; Popen(['x'], creationflags=8)\""}),
@@ -297,6 +301,20 @@ def test_bom_payload_is_read():
 def test_garbage_fails_open():
     r = subprocess.run(PY + ["-B", str(HOOK)], input=b"{not json", capture_output=True, timeout=30)
     assert r.returncode == 0 and r.stdout.strip() == b""
+
+
+@pytest.mark.parametrize("command", ["Set-Content " + "a" * 5000, "tee out.bin <<< " + "QUJD/+" * 700,
+                                     "Set-Content " + "'ab' " * 8000, "tee a " * 2000],
+                         ids=["one long word", "base64", "many quoted words", "many writers"])
+def test_a_long_command_is_judged_in_time(command):
+    import importlib.util
+    import time
+    spec = importlib.util.spec_from_file_location("no_detached_launch_timed", HOOK)
+    hook = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(hook)
+    started = time.perf_counter()
+    hook.judge_shell(command)
+    assert time.perf_counter() - started < 5          # under 1.5 s alone; the hook has 30 s
 
 
 def test_reason_names_the_fix():

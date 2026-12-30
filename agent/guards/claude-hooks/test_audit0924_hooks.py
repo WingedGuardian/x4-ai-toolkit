@@ -2072,6 +2072,15 @@ class TestFilteredRecursiveDelete(_PSE2E):
             ("deny", "Get-ChildItem '" + T + "' -Directory -Filter 'ref*' | Remove-Item -Recurse -Force"),
         ])
 
+    def test_a_delete_method_on_what_a_filter_finds_is_refused_too(self):
+        T = str(self.parent).replace("/", BS)
+        found = "Get-ChildItem '" + T + "' -Directory -Filter 'ref*'"
+        self.expect([("deny", found + " | ForEach-Object { $_.Delete($true) }"),
+                     ("deny", "(" + found + ").Delete($true)"),
+                     ("deny", "foreach ($d in " + found + ") { $d.Delete($true) }")])
+        got, reason = self.verdict_with("Get-ChildItem '" + T + "' -Filter '*.log' | ForEach-Object { $_.Delete() }")
+        self.assertIn(got, ("allow", "advise"), reason)
+
     def test_TWIN_filtered_deletes_of_other_folders_stay_allowed(self):
         T = str(self.parent).replace("/", BS)
         for command in ("Get-ChildItem '" + T + "' -Directory -Filter 'hp-*' | Remove-Item -Recurse -Force",
@@ -2081,6 +2090,32 @@ class TestFilteredRecursiveDelete(_PSE2E):
             with self.subTest(command=command):
                 got, reason = self.verdict_with(command)
                 self.assertIn(got, ("allow", "advise"), reason)
+
+
+class TestAccountFoldersThatCannotBeListed(unittest.TestCase):
+    def test_the_configured_accounts_saves_stay_protected(self):
+        """An error here refused every guarded call, and the save sentinel did not run."""
+        import save_policy
+        from unittest import mock
+        profile = pathlib.Path(tempfile.mkdtemp(prefix="x4acc_")) / "Egosoft" / "X4" / "123"
+        profile.mkdir(parents=True)
+        self.addCleanup(shutil.rmtree, profile.parents[2], True)
+        self.assertIn(profile / "save", save_policy.folders({"profile": str(profile)}))
+        with mock.patch.object(type(profile), "iterdir", side_effect=PermissionError("denied")):
+            self.assertEqual(save_policy.folders({"profile": str(profile)}), (profile / "save",))
+
+
+class TestSentinelNamesAccountsItCannotList(unittest.TestCase):
+    def test_a_configured_profile_outside_documents_is_a_gap_not_a_removed_save(self):
+        import save_sentinel
+        from unittest import mock
+        profile = pathlib.Path(tempfile.mkdtemp(prefix="x4acc_")) / "X4" / "123"
+        profile.mkdir(parents=True)
+        self.addCleanup(shutil.rmtree, profile.parents[1], True)
+        with mock.patch.object(save_sentinel, "_known_documents", return_value=[]):
+            self.assertEqual(save_sentinel.save_folders_and_gaps({"profile": str(profile)})[1], ())
+            with mock.patch.object(type(profile), "iterdir", side_effect=PermissionError("denied")):
+                self.assertEqual(save_sentinel.save_folders_and_gaps({"profile": str(profile)})[1], (profile.parent,))
 
 
 class TestSavesOfOtherAccounts(_PSE2E):

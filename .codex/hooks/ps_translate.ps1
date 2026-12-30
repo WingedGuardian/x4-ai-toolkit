@@ -368,6 +368,13 @@ function ListParts($ast) {
     $parts = New-Object Collections.ArrayList
     if ($ast -is [ParenExpressionAst] -and $ast.Pipeline -is [PipelineAst] -and $ast.Pipeline.PipelineElements.Count -eq 1 -and
         $ast.Pipeline.PipelineElements[0] -is [CommandExpressionAst]) { return ListParts $ast.Pipeline.PipelineElements[0].Expression }
+    if ($ast -is [InvokeMemberExpressionAst] -and -not $ast.Static -and (MemberName $ast) -eq 'split' -and @($ast.Arguments).Count -eq 1) {
+        $on = @(Vals $ast.Expression); $by = @(Vals $ast.Arguments[0])
+        if ($on.Count -ne 1 -or $by.Count -ne 1 -or -not (IsResolved ([string]$on[0])) -or -not (IsResolved ([string]$by[0])) -or
+            "$on$by" -like '*x4fresh*' -or ([string]$by[0]).Length -ne 1) { return $null }
+        foreach ($x in ([string]$on[0]).Split([char][string]$by[0])) { [void]$parts.Add(@($x)) }
+        return @{ parts = $parts }
+    }
     if ($ast -is [ArrayLiteralAst]) {
         foreach ($e in $ast.Elements) { [void]$parts.Add(@(Vals $e)) }
         return @{ parts = $parts }
@@ -432,6 +439,31 @@ function Combine-Parts($bits, [bool]$rooted) {
         else { $out = $out.TrimEnd('/', '\') + '/' + $b.TrimStart('/', '\') }
     }
     return $out
+}
+
+$NAME_PARTS = @('getfilename', 'getfilenamewithoutextension', 'getextension', 'getdirectoryname')
+$FILE_PROPERTIES = @{ basename = 'filenamewithoutextension'; name = 'filename'; extension = 'extension'; directoryname = 'directoryname' }
+# Whether every value in these rows is known text: no unresolved part, which a cut or a .NET call would break up, and no
+# date or the like, whose own text is not known.
+function AllPlain($rows) {
+    if ($null -eq $rows) { return $false }
+    foreach ($row in $rows) { foreach ($x in $row) { if (-not (IsResolved ([string]$x)) -or $x -like '*x4fresh*') { return $false } } }
+    return $true
+}
+# That part of each path, cut out of its text the way [IO.Path] does it, or one UNKNOWN value.
+function NamePart($paths, [string]$part) {
+    return @(foreach ($p in @($paths)) {
+        $cut = [regex]::Match([string]$p, '^(?:(.*[/\\]))?([^/\\]*)$')
+        $name = $cut.Groups[2].Value; $dot = $name.LastIndexOf('.')
+        # A colon is a drive's own folder or a stream, which the two PowerShells cut differently.
+        if (-not (AllPlain @(, @($p))) -or $p -match '[*?]' -or $name.Contains(':')) { return (UVar 'PS_COMPUTED') }
+        switch ($part) {
+            'filename' { $name }
+            'filenamewithoutextension' { if ($dot -ge 0) { $name.Substring(0, $dot) } else { $name } }
+            'extension' { if ($dot -ge 0) { $name.Substring($dot) } else { '' } }
+            'directoryname' { $dir = $cut.Groups[1].Value; if ($dir -match '^([A-Za-z]:)?[/\\]+$') { $dir } else { $dir.TrimEnd('/', '\') } }
+        }
+    })
 }
 
 # The values of an expression Vals does not know, or one UNKNOWN value.
@@ -512,6 +544,12 @@ function ExactVals($ast) {
                 if ($null -ne $rows) { return @($rows | ForEach-Object { Combine-Parts $_ ($m -eq 'combine') }) }
                 return $unknown
             }
+            if ($t -eq 'path' -and $m -in $NAME_PARTS -and $args1.Count -eq 1) { return @(NamePart (Vals $args1[0]) $m.Substring(3)) }
+            if ($t -eq 'path' -and $m -eq 'changeextension' -and $args1.Count -eq 2) {
+                $rows = Picks @(@(Vals $args1[0]), @(Vals $args1[1]))
+                if (-not (AllPlain $rows)) { return $unknown }
+                return @($rows | ForEach-Object { [IO.Path]::ChangeExtension($_[0], $_[1]) })
+            }
             if ($t -eq 'string' -and $m -eq 'format' -and $args1.Count -ge 2) {
                 $parts = if ($args1.Count -eq 2) { (ArgParts $args1[1]).parts } else { @($args1 | Select-Object -Skip 1 | ForEach-Object { , @(Vals $_) }) }
                 return @(FormatVals $args1[0] $parts)
@@ -523,6 +561,11 @@ function ExactVals($ast) {
                 if ($null -ne $rows) { return @($rows | ForEach-Object { $_ -join $sep[0] }) }
                 return $unknown
             }
+        } elseif ($m -eq 'substring' -and $args1.Count -in 1, 2) {
+            $rows = Picks (@(, @(Vals $ast.Expression)) + @($args1 | ForEach-Object { , @(Vals $_) }))
+            if (-not (AllPlain $rows)) { return $unknown }
+            try { return @(foreach ($row in $rows) { if ($args1.Count -eq 1) { $row[0].Substring([int]$row[1]) } else { $row[0].Substring([int]$row[1], [int]$row[2]) } }) }
+            catch { return $unknown }
         } elseif ($m -in 'trim', 'trimstart', 'trimend', 'tostring', 'tolower', 'toupper', 'tolowerinvariant', 'toupperinvariant', 'replace') {
             $on = @(Vals $ast.Expression)
             $rows = Picks (@(, $on) + @($args1 | ForEach-Object { , @(Vals $_) }))
@@ -545,6 +588,7 @@ function ExactVals($ast) {
                         $cs = if ($a.Count) { ([string]$a[0]).ToCharArray() } else { [char[]](' ', "`t", "`r", "`n") }
                         $out += if ($m -eq 'trim') { $row[0].Trim($cs) } elseif ($m -eq 'trimstart') { $row[0].TrimStart($cs) } else { $row[0].TrimEnd($cs) }
                     } elseif ($m -like 'to*' -and $a.Count -eq 0) { $out += $row[0] }       # paths are judged without case
+                    elseif ($m -eq 'tostring' -and $a.Count -eq 1 -and $row[0] -match '^\d{1,9}$' -and $a[0] -match '^(0{1,9}|[dD]\d?)$') { $out += ([long]$row[0]).ToString([string]$a[0]) }
                     else { return $unknown }
                 }
                 return $out
@@ -563,6 +607,17 @@ function ExactVals($ast) {
         $parts = $l.parts
         if ($ast.Index -is [ConstantExpressionAst] -and $ast.Index.Value -is [int] -and $ast.Index.Value -lt $parts.Count) { return @($parts[$ast.Index.Value]) }
         return @($parts | ForEach-Object { $_ })
+    }
+    # Part of the name of a file: (Get-Item x.zip).BaseName
+    if ($ast -is [MemberExpressionAst] -and $ast -isnot [InvokeMemberExpressionAst] -and -not $ast.Static -and (MemberName $ast) -in $FILE_PROPERTIES.Keys) {
+        $r = Finalize (Resolve-Target $ast.Expression)
+        if ($r.known -and -not $r.filter -and @($r.paths).Count) {
+            $part = $FILE_PROPERTIES[(MemberName $ast)]
+            $items = @($r.paths | ForEach-Object { ([string]$_).TrimEnd('/', '\') })
+            NamePart $items $part
+            if ($part -eq 'filenamewithoutextension') { NamePart $items 'filename' }      # a folder's BaseName keeps the dot
+            return
+        }
     }
     if (-not $script:Working.Add($ast)) { return $unknown }      # Unres asks here again: do not go round in circles
     try { $r = Finalize (Resolve-Target $ast) } finally { [void]$script:Working.Remove($ast) }
@@ -1815,7 +1870,11 @@ function MemberLines([string]$member, $paths, [string]$filter, $args2) {
         }
         switch -regex ($member) {
             '^delete$' {
-                if ($filter) { $out += "find $(Q $p) -name $(Q $filter) -delete" } else { $out += "rm -rf $(Q $p)" }
+                if ($filter) {
+                    $out += "find $(Q $p) -name $(Q $filter) -delete"
+                    # .Delete($true) takes a folder WITH its files, like Remove-Item -Recurse.
+                    if (@($args2).Count) { $out += "rm -rf $(Words (Entries @{ paths = @($p); filter = $filter }))" }
+                } else { $out += "rm -rf $(Q $p)" }
             }
             '^(moveto|replace)$' {
                 foreach ($d in $ds) { if (IsResolved $d) { $out += "mv $(Q $p) $(Q $d)" } else { Unknown ".${member}() to a destination that cannot be resolved" } }

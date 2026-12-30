@@ -353,3 +353,14 @@ def test_TWIN_a_dollar_in_a_quoted_patch_is_literal(form):
 def test_TWIN_a_variable_in_the_patched_text_is_not_a_file_name():
     body, _ = pp.shell_patch("apply_patch <<EOF\n" + _patch_to("dev/a.sh").replace("<a/>", 'echo "$HOME"') + "\nEOF")
     assert pp.parse_patch(body) == [("add", "dev/a.sh")]
+
+
+@pytest.mark.parametrize("command", [
+    'apply_patch "*** Begin Patch\n  *** Add File: $env:X4_REFERENCE/x.xml\n+<a/>\n*** End Patch"',
+    "apply_patch '*** Begin Patch\n*** Add File: '$X4_REFERENCE'/x.xml\n+<a/>\n*** End Patch'",
+    'apply_patch \'x\'; apply_patch "' + _patch_to("$X4_REFERENCE/x.xml") + '"',
+    'apply_patch "' + _patch_to("%X4_REFERENCE%/x.xml") + '"',
+], ids=["indented header", "quotes closed around the variable", "after a quoted call", "a cmd variable"])
+def test_an_expanded_file_name_cannot_hide_behind_its_spelling(command):
+    with pytest.raises(pp.PatchParseError, match="expands"):
+        pp.shell_patch(command)

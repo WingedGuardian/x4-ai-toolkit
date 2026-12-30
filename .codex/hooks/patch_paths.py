@@ -394,18 +394,19 @@ def _literal_cd(raw: str | None) -> str | None:
 
 
 #: What hands the patch over as the user typed it: a heredoc with a quoted delimiter, or one single-quoted word.
-_LITERAL_PATCH = re.compile(r"""(?:apply_patch|applypatch)\s*(?:<<-?\s*(?:['"]|\\)|')""")
-_FILE_HEADER = re.compile(r"^\*\*\* (?:Add File|Delete File|Update File|Move to): (.*)$", re.MULTILINE)
+#: Judged by the text right before the patch, so an earlier call on the line says nothing about this one.
+_QUOTED_HEREDOC = re.compile(r"""(?:apply_patch|applypatch)\s*<<-?\s*(?:'\w+'|"\w+"|\\\w+)[^\n]*\n\s*\Z""")
+_SINGLE_QUOTED = re.compile(r"(?:apply_patch|applypatch)\s+'\s*\Z")
 
 
 def _refuse_expanded_names(before: str, patch: str) -> None:
     """In `apply_patch <<EOF` and `apply_patch "..."` the shell expands the patch first, so a file named
     `$X4_REFERENCE/x.xml` is not the literal path the guard would judge. Same rule as `_literal_cd`: refused, not guessed.
     `$` elsewhere in the patch is only text."""
-    if _LITERAL_PATCH.search(before):
+    if _QUOTED_HEREDOC.search(before) or (_SINGLE_QUOTED.search(before) and "'" not in patch):
         return
-    for name in _FILE_HEADER.findall(patch):
-        if re.search(r"[$`]", name):
+    for _, name in parse_patch(patch):          # the names as Codex reads them, an indented header included
+        if re.search(r"[$`]|%\w+%", name):
             raise PatchParseError(f"the patch names the file `{name}`, which the shell expands (a variable or a "
                                   "substitution) and the guard cannot; write the literal path, or quote the heredoc word")
 
