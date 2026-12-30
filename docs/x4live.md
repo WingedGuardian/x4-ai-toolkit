@@ -114,7 +114,10 @@ overwrites one:
   and this command reports exit 3.
 - **The pipe is not authenticated.** Any program running as your Windows user can ask the
   helper for a save the same way. The helper itself refuses an occupied slot, so such a
-  request can only fill an empty one.
+  request can only fill an empty one. At the start menu such a program can also have one
+  manual save (`save_001` to `save_010`) loaded, once until the interface reloads (helper
+  version 104 and later, made for [x4run](x4run.md#automatic-save-loading)). It cannot start
+  a new game there.
 
 The save folder is taken from `X4_SAVES`, or from `X4_PROFILE` (its `save` folder), and must
 be the folder of the profile the running game uses: the command cannot tell from the game
@@ -198,6 +201,7 @@ not loaded") until a helper composed with `scripts/prepare_live_helper.py` is in
 That script only returns the files; the toolkit has no command that writes or installs a
 composed helper. In game, so far, only two parts have run: the start-menu save load, and `time.start` /
 `time.stop` (SETA) through `x4run --seta` (three runs, 2026-12-05 and 06); everything else in it is unqualified.
+The shipped helper has the save load on its own, without the rest of this bundle.
 
 Before you compose one, know its limits:
 

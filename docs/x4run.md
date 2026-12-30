@@ -266,9 +266,9 @@ from Steam directly is not affected by any of this: the hooks govern agents only
 
 ## Automatic save loading
 
-**Not available with the helper this toolkit ships.** It needs a fuller helper that `scripts/prepare_live_helper.py` composes
-in memory; no command builds and installs it yet, and the [x4live guide](x4live.md#the-optional-automation-bundle) lists what to know
-before doing it by hand. With the shipped helper, x4run refuses before it starts X4 and says that the startup save-load bundle is missing.
+It needs the toolkit helper, version 104 or later, installed and enabled ([how](x4live.md#installing-the-helper)). With an older
+helper, x4run refuses before it starts X4 and says so. The game runs so far used a larger helper built by hand; the shipped one uses
+the same start-menu code and has only been tested offline.
 
 Use `--mode load-save` with a standard manual slot from `save_001` through
 `save_010`. The game's load menu lists only those ten, so a profile carried over from an older game version
@@ -348,7 +348,7 @@ Otherwise it says `SETA requested, not observed`, or `SETA not started: <why>` (
 that was already on is left alone. Just before the close, x4run stops the SETA it started; closing the game would
 end it anyway. Every step is journaled in `startup-loads/<run>/seta.jsonl`.
 
-Limits: needs the composed automation helper (the startup save-load capability already does). MEASURED
+Limits: needs the larger automation helper, which no command installs; the shipped helper only loads saves. MEASURED
 2026-12-05 (one save): game time went from 1.00 to 5.99 times real time, stayed on through a
 pause and unpause (6.00 after), and the stop turned it off; two runs on 2026-12-06 measured 6.01 and 5.92. The ramp-up time and whether results are the same with
 and without SETA are NOT measured. Do not use a SETA run for combat or balance conclusions until a with/without
