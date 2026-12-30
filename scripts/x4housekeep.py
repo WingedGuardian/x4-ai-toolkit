@@ -62,6 +62,7 @@ from urllib.parse import unquote
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
+import recycle_room
 from x4temp import MARKER as TEMP_RECEIPT, identity as temp_identity, owns_temp
 
 TOOLKIT_ROOT = Path(__file__).resolve().parent.parent
@@ -1226,6 +1227,7 @@ def recycle(paths, *, deadline=None) -> dict:
     if os.name != "nt":
         raise RuntimeError("Recycle Bin removal is implemented for Windows only")
     refused = {p: reason for p in paths if (reason := bin_refusal(p))}
+    refused.update(recycle_room.refusals([p for p in paths if p not in refused]))
     eligible = [p for p in paths if p not in refused]
     if eligible:
         from modding_harness.windows_recycle import recycle as recycle_items
@@ -1875,7 +1877,11 @@ def add_bin_note(cfg, state: Path) -> None:
         note = certainty.recycle_bin_note(cfg)
     except Exception as exc:                          # the note says it; session start must still get its line
         note = "Recycle Bin check failed ({}: {})".format(type(exc).__name__, str(exc)[:200])
-    if not note:
+    try:
+        sense = certainty.storage_sense_note()
+    except Exception as exc:
+        sense = "Storage Sense check failed ({}: {})".format(type(exc).__name__, str(exc)[:200])
+    if not (note or sense):
         return
     head = "[x4 disk] run `python scripts/x4housekeep.py report` -- "
     try:
@@ -1884,7 +1890,7 @@ def add_bin_note(cfg, state: Path) -> None:
         text = ""
     body = text[len(head):] if text.startswith(head) else ""
     try:
-        state.write_bytes(format_note([n for n in (body, note) if n]).encode("utf-8"))
+        state.write_bytes(format_note([n for n in (body, note, sense) if n]).encode("utf-8"))
     except OSError:
         pass  # silent-ok: the note is a convenience; the cached answer reaches the next session that can write it
 
@@ -2096,7 +2102,7 @@ def cleanup_code_sha256():
     d = hashlib.sha256()
     here = Path(__file__).resolve().parent
     for name in ("x4housekeep.py", "housekeep_archive.py", "housekeep_archive_policy.py",
-                 "housekeep_backups.py", "../tools/modding_harness/housekeep_budget.py",
+                 "housekeep_backups.py", "recycle_room.py", "../tools/modding_harness/housekeep_budget.py",
                  "../tools/modding_harness/windows_recycle.py"):
         d.update(name.encode()+b"\0"+(here/name).read_bytes())
     return d.hexdigest()
