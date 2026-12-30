@@ -124,7 +124,8 @@ class SaveLoader:
             with bundle.open("rb") as stream:
                 source = stream.read(16 * 1024 * 1024 + 1)
         except OSError as exc:
-            raise SaveLoadUnavailable("the installed helper has no startup save-load bundle") from exc
+            raise SaveLoadUnavailable("the installed helper has no startup save-load bundle; the helper this toolkit "
+                                      "ships does not include it (docs/x4run.md, Automatic save loading)") from exc
         builds = re.findall(rb'^local BUILD = "([0-9a-f]{64})"\r?$', source, re.M)
         if len(source) > 16 * 1024 * 1024 or len(builds) != 1 or b"X4RUN_STARTMENU_LOAD_V1" not in source:
             raise SaveLoadUnavailable("the installed helper does not declare the startup save-load capability")

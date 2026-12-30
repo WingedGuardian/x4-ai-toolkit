@@ -266,6 +266,10 @@ from Steam directly is not affected by any of this: the hooks govern agents only
 
 ## Automatic save loading
 
+**Not available with the helper this toolkit ships.** It needs a fuller helper that `scripts/prepare_live_helper.py` composes
+in memory; no command builds and installs it yet, and the [x4live guide](x4live.md#the-optional-automation-bundle) lists what to know
+before doing it by hand. With the shipped helper, x4run refuses before it starts X4 and says that the startup save-load bundle is missing.
+
 Use `--mode load-save` with a standard manual slot from `save_001` through
 `save_010`. The game's load menu lists only those ten, so a profile carried over from an older game version
 that still holds `save_011` or higher cannot have that save loaded automatically: copy it into a free manual
@@ -324,7 +328,7 @@ window's hung ("not responding") and minimized flags. The ready line names the r
 A window check that cannot be made is reported as unavailable and decides nothing; a minimized window is reported
 and never restored. Every reading goes to `startup-loads/<run>/liveness.jsonl`. A load after which no world client
 connects at all (the 2026-12-03 20:38 shape) never reaches this check and still fails as `no client connected`.
-UNMEASURED until an approved run: that game time stops while the game is paused, and that the helper keeps
+MEASURED 2026-12-05 and 2026-12-29: game time stops while the game is paused, and the helper keeps
 answering while paused. The rate is reported, never assumed. Normal play should read near 1.0; the game's
 Reduced Game Speed Mode (an accessibility toggle; its speed is `<gamespeed>` in the profile's `config.xml`,
 vanilla default 0.5) would read lower, so the rate is never compared with a fixed value.
@@ -525,5 +529,5 @@ Two more load-save runs with `--seta` on 2026-12-06 also reached a running world
    reach the main menu, check the pipe, close, verify nothing is left; measures the items
    above. No save is loaded. Needs its own approval.
 3. **A full run** (done 2026-12-05, `--mode load-save`): load a named test save, wait for a running world,
-   run `x4live` checks, close. Two passing runs on two profiles. New-game and the other modes are still
+   run `x4live` checks, close. Three passing runs on two profiles, the last on 2026-12-29. New-game and the other modes are still
    unbuilt. Each launch needs its own approval.

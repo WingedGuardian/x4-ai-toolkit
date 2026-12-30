@@ -294,9 +294,11 @@ not a compatibility or functionality verdict. See [equipment coverage and limits
 
 `x4run` is a driver meant to start the game through Steam, let a caller's command run, and
 close the game again, verifying that no `X4.exe` is left. It is tested with a scripted stand-in
-for the process runner. **Only `--mode load-save` has run against the real game end to end** (two passing runs
-on one machine, 2026-12-05: load a named save, confirm the world runs, run a check, close with the world loaded).
-Menu-only ran once, with an earlier version. `--mode new-game` and the terminate fallback have never run, so treat their results as unverified. Every launch needs
+for the process runner. **Only `--mode load-save` has run against the real game end to end** (three passing runs
+on one machine, the last on 2026-12-29: load a named save, confirm the world runs, run a check, close with the world loaded).
+**It does not work with the helper this toolkit ships:** those runs used a fuller helper built by hand, and there is no command
+yet that builds and installs it. With the shipped helper, `--mode load-save` refuses before X4 starts. `x4run play`, which starts X4 for you to
+play, needs no helper. Menu-only ran once, with an earlier version. `--mode new-game` and the terminate fallback have never run, so treat their results as unverified. Every launch needs
 the user's approval of that specific run (one rerun after a fast, harmless failure whose cause is fixed is covered by it); the driver records the approval but cannot grant it. See
 [the x4run guide](https://github.com/WingedGuardian/x4-ai-toolkit/blob/master/docs/x4run.md) for the commands, exit codes, recovery steps and what is
 measured versus unmeasured.
