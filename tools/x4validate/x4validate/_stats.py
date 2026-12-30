@@ -75,6 +75,7 @@ def effective_wares(ext_dir: Path | None, config: _merge.Config,
                     exclude: Path | None = None, scope: str = "installed",
                     patch_time: bool = False,
                     notes: list[str] | None = None,
+                    unread: list[str] | None = None,
                     ) -> "tuple[dict[str, Ware], etree._Element | None]":
     """Every ware in the effective tree = base + DLC + the *scope* mods (load order).
 
@@ -83,6 +84,8 @@ def effective_wares(ext_dir: Path | None, config: _merge.Config,
     whether or not it is installed): only mods loading BEFORE it are merged. That is
     the tree the engine applies its ops to, and the one its selectors must resolve
     against (AUDIT-2026-09-24 AN-7).
+
+    *unread* receives each file that could not be read into the tree: its wares are missing.
 
     Returns the TREE as well, because `candidate_wares` needs something to resolve a
     `sel=` against.
@@ -160,8 +163,11 @@ def effective_wares(ext_dir: Path | None, config: _merge.Config,
     by_folder = {m["folder"]: Path(m["path"]) for m in mods}
     overlays = [by_folder[f] for f in order if f in by_folder]
     # index_roots: the one resolver's rule (F383) for every reader; inert for a library file.
-    tree = _merge.build_effective("libraries/wares.xml", config, extra_overlays=overlays,
-                                  index_roots=overlays).tree
+    merged = _merge.build_effective("libraries/wares.xml", config, extra_overlays=overlays,
+                                    index_roots=overlays)
+    tree = merged.tree
+    if unread is not None:
+        unread.extend(lost for lost in merged.skipped if lost not in unread)
     out: dict[str, Ware] = {}
     if tree is not None:
         for el in tree.findall("ware"):
@@ -638,12 +644,13 @@ def main(argv: list[str] | None = None) -> int:
     _input.require_mod_dir(candidate, "candidate mod folder")
     # The comparison POOL is everything installed; the tree the candidate's
     # selectors resolve against must NOT contain the candidate.
-    eff, _ = effective_wares(ext_dir, config)                       # pool: installed
+    unread: list[str] = []
+    eff, _ = effective_wares(ext_dir, config, unread=unread)        # pool: installed
     notes: list[str] = []
     _, eff_tree = effective_wares(ext_dir, config, exclude=candidate,
                                   scope="active",
                                   patch_time=True,   # resolution: active, as of its position
-                                  notes=notes)
+                                  notes=notes, unread=unread)
     for n in notes:
         print(n, file=sys.stderr)
     # COULD-NOT-CHECK IS rc 2, NEVER A CONFIDENT ZERO AND NEVER A TRACEBACK.
@@ -674,4 +681,10 @@ def main(argv: list[str] | None = None) -> int:
               file=sys.stderr)
         return 2
     print(render_wares(compare_wares(cand, eff), rows, gone))
+    if unread:
+        print(f"\nINCOMPLETE: {len(unread)} file(s) could not be read, so their wares are missing from the peers above "
+              "and a change to one of them is not shown. Exit 3.")
+        for lost in unread:
+            print(f"  {lost}")
+        return 3
     return 0
