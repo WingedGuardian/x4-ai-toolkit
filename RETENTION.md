@@ -296,8 +296,8 @@ command: under a second as a rule, about a minute after a restart with 170,000 f
 session-start sweep reads slowly on purpose, so there it takes minutes, only when that sweep has something
 to recycle; a housekeep command started meanwhile waits for it. Two commands running at once each check the room alone, so together they can still pass the maximum.
 
-The session note also says when Windows' Storage Sense empties the Bin after a number of days:
-anything recycled is then kept only that long.
+When the session note warns about a large Bin, it also says if Windows' Storage Sense empties it after
+a number of days: anything recycled is then kept only that long.
 
 Within that room, Windows decides whether to accept each item. Housekeep verifies the returned
 payload and reports refusals individually.

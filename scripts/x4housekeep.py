@@ -1402,9 +1402,10 @@ def compress(action) -> Path:
         with gzip.open(gz, "rb") as f:
             for b in iter(lambda: f.read(1 << 20), b""):
                 d.update(b)
-    except (OSError, EOFError, zlib.error):
+    except (OSError, EOFError, zlib.error) as exc:
         if not leftover:
             raise
+        raise OSError("{} already exists and is not a copy of this log ({})".format(gz.name, exc)) from exc
     if leftover and d.hexdigest() != action["hash"]:
         raise OSError("{} already exists and is not a copy of this log".format(gz.name))
     if d.hexdigest() != action["hash"] or blake(src) != action["hash"]:

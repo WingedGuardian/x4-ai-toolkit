@@ -2350,7 +2350,7 @@ def _name_clashes(mods: list[dict], rank: dict[str, int],
         # A file that was read but is not XML is not reported: the game cannot load it either, so it hides no clash.
         for u in unread if report is not None else ():
             what = f"{folder} at {u.vpath}"
-            if u.unread and all(s.what != what for s in report.skipped):
+            if (u.unread or u.folder) and all(s.what != what for s in report.skipped):
                 report.skip(what, f"{u.why}; the macro names it defines took no part in NAME-CLASH", degraded=True)
 
     ordered = sorted(folder_to_path, key=lambda f: rank.get(f, len(rank)))

@@ -97,7 +97,7 @@ def test_the_cap_is_read_in_megabytes_from_the_volumes_bin_settings():
         return 97434
 
     assert room.bin_cap_bytes("{c0817606-0000}", read=read) == 97434 * 1024 * 1024
-    assert reads[1:] == [(r"Software\Microsoft\Windows\CurrentVersion\Explorer\BitBucket\Volume\{c0817606-0000}",
+    assert reads[-1:] == [(r"Software\Microsoft\Windows\CurrentVersion\Explorer\BitBucket\Volume\{c0817606-0000}",
                       "MaxCapacity")]
 
 
@@ -279,9 +279,20 @@ def test_asking_without_sending_reserves_nothing():
     assert set(room.refusals(["b"], **ask)) == {"b"}
 
 
-def test_a_bin_that_is_turned_off_takes_nothing():
-    with pytest.raises(OSError, match="turned off"):
-        room.bin_cap_bytes("{x}", read=lambda key, name: 1 if name == "NukeOnDelete" else 97434)
+@pytest.mark.parametrize("switch", ["NukeOnDelete", "NoRecycleFiles"])
+def test_a_bin_that_is_turned_off_takes_nothing_and_is_not_to_be_emptied(switch):
+    why = room.refusals(["a"], volume_of=lambda p: C, policy_of=lambda r: None, used_of=lambda r: 0, size_of=lambda p: 1,
+                        cap_of=lambda g: room.bin_cap_bytes(g, read=lambda key, name: 1 if name == switch else 97434))["a"]
+    assert "off" in why and "permanently" in why and "Empty" not in why
+
+
+def test_on_windows_the_bin_is_measured_by_its_verbatim_path(tmp_path, monkeypatch):
+    """A path that fitted where the file was can pass 260 characters inside the Bin."""
+    (tmp_path / "$Recycle.Bin" / "S-1-5-21-long").mkdir(parents=True)
+    asked = []
+    monkeypatch.setattr(room, "tree_bytes", lambda p, **kw: asked.append(p) or 0)
+    room.bin_used_bytes(str(tmp_path), sid="S-1-5-21-long")
+    assert asked[0].startswith("\\\\?\\") == (os.name == "nt")
 
 
 def test_the_session_note_names_storage_sense_only_beside_a_bin_warning(tmp_path, monkeypatch):
@@ -319,6 +330,12 @@ def test_snapshots_and_screenshots_ask_the_same_check(monkeypatch):
 
 @pytest.mark.skipif(os.name != "nt", reason="Windows recycler")
 def test_a_replaced_snapshot_or_screenshot_folder_that_does_not_fit_stays(tmp_path, monkeypatch):
+    import ctypes
+
+    class Shell:
+        def SHFileOperationW(self, _op):
+            raise AssertionError("handed to Windows")
+    monkeypatch.setattr(ctypes.windll, "shell32", Shell(), raising=False)      # a regression must not recycle this folder
     kept = tmp_path / "kept"
     kept.mkdir()
     monkeypatch.setattr(_inputs, "_bin_room", lambda paths: {p: "left in place: the Recycle Bin is full" for p in paths})

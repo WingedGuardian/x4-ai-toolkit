@@ -11,7 +11,7 @@ from pathlib import Path
 
 import pytest
 
-from x4validate import _check, _compat, _diffcli, _merge, _stats
+from x4validate import _check, _compat, _diffcli, _merge, _scan, _stats
 
 DAMAGE = pytest.mark.parametrize("damage", ["damaged checksum", "wrong checksum", "damaged size"])
 WARES = "libraries/wares.xml"
@@ -143,6 +143,32 @@ def test_x4compat_names_a_macro_file_it_could_not_read_instead_of_no_name_clash(
         assert "NAME-CLASH" in out and "NOT ANALYSED" not in out, out
     else:
         assert rc == 3 and "NOT ANALYSED" in out and second in out, out
+
+
+def test_x4compat_names_a_macro_file_two_mods_share_once(tmp_path, monkeypatch, capsys):
+    ext, shared = tmp_path / "extensions", "assets/x/macros/dup_macro.xml"
+    _w(tmp_path / "reference" / WARES, "<wares/>")
+    _pack(ext / "aaa", {shared: _macro("dup_macro")})
+    _pack(ext / "bbb", {shared: _macro("dup_macro")}, shared, "wrong checksum")
+    _, out = _compat_run(tmp_path, monkeypatch, capsys, ext)
+    assert out.count(f"!! bbb at {shared}") == 1, out
+
+
+def test_x4compat_names_a_macro_folder_it_could_not_list(tmp_path, monkeypatch, capsys):
+    ext = tmp_path / "extensions"
+    _w(tmp_path / "reference" / WARES, "<wares/>")
+    for mod in "aaa", "bbb":
+        _pack(ext / mod, {f"assets/{mod}/macros/dup_macro.xml": _macro("dup_macro")})
+    denied = _scan.Unreadable("assets/bbb/macros", "access denied", folder=True, mod="bbb")
+    real = _scan.iter_mod_xml
+
+    def iter_mod_xml(mod_dir, predicate=None, unreadable=None):
+        if Path(mod_dir).name == "bbb" and unreadable is not None:
+            unreadable.append(denied)
+        return real(mod_dir, predicate, unreadable)
+    monkeypatch.setattr(_scan, "iter_mod_xml", iter_mod_xml)
+    rc, out = _compat_run(tmp_path, monkeypatch, capsys, ext)
+    assert rc == 3 and "bbb at assets/bbb/macros" in out, out
 
 
 def test_x4compat_does_not_report_a_macro_file_the_game_cannot_load_either(tmp_path, monkeypatch, capsys):

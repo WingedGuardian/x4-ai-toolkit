@@ -17,6 +17,7 @@ REPARSE_POINT = 0x400
 # there for a while, so a recycle that would push them out does not happen: the batch stays where it is and the user
 # gets the numbers (user ruling 2026-12-21). Anything that cannot be read also leaves the batch in place.
 BIN_SETTINGS = r"Software\Microsoft\Windows\CurrentVersion\Explorer\BitBucket\Volume"
+BIN_POLICY = r"Software\Microsoft\Windows\CurrentVersion\Policies\Explorer"
 #: Bytes this process already handed to each drive's Bin, so that the Bin is measured once per process. With 172,000 files
 #: in it the first measurement after a restart took 54 s, later ones 0.7 s (2026-12-29). A batch counts as sent once it
 #: fits, even if Windows then refuses it: that errs toward leaving files in place.
@@ -26,6 +27,10 @@ _MEASURED = {}
 # Windows stores a file in whole clusters; 4 KiB is the NTFS default. Counting each file rounded up to it keeps many
 # small files from being undercounted against the Bin's maximum. A drive with larger clusters is still undercounted a little.
 CLUSTER = 4096
+
+
+class BinTurnedOff(OSError):
+    """Windows would delete permanently here; emptying the Bin does not help."""
 
 
 def refusals(paths, *, sending=True, volume_of=None, cap_of=None, policy_of=None, used_of=None, size_of=None) -> dict:
@@ -53,6 +58,9 @@ def refusals(paths, *, sending=True, volume_of=None, cap_of=None, policy_of=None
             if policy is not None:
                 cap = min(cap, policy)
             used = used_of(root) + _SENT.get(guid, 0)
+        except BinTurnedOff as exc:
+            refused.update(dict.fromkeys(batch, "left in place: {}".format(exc)))
+            continue
         except (OSError, ValueError) as exc:
             why = ("left in place: could not check the room in the Recycle Bin on {} ({}), and a full Bin permanently "
                    "deletes its oldest items. Emptying the Recycle Bin usually clears this; then run it again".format(root, exc))
@@ -115,7 +123,9 @@ def bin_cap_bytes(guid, *, read=None) -> int | None:
     recorded, as on a drive whose Bin was never opened or configured."""
     read = read or _registry_value
     if read(BIN_SETTINGS + "\\" + guid, "NukeOnDelete") == 1:
-        raise OSError("the Recycle Bin is turned off on this drive, so Windows would delete permanently")
+        raise BinTurnedOff("the Recycle Bin is turned off on this drive, so Windows would delete permanently")
+    if read(BIN_POLICY, "NoRecycleFiles") == 1:
+        raise BinTurnedOff("a policy turns the Recycle Bin off, so Windows would delete permanently")
     value = read(BIN_SETTINGS + "\\" + guid, "MaxCapacity")
     if value is None:
         return None
@@ -130,8 +140,6 @@ def default_cap_bytes(root, *, total_of=None) -> int:
     leave more in place."""
     return (total_of or (lambda r: shutil.disk_usage(r).total))(root) // 20
 
-
-BIN_POLICY = r"Software\Microsoft\Windows\CurrentVersion\Policies\Explorer"
 
 
 def _policy_percent():

@@ -682,6 +682,17 @@ def test_a_compressed_log_whose_original_the_bin_refused_is_finished_by_the_next
     assert gz.read_bytes() == before and log.is_file()
 
 
+@pytest.mark.parametrize("damage", [lambda b: b[:-4], lambda b: b[:-8] + bytes(8)], ids=["cut trailer", "wrong checksum"])
+def test_a_leftover_gz_with_a_damaged_end_is_no_copy_even_when_every_block_was_read(tmp_path, damage):
+    import gzip
+    log = write(tmp_path / "x.log", blob("log", 1 << 20))          # one whole read block, so the error comes after the data
+    gz = tmp_path / "x.log.gz"
+    gz.write_bytes(damage(gzip.compress(log.read_bytes())))
+    with pytest.raises(OSError, match="not a copy"):
+        hk.compress({"path": str(log), "hash": hk.blake(log)})
+    assert log.is_file() and gz.is_file()
+
+
 def test_a_launch_folder_holding_a_backup_is_never_recycled_or_gzipped(tree):
     old = "launch-20200101-000000"
     write(tree / "launches" / old / "backups" / "x.log", blob("bk", 100_000))
