@@ -492,6 +492,7 @@ def exercise_run_save_loader(tmp_path, monkeypatch, world_state):
     game = tmp_path / "game"
     bundle = game / "extensions/x4_toolkit_helper/ui/live_automation_bundle.lua"
     bundle.parent.mkdir(parents=True)
+    (bundle.parents[1] / "ui.xml").write_text('<addon><file name="ui/live_automation_bundle.lua"/></addon>', encoding="ascii")
     installed = "c" * 64 if world_state == "wrong-build" else BUILD      # the helper answers from another build
     bundle.write_text(f'local BUILD = "{installed}"\nlocal REVISION = "{"d" * 64}"\n-- X4RUN_STARTMENU_LOAD_V1\n',
                       encoding="ascii")
