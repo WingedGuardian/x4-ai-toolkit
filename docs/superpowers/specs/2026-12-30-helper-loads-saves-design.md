@@ -15,7 +15,8 @@ helper every user already installs.
 
 ## Not goals
 
-- Starting a new game, in-world loading, game speed, menus, orders, camera, teleporting. They stay in the larger bundle.
+- Starting a new game: planned for 4.6 (owner, 2026-12-30), because x4run does not drive it yet and it has never run.
+- In-world loading, game speed, menus, orders, camera, teleporting. They stay in the larger bundle.
 - A command that installs chosen parts of that bundle (planned for 4.6).
 
 It has failed if the shipped helper can do anything in a world that it cannot do today, or if it answers a dialog.
