@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **`x4run run --mode load-save` works with the helper this toolkit ships (helper version 104).** It needed a larger helper built by hand. The shipped helper can now load one manual save (`save_001` to `save_010`), only at the start menu and once until the interface reloads; it cannot start a new game. Like every helper command it answers any program of your Windows user. x4run refuses before it starts X4 when the helper is too old, or when the helper or Mod Support APIs is switched off. Tested offline; not yet run in the game with this helper.
+
 ## v4.4.1 — 2026-12-30
 
 - **Updating.** From 4.4.0 nothing extra is asked. From 4.3.x, Codex users must re-review the hooks once with `/hooks`, and the old updater asks about seven skill files that nobody edited: choose `candidate` unless you edited them. If an installer says that the old `.venv` could not be recycled, close every program that runs Python tools, also ones outside this folder, and run it again; no toolkit file was changed.
