@@ -763,7 +763,7 @@ def start(game_root: Path, approval: Approval | None, store: StateStore, *,
     own_exe = Path(game_root) / _GAME_EXE
     private = approval.desktop == _x4rundesktop.BACKGROUND
     if private:     # Steam would open the game on its own desktop, the user's; the running client still serves it
-        argv = [str(own_exe), *argv[3:]]
+        argv = [str(own_exe), *_x4rundesktop.GAME_OPTIONS, *argv[3:]]
 
     refuse_running_game(run, sleep)
     # No X4.exe runs: a finished `x4run play` session's leftover record can go (user decision

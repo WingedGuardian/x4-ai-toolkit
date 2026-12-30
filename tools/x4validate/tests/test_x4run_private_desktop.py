@@ -133,6 +133,8 @@ def test_only_a_private_run_starts_the_game_itself_and_with_its_steam_id(tmp_pat
     argv, kw = request[0]
     if own:
         assert argv[0].endswith("X4.exe") and "-applaunch" not in argv
+        # Steam's launch options do not reach a game it did not start: without these there is no log of the run
+        assert argv[1:] == ["-debug", "all", "-logfile", "debug.txt", "-skipintro"]
         assert kw["env"]["SteamAppId"] == kw["env"]["SteamGameId"] == argv_appid() and kw["cwd"] == str(GAME_ROOT)
     else:
         assert argv[0].lower().endswith("steam.exe") and argv[1:3] == ["-applaunch", argv_appid()]

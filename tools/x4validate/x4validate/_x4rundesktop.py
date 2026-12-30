@@ -22,6 +22,9 @@ ENV = "X4RUN_PRIVATE_DESKTOP"
 #: In the x4run state folder: the desktop of the last such run, so `x4run stop` can reach the game's window.
 NAME_FILE = "private-desktop.txt"
 WM_CLOSE = 0x10
+#: The launch options in Steam's settings do not apply to a game that Steam did not start (measured 2026-12-30: X4 wrote no
+#: log and played its intro), so the ones a test needs are given here. The log is the profile's usual debug.txt.
+GAME_OPTIONS = ("-debug", "all", "-logfile", "debug.txt", "-skipintro")
 
 
 class DesktopUnavailable(ValueError):
