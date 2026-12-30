@@ -11758,6 +11758,12 @@ class TestX4StartsOnlyThroughTheQueue(unittest.TestCase):
             with self.subTest(text=text):
                 self.assertTrue(H.x4_game_launch(text))
 
+    def test_only_a_hash_at_the_start_of_a_word_starts_a_comment(self):
+        for text, kept in (("echo ${#x}; ls", "echo ${#x}; ls"), ("curl a/#x; b", "curl a/#x; b"),
+                           ("ls # x\nb", "ls \nb"), ("ls;# x", "ls;")):
+            with self.subTest(text=text):
+                self.assertEqual(H._x4_drop_comments(text), kept)
+
     def test_a_comment_after_a_read_only_command_is_no_launch(self):
         for text in ("ls # don't", "git status # don't care\nls -la ./X4.exe", "wc -l <<< 'X4'\ntasklist"):
             with self.subTest(text=text):
