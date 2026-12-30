@@ -1729,6 +1729,7 @@ function Recycle-BeforeCopy($dest) {
     Write-Host '  No toolkit file has been copied, so this folder is still the old version. A changed CLAUDE.md, AGENTS.md or' -ForegroundColor Red
     Write-Host '  KNOWLEDGEBASE.md may already be kept under the name given above. Another program may have a file open: close' -ForegroundColor Red
     Write-Host '  editors, terminals and agents that use this folder, then run the same command again. That is safe.' -ForegroundColor Red
+    Write-Host '  If the reason names the Recycle Bin, empty it first.' -ForegroundColor Red
     exit 1
   }
 }

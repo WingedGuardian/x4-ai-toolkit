@@ -1392,14 +1392,21 @@ def link(action, expected_canonical_links=1):
 def compress(action) -> Path:
     src = Path(action["path"])
     gz = src.with_name(src.name + ".gz")
-    if gz.exists():
-        raise OSError("{} already exists".format(gz.name))
-    with open(src, "rb") as fi, gzip.open(gz, "wb", compresslevel=6) as fo:
-        shutil.copyfileobj(fi, fo, 1 << 20)
+    # Left by an earlier run whose original the Recycle Bin did not take: the check below proves it is this log's copy.
+    leftover = gz.exists()
+    if not leftover:
+        with open(src, "rb") as fi, gzip.open(gz, "wb", compresslevel=6) as fo:
+            shutil.copyfileobj(fi, fo, 1 << 20)
     d = hashlib.blake2b(digest_size=16)
-    with gzip.open(gz, "rb") as f:
-        for b in iter(lambda: f.read(1 << 20), b""):
-            d.update(b)
+    try:
+        with gzip.open(gz, "rb") as f:
+            for b in iter(lambda: f.read(1 << 20), b""):
+                d.update(b)
+    except (OSError, EOFError, zlib.error):
+        if not leftover:
+            raise
+    if leftover and d.hexdigest() != action["hash"]:
+        raise OSError("{} already exists and is not a copy of this log".format(gz.name))
     if d.hexdigest() != action["hash"] or blake(src) != action["hash"]:
         recycle([gz])                                             # our own bad output -- still the bin, never a delete
         raise OSError("gzip round trip does not reproduce the original")
@@ -1877,12 +1884,12 @@ def add_bin_note(cfg, state: Path) -> None:
         note = certainty.recycle_bin_note(cfg)
     except Exception as exc:                          # the note says it; session start must still get its line
         note = "Recycle Bin check failed ({}: {})".format(type(exc).__name__, str(exc)[:200])
+    if not note:
+        return
     try:
-        sense = certainty.storage_sense_note()
+        sense = certainty.storage_sense_note()        # only beside a warning: alone it would repeat at every session
     except Exception as exc:
         sense = "Storage Sense check failed ({}: {})".format(type(exc).__name__, str(exc)[:200])
-    if not (note or sense):
-        return
     head = "[x4 disk] run `python scripts/x4housekeep.py report` -- "
     try:
         text = state.read_text(encoding="utf-8").rstrip("\n")

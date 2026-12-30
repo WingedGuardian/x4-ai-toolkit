@@ -411,6 +411,7 @@ recycle_before_copy() {   # DEST
   echo "  No toolkit file has been copied, so this folder is still the old version. A changed CLAUDE.md, AGENTS.md or" >&2
   echo "  KNOWLEDGEBASE.md may already be kept under the name given above. Another program may have a file open: close" >&2
   echo "  editors, terminals and agents that use this folder, then run the same command again. That is safe." >&2
+  echo "  If the reason names the Recycle Bin, empty it first." >&2
   return 1
 }
 

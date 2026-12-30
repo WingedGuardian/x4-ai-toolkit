@@ -23,6 +23,7 @@ _REAL_RECYCLE = hk.recycle      # captured at import, before the suite's fixture
 @pytest.fixture(autouse=True)
 def nothing_sent_yet(monkeypatch):
     monkeypatch.setattr(room, "_SENT", {})
+    monkeypatch.setattr(room, "_MEASURED", {})
 
 
 GIB = 1024 ** 3
@@ -96,14 +97,14 @@ def test_the_cap_is_read_in_megabytes_from_the_volumes_bin_settings():
         return 97434
 
     assert room.bin_cap_bytes("{c0817606-0000}", read=read) == 97434 * 1024 * 1024
-    assert reads == [(r"Software\Microsoft\Windows\CurrentVersion\Explorer\BitBucket\Volume\{c0817606-0000}",
+    assert reads[1:] == [(r"Software\Microsoft\Windows\CurrentVersion\Explorer\BitBucket\Volume\{c0817606-0000}",
                       "MaxCapacity")]
 
 
 @pytest.mark.parametrize("written", ["97434", -1, True])
 def test_a_maximum_that_is_no_size_is_an_error_never_an_unlimited_bin(written):
     with pytest.raises(OSError, match="maximum size"):
-        room.bin_cap_bytes("{x}", read=lambda key, name: written)
+        room.bin_cap_bytes("{x}", read=lambda key, name: written if name == "MaxCapacity" else None)
 
 
 def test_a_drive_whose_bin_was_never_configured_gets_five_percent_of_the_drive(monkeypatch):
@@ -230,10 +231,74 @@ def test_a_batch_left_in_place_is_not_counted_as_sent():
 def test_the_bin_is_measured_once_however_many_batches_are_sent(tmp_path, monkeypatch):
     (tmp_path / "$Recycle.Bin" / "S-1-5-21-once").mkdir(parents=True)
     walks = []
-    monkeypatch.setattr(room, "tree_bytes", lambda p: walks.append(p) or 0)
+    monkeypatch.setattr(room, "tree_bytes", lambda p, **kw: walks.append(p) or 0)
     for _ in range(3):
         room.bin_used_bytes(str(tmp_path), sid="S-1-5-21-once")
     assert len(walks) == 1
+
+
+def test_a_bin_that_cannot_be_measured_is_tried_once_and_the_message_says_what_helps(tmp_path, monkeypatch):
+    (tmp_path / "$Recycle.Bin" / "S-1-5-21-denied").mkdir(parents=True)
+    walks = []
+
+    def denied(p, **kw):
+        walks.append(p)
+        raise PermissionError("access denied")
+    monkeypatch.setattr(room, "tree_bytes", denied)
+    for _ in range(3):
+        why = room.refusals(["a"], volume_of=lambda p: C, cap_of=lambda g: GIB, policy_of=lambda r: None, size_of=lambda p: 1,
+                            used_of=lambda r: room.bin_used_bytes(str(tmp_path), sid="S-1-5-21-denied"))["a"]
+    assert len(walks) == 1 and "access denied" in why and "Emptying the Recycle Bin" in why
+
+
+def test_an_item_that_leaves_the_bin_while_it_is_measured_counts_as_nothing(tmp_path, monkeypatch):
+    (tmp_path / "gone").mkdir()
+    (tmp_path / "f").write_bytes(b"x")
+    real = os.scandir
+
+    def scandir(p):
+        if str(p).endswith("gone"):
+            raise FileNotFoundError(p)
+        return real(p)
+    monkeypatch.setattr(room.os, "scandir", scandir)
+    assert room.tree_bytes(str(tmp_path), vanished_ok=True) == room.CLUSTER
+    with pytest.raises(FileNotFoundError):
+        room.tree_bytes(str(tmp_path))
+
+
+def test_one_drive_spelled_two_ways_is_one_bin():
+    refused = check(["a", "b"], volumes={"a": C, "b": ("{c-guid}", "c:\\")}, caps={"{c-guid}": 100 * GIB},
+                    used={"C:\\": 50 * GIB, "c:\\": 50 * GIB}, sizes={"a": 30 * GIB, "b": 30 * GIB})
+    assert set(refused) == {"a", "b"}
+
+
+def test_asking_without_sending_reserves_nothing():
+    ask = dict(volume_of=lambda p: C, cap_of=lambda g: 10 * GIB, policy_of=lambda r: None, used_of=lambda r: 0, size_of=lambda p: 6 * GIB)
+    assert room.refusals(["a"], sending=False, **ask) == {}
+    assert room.refusals(["a"], **ask) == {}
+    assert set(room.refusals(["b"], **ask)) == {"b"}
+
+
+def test_a_bin_that_is_turned_off_takes_nothing():
+    with pytest.raises(OSError, match="turned off"):
+        room.bin_cap_bytes("{x}", read=lambda key, name: 1 if name == "NukeOnDelete" else 97434)
+
+
+def test_the_session_note_names_storage_sense_only_beside_a_bin_warning(tmp_path, monkeypatch):
+    monkeypatch.setattr(hk.certainty, "storage_sense_note", lambda: "Storage Sense empties it after 30 days")
+    note = tmp_path / "note.txt"
+    for warning, said in ("", False), ("Recycle Bin is 49.7 GiB", True):
+        monkeypatch.setattr(hk.certainty, "recycle_bin_note", lambda cfg, warning=warning: warning)
+        hk.add_bin_note({}, note)
+        assert (note.is_file() and "Storage Sense" in note.read_text(encoding="utf-8")) == said
+
+
+def test_the_cleanup_version_covers_the_room_check(monkeypatch):
+    read = []
+    real = Path.read_bytes
+    monkeypatch.setattr(Path, "read_bytes", lambda self: read.append(self.name) or real(self))
+    hk.cleanup_code_sha256()
+    assert "recycle_room.py" in read
 
 
 @pytest.mark.skipif(os.name != "nt", reason="Windows recycler")

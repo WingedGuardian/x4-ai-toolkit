@@ -612,7 +612,7 @@ def _analyze_vpath(
     config = _owner_aware_config(vpath, folder_to_path, config)   # idempotent
     base = _base_result(vpath, folder_to_path, config)
     base_tree = base.tree
-    for lost in base.skipped:       # a target that file supplies matches nothing below, so its collision is not seen
+    for lost in base.skipped if report is not None else ():     # a target that file supplies matches nothing below, so its collision is not seen
         report.skip(vpath, f"the base+DLC tree is incomplete: {lost}", degraded=True)
     is_union = vpath.lower().startswith(UNION_DIRS)
     at = per_mod_vpath or {}
@@ -2347,9 +2347,11 @@ def _name_clashes(mods: list[dict], rank: dict[str, int],
         unread: list[_scan.Unreadable] = []
         for name, vpath, root, idx in _macro_def_entries(Path(m["path"]), unread):
             defs[name][folder].append((vpath, root, idx))
+        # A file that was read but is not XML is not reported: the game cannot load it either, so it hides no clash.
         for u in unread if report is not None else ():
-            report.skip(f"{folder} at {u.vpath}", f"{u.why}; the macro names it defines took no part in NAME-CLASH",
-                        degraded=True)
+            what = f"{folder} at {u.vpath}"
+            if u.unread and all(s.what != what for s in report.skipped):
+                report.skip(what, f"{u.why}; the macro names it defines took no part in NAME-CLASH", degraded=True)
 
     ordered = sorted(folder_to_path, key=lambda f: rank.get(f, len(rank)))
     verdicts: dict[tuple[str, str], dict[int, tuple[str, str]]] = {}

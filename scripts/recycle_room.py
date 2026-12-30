@@ -8,7 +8,6 @@ from __future__ import annotations
 import os
 import shutil
 import stat
-from functools import lru_cache
 
 GIB = 1024 ** 3
 REPARSE_POINT = 0x400
@@ -22,35 +21,41 @@ BIN_SETTINGS = r"Software\Microsoft\Windows\CurrentVersion\Explorer\BitBucket\Vo
 #: in it the first measurement after a restart took 54 s, later ones 0.7 s (2026-12-29). A batch counts as sent once it
 #: fits, even if Windows then refuses it: that errs toward leaving files in place.
 _SENT = {}
+#: {folder of a Bin: its size in bytes, or the OSError that measuring it gave}
+_MEASURED = {}
 # Windows stores a file in whole clusters; 4 KiB is the NTFS default. Counting each file rounded up to it keeps many
-# small files from being undercounted against the Bin's maximum (the error then only holds more, never less).
+# small files from being undercounted against the Bin's maximum. A drive with larger clusters is still undercounted a little.
 CLUSTER = 4096
 
 
-def refusals(paths, *, volume_of=None, cap_of=None, policy_of=None, used_of=None, size_of=None) -> dict:
-    """{path: why it was left in place} for every path whose drive's Bin would pass its maximum size."""
+def refusals(paths, *, sending=True, volume_of=None, cap_of=None, policy_of=None, used_of=None, size_of=None) -> dict:
+    """{path: why it was left in place} for every path whose drive's Bin would pass its maximum size. The caller then
+    recycles the others; `sending=False` only asks."""
     volume_of = volume_of or _bin_volume
     cap_of = cap_of or bin_cap_bytes
     policy_of = policy_of or policy_cap_bytes
     used_of = used_of or bin_used_bytes
     size_of = size_of or tree_bytes
-    refused, drives = {}, {}
+    refused, drives, roots = {}, {}, {}
     for p in paths:
         try:
-            drives.setdefault(volume_of(p), []).append(p)
+            guid, root = volume_of(p)       # one volume can be spelled two ways (c:, C:, a mount folder): the GUID is the key
+            drives.setdefault(guid, []).append(p)
+            roots.setdefault(guid, root)
         except (OSError, ValueError) as exc:
             refused[p] = "left in place: could not tell which drive's Recycle Bin it would go to ({})".format(exc)
-    for (guid, root), batch in drives.items():
+    for guid, batch in drives.items():
+        root = roots[guid]
         try:
             policy, cap = policy_of(root), cap_of(guid)
             if cap is None:                  # a Group Policy size may leave the per-drive setting unwritten
                 cap = policy if policy is not None else default_cap_bytes(root)
             if policy is not None:
                 cap = min(cap, policy)
-            used = used_of(root) + _SENT.get(root, 0)
+            used = used_of(root) + _SENT.get(guid, 0)
         except (OSError, ValueError) as exc:
             why = ("left in place: could not check the room in the Recycle Bin on {} ({}), and a full Bin permanently "
-                   "deletes its oldest items".format(root, exc))
+                   "deletes its oldest items. Emptying the Recycle Bin usually clears this; then run it again".format(root, exc))
             refused.update(dict.fromkeys(batch, why))
             continue
         sizes = {}
@@ -72,7 +77,7 @@ def refusals(paths, *, volume_of=None, cap_of=None, policy_of=None, used_of=None
                    "again".format(root, used / GIB, cap / GIB, size / GIB))
             refused.update(dict.fromkeys(sizes, why))
         else:
-            _SENT[root] = _SENT.get(root, 0) + size
+            _SENT[guid] = _SENT.get(guid, 0) + (size if sending else 0)
     return refused
 
 
@@ -108,7 +113,10 @@ def _registry_value(key, name):
 def bin_cap_bytes(guid, *, read=None) -> int | None:
     """The maximum size, in bytes, the user set (or Windows chose) for the Bin on that volume; None when none is
     recorded, as on a drive whose Bin was never opened or configured."""
-    value = (read or _registry_value)(BIN_SETTINGS + "\\" + guid, "MaxCapacity")
+    read = read or _registry_value
+    if read(BIN_SETTINGS + "\\" + guid, "NukeOnDelete") == 1:
+        raise OSError("the Recycle Bin is turned off on this drive, so Windows would delete permanently")
+    value = read(BIN_SETTINGS + "\\" + guid, "MaxCapacity")
     if value is None:
         return None
     if isinstance(value, bool) or not isinstance(value, int) or value < 0:
@@ -182,29 +190,48 @@ def _user_sid() -> str:
         kernel.CloseHandle(token)
 
 
-@lru_cache(maxsize=None)
 def bin_used_bytes(root, *, sid=None) -> int:
     """Bytes in the current user's Bin on that drive, added up from its folder. Windows' own total
-    (SHQueryRecycleBinW) reads every Bin record, which takes minutes with a large Bin. This walk also counts the Bin's small per-item record files, so it errs high, toward leaving a batch in place."""
+    (SHQueryRecycleBinW) reads every Bin record, which takes minutes with a large Bin. This walk also counts
+    the Bin's small per-item record files, so it errs high, toward leaving a batch in place. Measured once per process, a
+    failure included."""
     if sid is None and os.environ.get("PYTEST_CURRENT_TEST"):
         raise OSError("Recycle Bin not measured: test environment")      # minutes on a large Bin, and not the test's business
     folder = os.path.join(root, "$Recycle.Bin", sid or _user_sid())
-    if not os.path.lexists(folder):
-        return 0                                   # nothing has been recycled on this drive yet
-    return tree_bytes(folder)
+    if folder not in _MEASURED:
+        try:
+            # The verbatim spelling: a path that fitted where the file was can pass 260 characters inside the Bin.
+            # No folder yet: nothing has been recycled on this drive.
+            _MEASURED[folder] = (tree_bytes(("\\\\?\\" if os.name == "nt" else "") + folder, vanished_ok=True)
+                                 if os.path.lexists(folder) else 0)
+        except OSError as exc:
+            _MEASURED[folder] = exc
+    if isinstance(_MEASURED[folder], OSError):
+        raise _MEASURED[folder]
+    return _MEASURED[folder]
 
 
-def tree_bytes(path) -> int:
+def tree_bytes(path, *, vanished_ok=False) -> int:
     """Size of a file, or of every file under a folder, each counted in whole CLUSTERs; links are not followed. An
-    unreadable entry raises."""
+    unreadable entry raises; one that vanished meanwhile (the Bin is in use) counts as nothing with `vanished_ok`."""
     top = os.lstat(path)
     if not stat.S_ISDIR(top.st_mode) or getattr(top, "st_file_attributes", 0) & REPARSE_POINT:
         return -(-top.st_size // CLUSTER) * CLUSTER
     total, stack = 0, [str(path)]
     while stack:
-        with os.scandir(stack.pop()) as entries:
-            for e in entries:
+        try:
+            entries = list(os.scandir(stack.pop()))
+        except FileNotFoundError:
+            if not vanished_ok:
+                raise
+            continue
+        for e in entries:
+            try:
                 info = e.stat(follow_symlinks=False)
+            except FileNotFoundError:
+                if not vanished_ok:
+                    raise
+            else:
                 if stat.S_ISDIR(info.st_mode) and not getattr(info, "st_file_attributes", 0) & REPARSE_POINT:
                     stack.append(e.path)
                 else:

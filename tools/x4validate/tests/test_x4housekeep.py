@@ -666,6 +666,22 @@ def test_a_link_plan_cannot_make_a_live_game_file_readonly(tree):
     assert hk.check(action, cfg, hk.Guard(cfg), time.time())
 
 
+@pytest.mark.parametrize("leftover, reused", [(True, True), (False, False)], ids=["the log's own copy", "something else"])
+def test_a_compressed_log_whose_original_the_bin_refused_is_finished_by_the_next_run(tmp_path, leftover, reused):
+    import gzip
+    log = write(tmp_path / "x.log", blob("log", 5000))
+    action = {"path": str(log), "hash": hk.blake(log)}
+    gz = tmp_path / "x.log.gz"
+    gz.write_bytes(gzip.compress(log.read_bytes()) if leftover else b"not a gzip file")
+    before = gz.read_bytes()
+    if reused:
+        assert hk.compress(action) == gz
+    else:
+        with pytest.raises(OSError, match="not a copy"):
+            hk.compress(action)
+    assert gz.read_bytes() == before and log.is_file()
+
+
 def test_a_launch_folder_holding_a_backup_is_never_recycled_or_gzipped(tree):
     old = "launch-20200101-000000"
     write(tree / "launches" / old / "backups" / "x.log", blob("bk", 100_000))

@@ -145,6 +145,15 @@ def test_x4compat_names_a_macro_file_it_could_not_read_instead_of_no_name_clash(
         assert rc == 3 and "NOT ANALYSED" in out and second in out, out
 
 
+def test_x4compat_does_not_report_a_macro_file_the_game_cannot_load_either(tmp_path, monkeypatch, capsys):
+    ext = tmp_path / "extensions"
+    _w(tmp_path / "reference" / WARES, "<wares/>")
+    _pack(ext / "aaa", {"assets/x/macros/a_macro.xml": _macro("a_macro")})
+    _pack(ext / "bbb", {"assets/y/macros/tmp/b_macro.xml": "left over, not XML"})
+    rc, out = _compat_run(tmp_path, monkeypatch, capsys, ext)
+    assert rc == 0 and "NOT ANALYSED" not in out, out
+
+
 @pytest.mark.parametrize("damage", ["", "damaged checksum", "wrong checksum", "damaged size"])
 def test_x4compat_names_a_dlc_file_it_could_not_read_under_two_mods_patches(tmp_path, monkeypatch, capsys, damage):
     ext = tmp_path / "extensions"

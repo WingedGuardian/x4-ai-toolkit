@@ -284,7 +284,7 @@ The session-start note warns when the Recycle Bin passes `recycle_bin_warn_gib` 
 0 disables it), so it gets emptied deliberately. Windows computes that total from the Bin's own
 records, which is slow with many items, so it is queried at most once every 24 hours and the
 answer (or the failure) is kept in `.claude/diag/housekeep/recycle-bin.json`. The size is logical
-contents, not guaranteed reclaimable space. Housekeep never lists or opens the Bin's items.
+contents, not guaranteed reclaimable space. Housekeep never opens the Bin's items; the check below reads their sizes.
 
 A drive's Recycle Bin has a maximum size, and Windows permanently deletes the oldest items in it
 when a new one would pass that size. So nothing the toolkit recycles (cleanup, installers, mod
@@ -292,8 +292,9 @@ deploys, replaced snapshots, old screenshots) is sent when it would not fit: the
 with the size of the Bin, its maximum and the size of the batch. Empty the Bin or raise its maximum,
 then run the command again. What cannot be read counts as not fitting. A drive whose Bin was never
 configured has no recorded maximum and counts as 5% of the drive. The Bin is measured once per
-command: under a second as a rule, about a minute after a restart with 170,000 files in it. Two
-commands running at once each check the room alone, so together they can still pass the maximum.
+command: under a second as a rule, about a minute after a restart with 170,000 files in it. The
+session-start sweep reads slowly on purpose, so there it takes minutes, only when that sweep has something
+to recycle; a housekeep command started meanwhile waits for it. Two commands running at once each check the room alone, so together they can still pass the maximum.
 
 The session note also says when Windows' Storage Sense empties the Bin after a number of days:
 anything recycled is then kept only that long.

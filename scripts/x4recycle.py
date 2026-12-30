@@ -61,6 +61,14 @@ def _native_recycle(paths):
     return result
 
 
+def no_room(paths) -> str:
+    """Why these files would not all fit in the Recycle Bin, or "": ask before work that recycles at its end."""
+    if os.name != "nt" or os.environ.get("PYTEST_CURRENT_TEST"):
+        return ""
+    from recycle_room import refusals
+    return next(iter(refusals([str(p) for p in paths], sending=False).values()), "")
+
+
 def recycle_or_raise(paths, *, recycler=None):
     """Recycle existing named paths, verifying every result; absent paths are harmless."""
     names = []

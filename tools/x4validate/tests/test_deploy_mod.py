@@ -235,6 +235,18 @@ def test_a_rename_that_only_changes_letter_case_keeps_the_file(tmp_path, monkeyp
     assert any("RENAMED" in line and line.endswith(" 1" if one_file else " 0") for line in out), "\n".join(out)
 
 
+def test_orphans_that_do_not_fit_in_the_recycle_bin_refuse_the_deploy_before_the_copy(tmp_path, monkeypatch):
+    d = _mod()
+    src_root, ext = _shipped(tmp_path)
+    assert d.deploy("helper", apply=True, src_root=src_root, ext_root=ext, out=_quiet)
+    (ext / "helper/ui/stale.lua").write_bytes(b"retain")
+    (src_root / "helper/new.xml").write_text("<a/>", encoding="utf-8")
+    monkeypatch.setattr(d, "no_room", lambda paths: "the Recycle Bin is full")
+    with pytest.raises(d.Refused, match="Recycle Bin is full"):
+        d.deploy("helper", apply=True, src_root=src_root, ext_root=ext, out=_quiet)
+    assert (ext / "helper/ui/stale.lua").is_file() and not (ext / "helper/new.xml").exists()
+
+
 def test_orphan_recycle_refusal_retains_it_and_fails_deploy(tmp_path, monkeypatch):
     d = _mod()
     src_root, ext = _shipped(tmp_path)
