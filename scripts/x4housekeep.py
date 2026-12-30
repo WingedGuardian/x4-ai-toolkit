@@ -1513,6 +1513,7 @@ def apply(plan_doc: dict, cfg, only=None, recycler=None, now: float | None = Non
             except Exception as e:          # OSError, or the archive module's ArchiveError: local folder untouched
                 if not isinstance(e, OSError) and type(e).__name__ != "ArchiveError":
                     raise
+                waiting.pop(a["path"], None)
                 print("  FAILED   {:<11} {}  ({})".format(cls, a["path"], e))
                 failed += 1
         if archived:
