@@ -131,6 +131,21 @@ def _contents(row: dict):
     return (row["size"], row["sha256"]) if "sha256" in row else ("directory",)
 
 
+def record_status(state_dir: Path, run_id: str, status: str) -> None:
+    """Leave the result beside the receipt, for an `x4run stop` that let another process do the close."""
+    try:
+        receipt_path(state_dir, run_id).with_suffix(".status").write_text(status, encoding="ascii")
+    except OSError:
+        pass  # silent-ok: a missing status reads as "unknown", which is never reported as success
+
+
+def recorded_status(state_dir: Path, run_id: str) -> str:
+    try:
+        return receipt_path(state_dir, run_id).with_suffix(".status").read_text(encoding="ascii").strip() or "unknown"
+    except (OSError, UnicodeError):
+        return "unknown"
+
+
 def finish(state_dir: Path, run_id: str, *, idle) -> SaveOutcome:
     """Compare against the pinned folder after the driver's confirmed close."""
     path = receipt_path(state_dir, run_id)

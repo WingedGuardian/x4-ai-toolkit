@@ -347,6 +347,7 @@ class SaveLoader:
         parent.mkdir(exist_ok=True)
         journal = _route(parent, directory=True) / state.run_id
         journal.mkdir()
+        self.pipe.pause = self.sleep
         self.pipe.wait_for_game(self._remaining(deadline))
 
         def decide(context):
@@ -385,6 +386,7 @@ class SaveLoader:
         # same process is the independent signal that a world was reached.
         try:
             with LivePipe(timeout=min(5.0, self._remaining(deadline))) as world:
+                world.pause = self.sleep
                 world.wait_for_game(self._remaining(deadline))
                 world_peer = ProfilePeer(world._h, self.image, self.profile_id)
                 if world_peer() != expected:

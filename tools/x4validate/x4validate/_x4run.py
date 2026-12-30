@@ -829,6 +829,11 @@ def start(game_root: Path, approval: Approval | None, store: StateStore, *,
         raise before_launch(f"X4 test context check failed: {exc}; nothing was started and "
                             f"{_clear_note(store, state.run_id)}.") from exc
 
+    # The user may have cancelled since the last `sleep`: the save backup alone can take a while.
+    cancelled = getattr(sleep, "cancelled_before_launch", None)
+    if cancelled is not None and cancelled():
+        raise before_launch(f"cancelled before the launch; nothing was started and {_clear_note(store, state.run_id)}.")
+
     # Steps below deliberately have no blanket cleanup handler: every path that started
     # NOTHING clears the record explicitly, and every other exit (KeyboardInterrupt included)
     # keeps it, since a game may be starting.
@@ -1142,6 +1147,7 @@ def _close_locked(state, store, run, sleep, clock, grace_s, kill_wait_s, hold_s)
             for line in outcome.details:
                 note(line)
             save_check = outcome.status
+            _x4runsaves.record_status(store.folder, state.run_id, save_check)
             remaining = rem()
             if save_check == "unknown":
                 note("the run record was kept so x4run stop can retry the save comparison")
@@ -1413,6 +1419,7 @@ def _run_command(run, command, sleep, timeout, **options):
     """`subprocess.run`, but waiting in short steps through `sleep`, which is how a private run hears of a cancel."""
     if run is not subprocess.run:
         return run(command, timeout=timeout, **options)
+    sleep(0)
     deadline = time.monotonic() + timeout
     with subprocess.Popen(command, **options) as process:
         try:
@@ -1507,7 +1514,8 @@ def _run_cycle_locked(game_root, approval, store, command, ready_probe, run, sle
             except BaseException as exc:  # an interrupt: re-raised after the close
                 pending = interrupted = exc
         try:
-            close_report = close(state, store, run=run, sleep=sleep, clock=clock, **close_kw)
+            hold_s = max(close_kw.get("hold_s", 0.0), getattr(sleep, "hold_s", 0.0))   # `x4run stop --hold` may ask for more
+            close_report = close(state, store, run=run, sleep=sleep, clock=clock, **{**close_kw, "hold_s": hold_s})
         except BaseException as close_exc:
             # The game was started and nothing is known to have closed it: say so on the error
             # the caller will see (the in-flight exception stays chained as its context).

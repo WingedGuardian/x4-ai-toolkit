@@ -901,6 +901,7 @@ class LivePipe:
         self._h = None
         self._seq = 0
         self._connected = False
+        self.pause = time.sleep         # between two looks for a client; x4run's own hears of a cancel
 
     # -- lifecycle ---------------------------------------------------------- #
 
@@ -1026,7 +1027,7 @@ class LivePipe:
                                           ui_safe_mode_at_load=safe_mode)
                     + (" All of that is about a client that STAYS. MEASURED: one connected and hung up "
                        "during this wait, before any question was sent." if hung_up else ""))
-            time.sleep(0.05)
+            self.pause(0.05)
 
     def reconnect(self) -> None:
         """Hang up on the current client and wait for the game to connect again. A reply that

@@ -59,7 +59,7 @@ class UIStartPipe(LivePipe):
             if time.monotonic()>=deadline:
                 self.failed=True
                 raise SessionUnavailable("no connection to dedicated UI pipe; pre-world loading is not proved")
-            time.sleep(0.05)
+            self.pause(0.05)
 
     def _read_raw(self,deadline):
         _,files,errors=_win32()

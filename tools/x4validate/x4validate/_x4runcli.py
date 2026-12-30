@@ -735,22 +735,32 @@ def _driver_busy(store: StateStore) -> bool:
 CANCEL_WAIT_S = 300
 
 
-def _cancel_private_run(store: StateStore, name: str, sleep, io: _Io) -> int | None:
+def _cancel_private_run(store: StateStore, state, hold_s: float, sleep, io: _Io) -> int | None:
     """`stop` while a private run is alive: it closes its own game. None when it died without doing so."""
-    io.say(f"x4run: the run on the private desktop was told to close X4 and end (waiting up to {CANCEL_WAIT_S} s)")
-    _x4rundesktop.request_cancel(store.folder, name)
-    for _ in range(CANCEL_WAIT_S):
+    limit = int(CANCEL_WAIT_S + hold_s)
+    io.say(f"x4run: the run on the private desktop was told to close X4 and end (waiting up to {limit} s)")
+    _x4rundesktop.request_cancel(store.folder, state.private_desktop, hold_s)
+    for _ in range(limit):
         sleep(1)
         if not _driver_busy(store):
             break
     else:
         io.err("x4run: the run has not ended yet; it closes X4 as soon as it can. Run `x4run status` to see it")
         return 1
-    _x4rundesktop.forget_cancel(store.folder, name)
+    _x4rundesktop.forget_cancel(store.folder, state.private_desktop)
     if store.path.exists():
         return None
-    io.say("x4run: the run closed X4 and ended. The x4run that started it shows the full report")
-    return 0
+    from . import _x4testcontext
+
+    for _ in range(60):             # the run puts temporary test files back after it has let go of the record
+        if not _x4testcontext._exists(store.folder / _x4testcontext.MARKER):
+            break
+        sleep(1)
+    saves = _x4runsaves.recorded_status(store.folder, state.run_id) if state.save_receipt else None
+    io.say("x4run: the run closed X4 and ended" + (f"; save comparison: {saves}; receipt at "
+           f"{_x4runsaves.receipt_path(store.folder, state.run_id)}" if saves else ""))
+    _note_active_deployment(store, io)
+    return 1 if saves in ("changed", "unknown") else 0
 
 
 def _on_private_desktop(args, raw: list[str], store: StateStore, io: _Io, *, run=subprocess.run,
@@ -769,14 +779,20 @@ def _on_private_desktop(args, raw: list[str], store: StateStore, io: _Io, *, run
             return None  # silent-ok: the command itself reads the record next and says what is wrong with it
         if state is None or not state.private_desktop:
             return None
-        name = state.private_desktop
         if args.cmd == "stop":
             if _driver_busy(store):
-                code = _cancel_private_run(store, name, sleep, io)
+                code = _cancel_private_run(store, state, args.hold, sleep, io)
                 if code is not None:
                     return code
+                try:
+                    state = store.read()    # the game may have been recorded since
+                except (CorruptState, OSError):
+                    return None  # silent-ok: as above
+                if state is None or not state.private_desktop:
+                    return None
             if state.process is None or _play_game_gone(state.process, run, sleep):
                 return None             # no window to reach
+        name = state.private_desktop
     elif args.cmd != "run" or args.desktop != _x4rundesktop.BACKGROUND:
         return None
 
@@ -820,6 +836,14 @@ def main(argv: list[str] | None = None, *, run=subprocess.run, sleep=time.sleep,
         io.err("x4run: refused: --desktop background starts a second x4run, which cannot take over the objects this "
                "caller passed to main(); nothing was started")
         return 2
+    if injected and args.cmd == "stop":
+        try:
+            private = getattr(store.read(), "private_desktop", None)
+        except (CorruptState, OSError):
+            private = None  # silent-ok: the command itself reads the record next and says what is wrong with it
+        if private:
+            io.err("x4run: refused: this game is on a private desktop; close it with the `x4run stop` command")
+            return 2
     if not injected:
         try:
             moved = _on_private_desktop(args, whole, store, io)

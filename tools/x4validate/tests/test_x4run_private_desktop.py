@@ -136,6 +136,35 @@ def test_ctrl_c_asks_the_run_to_end_and_a_second_one_stops_watching(second, tmp_
     assert "cancelling" in warned[0] and "x4run stop" in warned[-1]
 
 
+@windows_only
+def test_a_visit_to_a_runs_desktop_neither_cancels_that_run_nor_drops_its_cancel(second, tmp_path, monkeypatch):
+    """`x4run screenshot` and `stop` go to the desktop of a run that somebody else started."""
+    game = D.core().BackgroundDesktop(prefix=D.PREFIX)
+    cancel = tmp_path / f"cancel-{game.name}"
+    try:
+        D.request_cancel(tmp_path, game.name)
+        assert second("print('x')", name=game.name)[0] == 0 and cancel.exists()
+        cancel.unlink()
+
+        def wait(self, pid, timeout):
+            raise KeyboardInterrupt
+        monkeypatch.setattr(D.core().BackgroundDesktop, "wait", wait)
+        assert second("print('x')", name=game.name)[0] == 1 and not cancel.exists()
+    finally:
+        game.close()
+
+
+@windows_only
+def test_what_killed_runs_left_behind_goes_after_a_week(second, tmp_path):
+    old, new, other = (tmp_path / n for n in ("private-X4Run_a-1.txt", "cancel-X4Run_b", "state.json"))
+    for path in (old, new, other):
+        path.write_text("0")
+    for path in (old, other):
+        os.utime(path, (time.time() - 8 * 24 * 3600,) * 2)
+    second("print('x')")
+    assert [old.exists(), new.exists(), other.exists()] == [False, True, True]
+
+
 # ------------------------------------------------------------------------------------ what the second copy does with it
 def _state(phase, desktop, process=True):
     game = ProcessInfo(5, "X4.exe", "C:/g/X4.exe", "2026-12-30T12:00:00+00:00") if process else None
@@ -161,6 +190,16 @@ def test_when_a_private_run_gives_up(tmp_path, monkeypatch, record, cancel, firs
         except KeyboardInterrupt:
             raised.append(1)
     assert len(raised) == interrupted
+
+
+@windows_only
+def test_a_cancel_passes_on_how_long_to_wait_before_force(tmp_path, monkeypatch):
+    monkeypatch.setenv(D.PARENT_ENV, str(os.getpid()))
+    sleep = D.CancellableSleep(SimpleNamespace(folder=tmp_path, read=lambda: None), "X4Run_a", lambda s: None)
+    D.request_cancel(tmp_path, "X4Run_a", 600)
+    with pytest.raises(KeyboardInterrupt):
+        sleep(1)
+    assert sleep.hold_s == 600
 
 
 @windows_only
@@ -311,6 +350,37 @@ def test_a_private_start_from_the_users_desktop_is_refused(world, monkeypatch):
     assert world.calls == {} and world.store.read() is None
 
 
+def test_a_cancel_that_came_during_the_preparations_stops_the_launch(world, monkeypatch):
+    """Nothing sleeps between the turn in the queue and the launch, so `start` has to ask by itself."""
+    monkeypatch.setattr(D, "here", lambda: "X4Run_a")
+    world.fake.sleep = SleepLike(world.fake.sleep, cancelled=True)
+    with pytest.raises(X.StartRefused, match="cancelled before the launch; nothing was started") as refused:
+        world.start("background")
+    assert not refused.value.launch_attempted and world.calls == {} and world.store.read() is None
+
+
+class SleepLike:
+    def __init__(self, sleep, cancelled=False, hold_s=0.0):
+        self.sleep, self.hold_s, self.cancelled_before_launch = sleep, hold_s, lambda: cancelled
+
+    def __call__(self, seconds):
+        self.sleep(seconds)
+
+
+@windows_only
+def test_a_locked_pc_does_not_stop_a_queued_run_from_starting(monkeypatch):
+    core = D.core()
+    mine = core.thread_desktop(core.ctypes.WinDLL("kernel32").GetCurrentThreadId())
+
+    def locked():
+        raise PermissionError(5, "Access is denied")
+    monkeypatch.setenv(D.ENV, mine)
+    with pytest.raises(D.DesktopUnavailable):
+        D.here()                    # this test runs on the shown desktop, which is never the private one
+    monkeypatch.setattr(core, "input_desktop", locked)
+    assert D.here() == mine
+
+
 @pytest.mark.parametrize("desktop", ["background", "main"])
 def test_only_a_private_games_window_is_closed_by_x4run_itself(world, monkeypatch, desktop):
     monkeypatch.setattr(D, "here", lambda: "X4Run_a")
@@ -337,7 +407,7 @@ def test_a_record_written_before_this_field_existed_is_still_read(world):
 
 # ----------------------------------------------------------------------------------- which command goes to which desktop
 def _args(cmd, desktop=None):
-    return SimpleNamespace(cmd=cmd, desktop=desktop)
+    return SimpleNamespace(cmd=cmd, desktop=desktop, hold=0.0)
 
 
 @pytest.fixture
@@ -403,6 +473,33 @@ def test_stop_asks_a_living_run_to_close_its_own_game(commands):
     assert commands.waited == 3 and not (commands.folder / "cancel-X4Run_a").exists()
 
 
+@pytest.mark.parametrize("saves,code", [("unchanged", 0), ("changed", 1), (None, 1)])
+def test_stop_passes_on_what_the_run_found_out_about_the_saves(commands, saves, code):
+    from dataclasses import replace
+    from x4validate import _x4runsaves
+    state = replace(_state("running", "X4Run_a"), save_receipt=True)
+    commands.busy = 1
+
+    def on_wait():
+        commands.busy = 0
+        (commands.folder / "record").unlink()
+        if saves:
+            _x4runsaves.receipt_path(commands.folder, state.run_id).parent.mkdir()
+            _x4runsaves.record_status(commands.folder, state.run_id, saves)
+    commands.on_wait = on_wait
+    assert commands.go("stop", record=state) == (code, [])
+    assert f"save comparison: {saves or 'unknown'}" in " ".join(commands.said)
+
+
+def test_stop_reads_the_record_again_when_the_run_died_while_starting(commands):
+    commands.busy = 1
+
+    def on_wait():
+        commands.busy, commands.record = 0, _state("running", "X4Run_a")
+    commands.on_wait = on_wait
+    assert commands.go("stop", record=_state("starting", "X4Run_a", process=False)) == (7, [(["stop", "--", "x"], "X4Run_a")])
+
+
 def test_stop_closes_the_game_itself_when_the_run_dies_without_doing_so(commands):
     commands.busy = 1
     commands.on_wait = lambda: setattr(commands, "busy", 0)
@@ -426,6 +523,13 @@ def test_a_caller_that_passes_its_own_objects_is_refused_not_ignored(tmp_path, c
             "--exclusive-launch", "--no-ready-check", "--", "x"]
     assert cli.main(argv, store=X.StateStore(tmp_path)) == 2
     assert "cannot take over the objects" in capsys.readouterr().err
+
+
+def test_stop_with_a_callers_own_objects_does_not_reach_for_a_hidden_window(tmp_path, capsys):
+    store = X.StateStore(tmp_path)
+    store.begin(_state("running", "X4Run_a"))
+    assert cli.main(["stop"], store=store, run=lambda *a, **k: pytest.fail("a call was made")) == 2
+    assert "private desktop" in capsys.readouterr().err and store.read() is not None
 
 
 def test_x4runs_only_window_message_is_a_close_request():

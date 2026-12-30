@@ -11,6 +11,7 @@ import codecs
 import ctypes
 import os
 import sys
+import time
 from pathlib import Path
 
 from . import _harness, _x4runshot
@@ -47,7 +48,11 @@ def here() -> str | None:
         return None
     desktops = core()
     actual = desktops.thread_desktop(ctypes.WinDLL("kernel32").GetCurrentThreadId())
-    if actual != name or desktops.input_desktop() == name:
+    try:
+        shown = desktops.input_desktop()
+    except OSError:
+        shown = None                        # the PC is locked: what is shown is Windows' own desktop, not this one
+    if name in (None, shown) or actual != name:
         raise DesktopUnavailable(f"expected to run on the private desktop {name}, but this is {actual}")
     return name
 
@@ -57,13 +62,33 @@ def _cancel_file(folder, name) -> Path:
     return Path(folder) / f"cancel-{name}"
 
 
-def request_cancel(folder, name) -> None:
-    """Ask the second copy on desktop NAME to give up its place in the queue, or to close its game and end."""
-    _cancel_file(folder, name).touch()
+def request_cancel(folder, name, hold_s=0.0) -> None:
+    """Ask the second copy on desktop NAME to give up its place in the queue, or to close its game and end. `hold_s`:
+    wait that much longer before the game is ended by force."""
+    whole = _cancel_file(folder, name).with_suffix(".tmp")
+    whole.write_text(repr(float(hold_s)), encoding="ascii")
+    os.replace(whole, _cancel_file(folder, name))
+
+
+def _discard(path) -> None:
+    try:
+        path.unlink(missing_ok=True)
+    except OSError:
+        pass  # silent-ok: a leftover note of a finished run; _tidy removes it later
 
 
 def forget_cancel(folder, name) -> None:
-    _cancel_file(folder, name).unlink(missing_ok=True)
+    _discard(_cancel_file(folder, name))
+
+
+def _tidy(folder) -> None:
+    """Remove what runs that were killed left here more than a week ago."""
+    for path in (*Path(folder).glob("private-X4Run_*.txt"), *Path(folder).glob("cancel-X4Run_*")):
+        try:
+            if time.time() - path.stat().st_mtime > 7 * 24 * 3600:
+                path.unlink()
+        except OSError:
+            continue  # silent-ok: in use or gone; the next run looks again
 
 
 class CancellableSleep:
@@ -76,6 +101,7 @@ class CancellableSleep:
     def __init__(self, store, name, sleep):
         self._store, self._name, self._sleep = store, name, sleep
         self._launched = self._raised = False
+        self.hold_s = 0.0           # what the cancel asked for
         kernel32 = ctypes.WinDLL("kernel32")
         kernel32.OpenProcess.restype = ctypes.c_void_p
         kernel32.WaitForSingleObject.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
@@ -85,6 +111,19 @@ class CancellableSleep:
 
     def _first_copy_gone(self) -> bool:
         return not self._parent or self._wait(self._parent, 0) == 0
+
+    def _cancel_asked(self) -> bool:
+        try:
+            self.hold_s = float(_cancel_file(self._store.folder, self._name).read_text(encoding="ascii"))
+        except FileNotFoundError:
+            return False  # silent-ok: no cancel was asked for
+        except (OSError, ValueError):
+            pass  # silent-ok: the file is there, so a cancel was asked for; only its hold is unknown
+        return True
+
+    def cancelled_before_launch(self) -> bool:
+        """For the last moment before the game is started, where no `sleep` comes by any more."""
+        return self._cancel_asked() or self._first_copy_gone()
 
     def __call__(self, seconds) -> None:
         self._check()
@@ -100,10 +139,9 @@ class CancellableSleep:
             return  # silent-ok: asked again at the next sleep; the commands themselves report a bad record
         if state is not None and state.private_desktop == self._name:
             self._launched = True
-            wanted = state.phase == "running" and _cancel_file(self._store.folder, self._name).exists()
+            wanted = state.phase == "running" and self._cancel_asked()
         else:
-            wanted = not self._launched and (_cancel_file(self._store.folder, self._name).exists()
-                                             or self._first_copy_gone())
+            wanted = not self._launched and self.cancelled_before_launch()
         if wanted:
             self._raised = True
             raise KeyboardInterrupt
@@ -134,6 +172,7 @@ def rerun(arguments, folder, *, say, warn, name=None, game_pid=lambda name: None
     `DesktopUnavailable` means that no second copy was started. After that every trouble is exit 1, never a refusal."""
     if os.name != "nt":
         raise DesktopUnavailable("a private desktop needs Windows")
+    own = name is None      # `stop` and `screenshot` visit the desktop of a run they must not cancel
     try:
         desktop = core().BackgroundDesktop(name, prefix=PREFIX)
     except (OSError, RuntimeError, ValueError) as exc:
@@ -143,24 +182,28 @@ def rerun(arguments, folder, *, say, warn, name=None, game_pid=lambda name: None
         report = Path(folder) / f"private-{desktop.name}-{os.getpid()}.txt"
         try:
             Path(folder).mkdir(parents=True, exist_ok=True)
+            _tidy(folder)
             with open(report, "wb") as output:
                 pid = _start(desktop, arguments, output)
         except KeyboardInterrupt:
-            request_cancel(folder, desktop.name)
-            warn("x4run: interrupted while starting; the run was told to end")
+            if own:
+                request_cancel(folder, desktop.name)
+            warn("x4run: interrupted while starting" + ("; the run was told to end" if own else ""))
             return 1
         except (OSError, RuntimeError) as exc:
             if getattr(exc, "record", None):            # it exists, but where it runs could not be proved
-                request_cancel(folder, desktop.name)
-                warn(f"x4run: {exc}; it was told to end. Until it has, {_STILL_THERE}")
+                if own:
+                    request_cancel(folder, desktop.name)
+                warn(f"x4run: {exc}; {_STILL_THERE}")
                 return 1
             raise DesktopUnavailable(f"x4run could not be started on the private desktop: {exc}") from exc
-        code = _follow(desktop, pid, folder, report, say, warn, game_pid)
+        code = _follow(desktop, pid, folder, report, say, warn, game_pid, own)
         if code is None:
             warn(f"x4run: {_STILL_THERE}. Its report: {report}")
             return 1
-        report.unlink(missing_ok=True)
-        forget_cancel(folder, desktop.name)
+        _discard(report)
+        if own:
+            forget_cancel(folder, desktop.name)
         if code not in (0, 1, 2):
             warn(f"x4run: the copy on the private desktop ended unexpectedly (exit code {code}); {_STILL_THERE}")
             return 1
@@ -169,7 +212,7 @@ def rerun(arguments, folder, *, say, warn, name=None, game_pid=lambda name: None
         desktop.close()
 
 
-def _follow(desktop, pid, folder, report, say, warn, game_pid) -> int | None:
+def _follow(desktop, pid, folder, report, say, warn, game_pid, own) -> int | None:
     """Show the second copy's output until it ends, and return its exit code. None: it is no longer watched."""
     cancelled = warned = False
     decoder, rest = codecs.getincrementaldecoder("utf-8")("replace"), ""
@@ -191,7 +234,7 @@ def _follow(desktop, pid, folder, report, say, warn, game_pid) -> int | None:
                     warned = True
                     warn("x4run: WARNING: X4 opened a window on YOUR desktop although it was started on a private one")
             except KeyboardInterrupt:
-                if cancelled:
+                if cancelled or not own:
                     return None
                 cancelled = True
                 request_cancel(folder, desktop.name)
