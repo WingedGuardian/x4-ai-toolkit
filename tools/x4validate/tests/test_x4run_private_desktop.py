@@ -154,10 +154,13 @@ def test_when_a_private_run_gives_up(tmp_path, monkeypatch, record, cancel, firs
     sleep = D.CancellableSleep(store, "X4Run_a", lambda s: None)
     if cancel:
         D.request_cancel(tmp_path, "X4Run_a")
-    if interrupted:
-        with pytest.raises(KeyboardInterrupt):
+    raised = []
+    for _ in range(2):                      # and only once: the clean-up after it must not be interrupted
+        try:
             sleep(1)
-    sleep(1)                                # and only once: the clean-up after it must not be interrupted
+        except KeyboardInterrupt:
+            raised.append(1)
+    assert len(raised) == interrupted
 
 
 @windows_only
