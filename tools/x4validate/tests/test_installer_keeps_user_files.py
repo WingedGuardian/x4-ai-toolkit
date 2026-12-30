@@ -131,7 +131,8 @@ def test_a_failed_recycle_step_gives_its_reason_and_the_state_of_the_folder(inst
     """install.ps1 threw the recycler's reason away: the user read "failed:" and nothing else."""
     src, dest = _source(tmp_path), _fresh(tmp_path)
     (src / "scripts" / "x4recycle.py").write_text(
-        "import sys\nprint('REFUSING: python.exe is held open', file=sys.stderr)\nsys.exit(1)\n", encoding="utf-8")
+        "import sys\nif '--check-room' in sys.argv: sys.exit(0)          # there is room; the open file shows only later\n"
+        "print('REFUSING: python.exe is held open', file=sys.stderr)\nsys.exit(1)\n", encoding="utf-8")
     (dest / "tools" / "x4validate" / ".venv").mkdir(parents=True)
     (dest / "KNOWLEDGEBASE.md").write_text("kb\n", encoding="utf-8")
     (dest / "setup.sh").write_text("the old release's\n", encoding="utf-8")

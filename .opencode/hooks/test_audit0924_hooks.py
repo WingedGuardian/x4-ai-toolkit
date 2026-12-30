@@ -2052,6 +2052,105 @@ class TestMonitorIsAShellTool(_PSE2E):
         self.assertEqual(p.stdout.strip(), "", p.stdout)
 
 
+class TestFilteredRecursiveDelete(_PSE2E):
+    """`gci <parent> | ? Name -eq reference | Remove-Item -Recurse` deletes the whole folder it finds. It was read as
+    `find <parent> -name ... -delete`, which cannot delete a folder with files in it, so it was allowed."""
+
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        # A parent that holds nothing else protected: the shared fixture's also holds the saves and is refused for them.
+        cls.parent = cls.tmp / "unpacked"
+        (cls.parent / "reference" / "libraries").mkdir(parents=True)
+        (cls.parent / "work").mkdir()
+        cls.env["X4_REFERENCE"] = str(cls.parent / "reference")
+
+    def test_a_filter_that_can_match_a_protected_folder_is_refused(self):
+        T = str(self.parent).replace("/", BS)
+        self.expect([
+            ("deny", "Get-ChildItem '" + T + "' -Directory | Where-Object Name -eq 'reference' | Remove-Item -Recurse -Force"),
+            ("deny", "Get-ChildItem '" + T + "' -Directory -Filter 'ref*' | Remove-Item -Recurse -Force"),
+        ])
+
+    def test_a_delete_method_on_what_a_filter_finds_is_refused_too(self):
+        T = str(self.parent).replace("/", BS)
+        found = "Get-ChildItem '" + T + "' -Directory -Filter 'ref*'"
+        self.expect([("deny", found + " | ForEach-Object { $_.Delete($true) }"),
+                     ("deny", "(" + found + ").Delete($true)"),
+                     ("deny", "foreach ($d in " + found + ") { $d.Delete($true) }")])
+        got, reason = self.verdict_with("Get-ChildItem '" + T + "' -Filter '*.log' | ForEach-Object { $_.Delete() }")
+        self.assertIn(got, ("allow", "advise"), reason)
+
+    def test_TWIN_filtered_deletes_of_other_folders_stay_allowed(self):
+        T = str(self.parent).replace("/", BS)
+        for command in ("Get-ChildItem '" + T + "' -Directory -Filter 'hp-*' | Remove-Item -Recurse -Force",
+                        "Get-ChildItem -Recurse -Directory -Filter __pycache__ '" + T + "' | Remove-Item -Recurse -Force",
+                        "Get-ChildItem '" + T + "' -Filter 'ref*.log' | Remove-Item",
+                        "Get-ChildItem '" + T + BS + "work' | Where-Object Name -like 'a*' | Remove-Item -Recurse"):
+            with self.subTest(command=command):
+                got, reason = self.verdict_with(command)
+                self.assertIn(got, ("allow", "advise"), reason)
+
+
+class TestAccountFoldersThatCannotBeListed(unittest.TestCase):
+    def test_the_configured_accounts_saves_stay_protected(self):
+        """An error here refused every guarded call, and the save sentinel did not run."""
+        import save_policy
+        from unittest import mock
+        profile = pathlib.Path(tempfile.mkdtemp(prefix="x4qa_account_")) / "Egosoft" / "X4" / "123"
+        profile.mkdir(parents=True)
+        self.addCleanup(shutil.rmtree, profile.parents[2], True)
+        self.assertIn(profile / "save", save_policy.folders({"profile": str(profile)}))
+        with mock.patch.object(type(profile), "iterdir", side_effect=PermissionError("denied")):
+            self.assertEqual(save_policy.folders({"profile": str(profile)}), (profile / "save",))
+
+
+class TestSentinelNamesAccountsItCannotList(unittest.TestCase):
+    def test_a_configured_profile_outside_documents_is_a_gap_not_a_removed_save(self):
+        import save_sentinel
+        from unittest import mock
+        profile = pathlib.Path(tempfile.mkdtemp(prefix="x4qa_account_")) / "X4" / "123"
+        profile.mkdir(parents=True)
+        self.addCleanup(shutil.rmtree, profile.parents[1], True)
+        with mock.patch.object(save_sentinel, "_known_documents", return_value=[]):
+            self.assertEqual(save_sentinel.save_folders_and_gaps({"profile": str(profile)})[1], ())
+            with mock.patch.object(type(profile), "iterdir", side_effect=PermissionError("denied")):
+                self.assertEqual(save_sentinel.save_folders_and_gaps({"profile": str(profile)})[1], (profile.parent,))
+
+
+class TestSavesOfOtherAccounts(_PSE2E):
+    """X4 keeps one folder per account under Egosoft/X4. With X4_PROFILE set to one of them, the saves of the others had
+    neither a backup nor a question; without X4_PROFILE they had both."""
+
+    def answer(self, command, tool):
+        """(decision, everything the hook said)"""
+        p = subprocess.run([BASH, str(HOOKS / "protect-bash.sh")], capture_output=True, text=True, env=self.env, timeout=120,
+                           input=json.dumps({"tool_name": tool, "tool_input": {"command": command}}))
+        said = json.loads(p.stdout)["hookSpecificOutput"] if p.stdout.strip() else {}
+        return said.get("permissionDecision", "advise" if said else "allow"), json.dumps(said)
+
+    def test_saves_of_another_account_are_judged_like_the_configured_one(self):
+        other = self.prof.parent / "456" / "save"
+        other.mkdir(parents=True)
+        for folder in (self.prof / "save", other):
+            (folder / "save_001.xml.gz").write_bytes(b"opaque save fixture")
+        try:
+            for tool, form in (("Bash", "rm '%s/save_001.xml.gz'"), ("Bash", ": > '%s/save_001.xml.gz'"),
+                               ("Bash", "rm -rf '%s'"), ("PowerShell", "Remove-Item '%s/save_001.xml.gz'"),
+                               ("PowerShell", "Remove-Item -Recurse -Force '%s'")):
+                with self.subTest(form=form):
+                    own = self.answer(form % (self.prof / "save").as_posix(), tool)
+                    self.assertTrue(own[0] == "deny" or "Save backup verified" in own[1], own)
+                    self.assertEqual(self.answer(form % other.as_posix(), tool)[0], own[0])
+                    self.assertEqual("Save backup verified" in self.answer(form % other.as_posix(), tool)[1],
+                                     "Save backup verified" in own[1])
+            got, reason = self.verdict_with("cp '%s/save_001.xml.gz' '%s/copy.gz'" % (other.as_posix(), self.tk.as_posix()), "Bash")
+            self.assertIn(got, ("allow", "advise"), reason)        # reading one is no write
+        finally:
+            (self.prof / "save" / "save_001.xml.gz").unlink(missing_ok=True)
+            shutil.rmtree(other.parent)
+
+
 class TestStopParsingIsReadVerbatim(_PSE2E):
     """PowerShell's stop-parsing token: an UNQUOTED `--%` hands the rest of the line (up to `|`) to the program
     as one verbatim element, `;` included (MEASURED 2026-12-06, pwsh 7 and 5.1 identical). The translator read
@@ -2134,6 +2233,28 @@ class TestStopParsingIsReadVerbatim(_PSE2E):
             with self.subTest(command=command):
                 got, reason = self.verdict_with(command, "PowerShell")
                 self.assertEqual(got, "deny", reason)
+
+    def test_cmd_quoting_after_stop_parsing_that_nests_or_escapes_quotes_is_refused(self):
+        # cmd takes the outermost quotes off `"rd /s /q "<path>""` and reads `^"` as a plain quote. The guard closed the
+        # first at the inner quote and cut the path at its spaces, and took the caret as part of the path.
+        for command in ('cmd /c --% "rd /s /q "' + self.G + '""',
+                        'cmd /s /c --% "rd /s /q "' + self.G + '""',
+                        'cmd --% /c "rd /s /q "' + self.G + '""',
+                        'cmd /c --% rd /s /q ^"' + self.G + '^"',
+                        'cmd /c --% rd /s /q ^"' + self.R + '^"'):
+            with self.subTest(command=command):
+                got, reason = self.verdict_with(command, "PowerShell")
+                self.assertEqual(got, "deny", reason)
+
+    def test_the_refusal_after_stop_parsing_names_the_quote(self):
+        _, reason = self.verdict_with('git --% commit -m "a ""b"" c"', "PowerShell")
+        self.assertIn("quote", reason)
+
+    def test_TWIN_quotes_that_only_group_words_after_stop_parsing_are_not_refused(self):
+        for command in ('cmd /c --% echo "a b" "c d"', 'git --% log --format="%h %s" -n 1', 'cmd /c --% "echo hello"'):
+            with self.subTest(command=command):
+                got, reason = self.verdict_with(command, "PowerShell")
+                self.assertIn(got, ("allow", "advise"), reason)
 
     def test_an_empty_argument_after_stop_parsing_is_not_refused(self):
         for command in ('cmd /c --% start "" notepad', 'git --% log --format="" -n 1', 'cmd /c --% echo "" "" "a"'):

@@ -393,6 +393,24 @@ def _literal_cd(raw: str | None) -> str | None:
     return cd
 
 
+#: What hands the patch over as the user typed it: a heredoc with a quoted delimiter, or one single-quoted word.
+#: Judged by the text right before the patch, so an earlier call on the line says nothing about this one.
+_QUOTED_HEREDOC = re.compile(r"""(?:apply_patch|applypatch)\s*<<-?\s*(?:'\w+'|"\w+"|\\\w+)[^\n]*\n\s*\Z""")
+_SINGLE_QUOTED = re.compile(r"(?:apply_patch|applypatch)\s+'\s*\Z")
+
+
+def _refuse_expanded_names(before: str, patch: str) -> None:
+    """In `apply_patch <<EOF` and `apply_patch "..."` the shell expands the patch first, so a file named
+    `$X4_REFERENCE/x.xml` is not the literal path the guard would judge. Same rule as `_literal_cd`: refused, not guessed.
+    `$` elsewhere in the patch is only text."""
+    if _QUOTED_HEREDOC.search(before) or (_SINGLE_QUOTED.search(before) and "'" not in patch):
+        return
+    for _, name in parse_patch(patch):          # the names as Codex reads them, an indented header included
+        if re.search(r"[$`]|%\w+%", name):
+            raise PatchParseError(f"the patch names the file `{name}`, which the shell expands (a variable or a "
+                                  "substitution) and the guard cannot; write the literal path, or quote the heredoc word")
+
+
 def shell_patch(cmd: str) -> tuple[str, str | None] | None:
     """(patch text, cd dir or None) when the shell command runs apply_patch; None when it does not.
     When apply_patch is run but no Begin..End block can be found, the text returned is '' so the
@@ -414,6 +432,7 @@ def shell_patch(cmd: str) -> tuple[str, str | None] | None:
         return "", cd
     if not m:
         return "", None                      # apply_patch somewhere we cannot attribute: refuse
+    _refuse_expanded_names(cmd[:start], cmd[start:end + len(END)])
     return cmd[start:end + len(END)], cd
 
 

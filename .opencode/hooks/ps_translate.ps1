@@ -3,7 +3,8 @@
 #
 # stdin : one PowerShell command string (UTF-8).
 # stdout: one JSON object (UTF-8):
-#     {"ok": true,  "command": "<an equivalent POSIX-shell command>"}
+#     {"ok": true,  "command": "<an equivalent POSIX-shell command>",
+#      "alternates": [<further readings of the same text>], "unknown": ["<what could not be resolved>"]}
 #     {"ok": false, "reason":  "<why nothing could be translated>"}
 #
 # WHY A TRANSLATOR AND NOT A SECOND RULE SET. The Bash guard's rules live in ONE place --
@@ -118,6 +119,8 @@ $script:AssignAst = @{}   # variable name (lower) -> the one assigned AST; $null
 $script:AssignAll = @{}   # variable name (lower) -> EVERY assigned AST (for target resolution)
 $script:AmbiguousBindings = @{}
 $script:BindingDestination = $null
+$script:Mutated = @{}
+$script:Parameters = @{}    # names a function or script block takes as a parameter: a call may set them
 
 # WHAT COULD NOT BE RESOLVED. A write or delete whose TARGET this script cannot name --
 # an unresolvable splat, a method on an unknown object, Invoke-Expression of computed
@@ -205,6 +208,491 @@ function LocPop([string]$s) {
     return @($LOC_UNKNOWN)
 }
 
+# THE EXACT READING (issue #82). Flatten below joins the names an expression MENTIONS. That is not its value:
+# `[IO.Path]::Combine('<profile>', 'save')` in a variable, `'{0}\save' -f '<profile>'` and `@('<profile>') + 'save'`
+# were judged as paths nobody deletes, and allowed. When a reading had to guess ($script:Guessed), the main block
+# translates the text once more with $script:Exact set. There a computed value is worked out, or it is an UNKNOWN
+# value, which a delete refuses. The first reading is still judged and never changed: the exact one can only add
+# a refusal, so a mistake in this section cannot allow what the first reading refuses.
+$script:Exact = $false
+$script:Guessed = $false
+$script:Lists = @{}           # variables `+=` has made longer as lists
+$script:Resolving = @{}       # variables being worked out now: one that needs itself is unknown (`$s = $s + 'x'`)
+$script:Working = New-Object 'Collections.Generic.HashSet[object]'     # expressions ExactVals is asking Resolve-Target about
+$MAX_VALUES = 256
+
+# A value made fresh at run time (a date, a GUID, a number) used as PART of a name is plain text here, `x4fresh`: it is
+# not the name of a protected folder, and otherwise every `backup-$(Get-Date -Format yyyyMMdd)` would be refused.
+# It is ALSO judged as nothing at all, always. A call that fails prints nothing, a variable may not be set yet, a
+# redirect may take the output, and `<folder>\$stamp` is then <folder>. The empty value also refuses a word printed in
+# place of the date wherever that word would be a whole folder name, so no proof is needed that it is a date.
+# FreshKind answers $null, or @{ kind = date|num|guid|text; plain = no dot, space or colon in it }.
+$FRESH_VALUES = @('', 'x4fresh')          # the empty one first: some callers judge one value only
+function Fresh([string]$kind, [bool]$plain = $true) { return @{ kind = $kind; plain = $plain } }
+
+# The values of an expression that only this text decides, as @{ vals }, or $null: no command, no property, and no
+# variable that something other than a plain assignment may set.
+function FixedVals($ast) {
+    if (-not (IsFixed $ast 0)) { return $null }
+    $v = @(Vals $ast)
+    if (-not $v.Count -or @($v | Where-Object { -not (IsResolved ([string]$_)) -or $_ -like '*x4fresh*' }).Count) { return $null }
+    return @{ vals = $v }
+}
+function IsFixed($ast, [int]$depth) {
+    if ($null -eq $ast -or $depth -gt 8) { return $false }
+    if ($null -ne $ast.Find({ param($x) $x -is [CommandAst] -or $x -is [MemberExpressionAst] -or $x -is [HashtableAst] -or $x -is [ScriptBlockAst] }, $true)) { return $false }
+    foreach ($v in $ast.FindAll({ param($x) $x -is [VariableExpressionAst] }, $true)) {
+        if (-not (IsPlainVariable $v)) { return $false }
+        foreach ($a in $script:AssignAll[(VarKey $v.VariablePath.UserPath)]) { if (-not (IsFixed $a ($depth + 1))) { return $false } }
+    }
+    return $true
+}
+function IsPlainVariable([VariableExpressionAst]$v) {
+    $k = VarKey $v.VariablePath.UserPath
+    return (-not $v.Splatted -and $script:AssignAll.ContainsKey($k) -and -not $script:Mutated.ContainsKey($k) -and
+            -not $script:AmbiguousBindings.ContainsKey($k) -and -not $script:Parameters.ContainsKey($k))
+}
+
+# What a value of this kind prints with this format: Fresh text, or $null when one of the formats may print a word.
+function FormattedKind([string]$kind, $format) {
+    $f = FixedVals $format
+    if ($null -eq $f) { return $null }
+    $known = switch ($kind) {
+        'uformat' { '^\+?(?![. ])(?>(%[YymdHMSjsVGuwaAbBhIF]|[-_:. TZ])+)$' }
+        'num' { '^([DdNnXx]\d{0,2}|0{1,20})$' }
+        'guid' { '^[NnDdBbPp]$' }
+        default { "^(FileDate(Time)?(Universal)?|[osu]|(?![. ])(?=.*[yMdHhmsf])(?=..)(?>(yy(yy)?|M{1,4}|d{1,4}|HH?|hh?|mm?|ss?|f{1,7}|tt|'[TZ]'|\\[TZ]|[-_:. TZ])+))$" }
+    }
+    if (@($f.vals | Where-Object { $_ -cnotmatch $known }).Count) { return $null }
+    return (Fresh 'text' (-not @($f.vals | Where-Object { $_ -match '[:. ]|^[osu]$' }).Count))
+}
+
+function FreshKind($ast) {
+    if ($ast -is [ParenExpressionAst]) { return (FreshKind $ast.Pipeline) }
+    if ($ast -is [SubExpressionAst]) {
+        if ($ast.SubExpression.Statements.Count -ne 1) { return $null }
+        return (FreshKind $ast.SubExpression.Statements[0])
+    }
+    if ($ast -is [PipelineAst]) {
+        if ($ast.PipelineElements.Count -ne 1) { return $null }
+        return (FreshKind $ast.PipelineElements[0])
+    }
+    if ($ast -is [CommandExpressionAst]) { return (FreshKind $ast.Expression) }
+    if ($ast -is [CommandAst]) {
+        $name = $ast.GetCommandName()
+        if ($name -eq 'new-guid') { if ($ast.CommandElements.Count -eq 1) { return (Fresh 'guid') } else { return $null } }
+        if ($name -ne 'get-date') { return $null }
+        if ($ast.CommandElements.Count -eq 1) { return (Fresh 'date' $false) }
+        if (@($ast.CommandElements | Where-Object { $_ -is [VariableExpressionAst] -and $_.Splatted }).Count) { return $null }
+        $b = Bind-Static $ast
+        if ($null -eq $b) { return $null }
+        if ($b.BoundParameters.ContainsKey('Format')) { return (FormattedKind 'date' $b.BoundParameters['Format'].Value) }
+        if ($b.BoundParameters.ContainsKey('UFormat')) { return (FormattedKind 'uformat' $b.BoundParameters['UFormat'].Value) }
+        return (Fresh 'date' $false)
+    }
+    if ($ast -is [VariableExpressionAst]) {
+        $key = VarKey $ast.VariablePath.UserPath
+        if ($key -eq 'pid') { return (Fresh 'num') }
+        if (-not (IsPlainVariable $ast) -or $script:AssignAll[$key].Count -ne 1 -or $script:Resolving.ContainsKey($key)) { return $null }
+        $script:Resolving[$key] = $true
+        try { return (FreshKind $script:AssignAll[$key][0]) } finally { $script:Resolving.Remove($key) }
+    }
+    if ($ast -isnot [MemberExpressionAst]) { return $null }
+    $m = MemberName $ast
+    if ($ast.Expression -is [TypeExpressionAst]) {
+        $t = TypeTail $ast.Expression.TypeName.FullName
+        if ($t -eq 'guid' -and $m -eq 'newguid') { return (Fresh 'guid') }
+        if ($t -in 'datetime', 'datetimeoffset' -and $m -in 'now', 'utcnow', 'today') { return (Fresh 'date' $false) }
+        if ($t -eq 'path' -and $m -eq 'getrandomfilename') { return (Fresh 'text' $false) }
+        return $null
+    }
+    # Only what keeps it a date, a number or a GUID: `.Replace('2026', 'reference')` does not.
+    $on = FreshKind $ast.Expression
+    if ($null -eq $on) { return $null }
+    $given = @($ast.Arguments | Where-Object { $null -ne $_ })
+    if ($ast -isnot [InvokeMemberExpressionAst]) {
+        if ($on.kind -eq 'date' -and $m -eq 'date') { return $on }
+        if ($on.kind -eq 'date' -and $m -match '^(year|month|day|hour|minute|second|millisecond|ticks|dayofyear)$') { return (Fresh 'num') }
+        if (($on.kind -eq 'date' -and $m -eq 'dayofweek') -or ($on.kind -eq 'guid' -and $m -eq 'guid')) { return (Fresh 'text') }
+        return $null
+    }
+    if ($on.kind -eq 'date' -and ($m -match '^add(days|hours|minutes|seconds|months|years|milliseconds|ticks)$' -or $m -in 'touniversaltime', 'tolocaltime')) { return $on }
+    if ($on.kind -eq 'date' -and $m -match '^(tounixtime(milli)?seconds|tofiletime(utc)?)$') { return (Fresh 'num') }
+    if ($m -eq 'tostring' -and -not $given.Count) { return (Fresh 'text' $on.plain) }
+    if ($m -eq 'tostring' -and $on.kind -ne 'text' -and $given.Count -le 2) { return (FormattedKind $on.kind $given[0]) }      # the second is a culture
+    if ($on.kind -ne 'text') { return $null }
+    if ($m -in 'toupper', 'tolower') { return $on }
+    # A cut may leave only a dot of `yyyy.MM`. A random name is 8 letters and digits before its dot.
+    $n = @($given | ForEach-Object { if ($_ -is [ConstantExpressionAst] -and $_.Value -is [int]) { $_.Value } else { 99 } })
+    $random = $ast.Expression -is [InvokeMemberExpressionAst] -and (MemberName $ast.Expression) -eq 'getrandomfilename'
+    if ($m -in 'substring', 'remove' -and ($on.plain -or ($random -and ($m -eq 'remove' -or $n.Count -eq 2) -and ($n | Measure-Object -Sum).Sum -le 8))) { return (Fresh 'text') }
+    return $null
+}
+
+# A replacement in text that holds a fresh name works on what the name prints, which is not known here. Two kinds are
+# known to leave it one: separators (or everything but digits) changed to `-`, `_` or nothing, and a file extension
+# written in the text after it changed to another. Answers the texts it may become, or $null.
+function ReplaceFresh([string]$text, [string]$find, [string]$with, $opt) {
+    $separators = $find -match '^(\\?[-_:. ]|\[(\\?[:. _]|\\?-)+\]\+?|\\s\+?)$' -and $find -ne '.'
+    $letters = $find -match '^(\\D|\[\^0-9\])\+?$'                                          # a month's name has no digit: the empty value
+    # With a letter no date code prints, or at the end of the text only: `\.2026` could be found in the date.
+    $extension = $find -match '^\\?\.(\((\?:)?)?[a-z0-9]*[a-z][a-z0-9]*(\|[a-z0-9]*[a-z][a-z0-9]*)*\)?\$?$' -and
+                 ($find -match '\$$' -or $find -match '^\\\.[a-z0-9]*[g-z][a-z0-9]*$')
+    if (-not (($with -match '^[-_]?$' -and ($separators -or $letters)) -or ($with -match '^(\.[a-z0-9]+)?$' -and $extension))) { return $null }
+    return @([regex]::Replace($(if ($letters) { $text.Replace('x4fresh', '0') } else { $text }), $find, $with, $opt))
+}
+
+# Every way to pick one value from each list, as arrays; $null when a list is empty or there are too many.
+function Picks($lists) {
+    $rows = New-Object Collections.ArrayList
+    [void]$rows.Add(@())
+    foreach ($l in $lists) {
+        $next = New-Object Collections.ArrayList
+        foreach ($row in $rows) { foreach ($v in @($l)) { [void]$next.Add(@($row) + @([string]$v)) } }
+        if ($next.Count -eq 0 -or $next.Count -gt $MAX_VALUES) { return $null }
+        $rows = $next
+    }
+    return , $rows
+}
+
+# Two lists as pairs: every combination while that is few lines to judge. A long loop (`Copy-Item "a\$f" "b\$f"` over 60
+# names) made 3,600, which took the guard past its time and refused the command. Then they go in step, as the loop does,
+# and every value of both is still in one pair. Never fewer than the first reading judges.
+function Pairs($a, $b, [int]$limit) {
+    $a = @($a); $b = @($b)
+    $rows = New-Object Collections.ArrayList
+    if ($a.Count * $b.Count -le $limit) {
+        foreach ($x in $a) { foreach ($y in $b) { [void]$rows.Add(@($x, $y)) } }
+    } elseif ($a.Count -and $b.Count) {
+        for ($i = 0; $i -lt [Math]::Max($a.Count, $b.Count); $i++) { [void]$rows.Add(@($a[$i % $a.Count], $b[$i % $b.Count])) }
+    }
+    return , $rows
+}
+$PAIRED_LINES = 64          # commands judged with a source and a target; about 15 ms each
+
+# What a readable target holds, as paths: a filtered listing is some entry under its folder.
+function Entries($r) {
+    if (-not $r.filter) { return @($r.paths) }
+    $f = if ($r.filter -eq 'PS_FILTERED') { '*' } else { $r.filter }
+    return @($r.paths | ForEach-Object { ([string]$_).TrimEnd('/', '\') + '/' + $f })
+}
+
+# The parts of a list expression, each as the values it may hold: @{ parts = <list> }, or $null when it is not a list
+# written out here. An object, because PowerShell would unroll a returned list of one part into its values.
+function ListParts($ast) {
+    $parts = New-Object Collections.ArrayList
+    if ($ast -is [ParenExpressionAst] -and $ast.Pipeline -is [PipelineAst] -and $ast.Pipeline.PipelineElements.Count -eq 1 -and
+        $ast.Pipeline.PipelineElements[0] -is [CommandExpressionAst]) { return ListParts $ast.Pipeline.PipelineElements[0].Expression }
+    if ($ast -is [InvokeMemberExpressionAst] -and -not $ast.Static -and (MemberName $ast) -eq 'split' -and @($ast.Arguments).Count -eq 1) {
+        $on = @(Vals $ast.Expression); $by = @(Vals $ast.Arguments[0])
+        if ($on.Count -ne 1 -or $by.Count -ne 1 -or -not (IsResolved ([string]$on[0])) -or -not (IsResolved ([string]$by[0])) -or
+            "$on$by" -like '*x4fresh*' -or ([string]$by[0]).Length -ne 1) { return $null }
+        foreach ($x in ([string]$on[0]).Split([char][string]$by[0])) { [void]$parts.Add(@($x)) }
+        return @{ parts = $parts }
+    }
+    if ($ast -is [ArrayLiteralAst]) {
+        foreach ($e in $ast.Elements) { [void]$parts.Add(@(Vals $e)) }
+        return @{ parts = $parts }
+    }
+    if ($ast -is [ArrayExpressionAst]) {
+        foreach ($s in $ast.SubExpression.Statements) {
+            if ($s -isnot [PipelineAst]) { return $null }
+            if ($s.PipelineElements.Count -ne 1 -or $s.PipelineElements[0] -isnot [CommandExpressionAst]) {
+                $r = Finalize (Resolve-Output $s)                                # @(Get-ChildItem ...)
+                if (-not $r.known) { return $null }
+                [void]$parts.Add(@(Entries $r))
+                continue
+            }
+            Add-Parts $parts $s.PipelineElements[0].Expression                   # `@($list)` is the list itself
+        }
+        return @{ parts = $parts }
+    }
+    if ($ast -is [ConvertExpressionAst] -and $ast.Type.TypeName -is [ArrayTypeName]) {
+        Add-Parts $parts $ast.Child
+        return @{ parts = $parts }
+    }
+    if ($ast -is [BinaryExpressionAst] -and $ast.Operator -eq [TokenKind]::Plus) {
+        $first = $ast.Left                      # `'a' + $b + ...` is text: seen here, not once more at every `+`
+        while ($first -is [BinaryExpressionAst] -and $first.Operator -eq [TokenKind]::Plus) { $first = $first.Left }
+        if ($first -is [StringConstantExpressionAst] -or $first -is [ExpandableStringExpressionAst]) { return $null }
+        $l = ListParts $ast.Left                                                 # a list grows by the right side
+        if ($null -eq $l) { return $null }
+        Add-Parts $l.parts $ast.Right
+        return $l
+    }
+    if ($ast -is [VariableExpressionAst]) {
+        # The list itself, so that a loop variable (one of several values) is not read as one list of them all.
+        $k = VarKey $ast.VariablePath.UserPath
+        if ($script:Mutated.ContainsKey($k) -or -not $script:AssignAll.ContainsKey($k) -or $script:AssignAll[$k].Count -ne 1 -or
+            $script:Resolving.ContainsKey($k)) { return $null }
+        $a = $script:AssignAll[$k][0]
+        if ($a -isnot [CommandExpressionAst]) { return $null }
+        $script:Resolving[$k] = $true
+        try { return ListParts $a.Expression } finally { $script:Resolving.Remove($k) }
+    }
+    return $null
+}
+function Add-Parts($parts, $ast) {
+    $l = ListParts $ast
+    if ($null -ne $l) { foreach ($x in $l.parts) { [void]$parts.Add($x) } } else { [void]$parts.Add(@(Vals $ast)) }
+    if ($parts.Count -gt $MAX_VALUES) { $parts.Clear(); [void]$parts.Add(@(UVar 'PS_COMPUTED')) }
+}
+# The arguments of an operator or a method that takes a list: the list's parts, or the one value given.
+function ArgParts($ast) {
+    $parts = New-Object Collections.ArrayList
+    Add-Parts $parts $ast
+    return @{ parts = $parts }
+}
+
+function Combine-Parts($bits, [bool]$rooted) {
+    $out = ''
+    foreach ($b in $bits) {
+        if ($b -eq '') { continue }
+        # Combine starts again at a rooted part: Combine('C:/safe', 'C:/x') is C:/x. Join does not. A part that opens
+        # with an environment variable (`$env:X4_REFERENCE`) usually is rooted; the first reading has it joined.
+        if ($out -eq '' -or ($rooted -and $b -match "^([/\\$SOH]|[A-Za-z]:)")) { $out = $b }
+        else { $out = $out.TrimEnd('/', '\') + '/' + $b.TrimStart('/', '\') }
+    }
+    return $out
+}
+
+$NAME_PARTS = @('getfilename', 'getfilenamewithoutextension', 'getextension', 'getdirectoryname')
+$FILE_PROPERTIES = @{ basename = 'filenamewithoutextension'; name = 'filename'; extension = 'extension'; directoryname = 'directoryname' }
+# Whether every value in these rows is known text: no unresolved part, which a cut or a .NET call would break up, and no
+# date or the like, whose own text is not known.
+function AllPlain($rows) {
+    if ($null -eq $rows) { return $false }
+    foreach ($row in $rows) { foreach ($x in $row) { if (-not (IsResolved ([string]$x)) -or $x -like '*x4fresh*') { return $false } } }
+    return $true
+}
+# That part of each path, cut out of its text the way [IO.Path] does it, or one UNKNOWN value.
+function NamePart($paths, [string]$part) {
+    return @(foreach ($p in @($paths)) {
+        $cut = [regex]::Match([string]$p, '^(?:(.*[/\\]))?([^/\\]*)$')
+        $name = $cut.Groups[2].Value; $dot = $name.LastIndexOf('.')
+        # A colon is a drive's own folder or a stream, which the two PowerShells cut differently.
+        if (-not (AllPlain @(, @($p))) -or $p -match '[*?]' -or $name.Contains(':')) { return (UVar 'PS_COMPUTED') }
+        switch ($part) {
+            'filename' { $name }
+            'filenamewithoutextension' { if ($dot -ge 0) { $name.Substring(0, $dot) } else { $name } }
+            'extension' { if ($dot -ge 0) { $name.Substring($dot) } else { '' } }
+            'directoryname' { $dir = $cut.Groups[1].Value; if ($dir -match '^([A-Za-z]:)?[/\\]+$') { $dir } else { $dir.TrimEnd('/', '\') } }
+        }
+    })
+}
+
+# The values of an expression Vals does not know, or one UNKNOWN value.
+function ExactVals($ast) {
+    $unknown = @(UVar 'PS_COMPUTED')
+    $fresh = FreshKind $ast
+    if ($null -ne $fresh) { return $FRESH_VALUES }
+    $list = ListParts $ast
+    if ($null -ne $list) { return @($list.parts | ForEach-Object { $_ }) }
+    if ($ast -is [ConvertExpressionAst]) { return @(Vals $ast.Child) }
+    if ($ast -is [SubExpressionAst] -and $ast.SubExpression.Statements.Count -eq 1) {
+        $s = $ast.SubExpression.Statements[0]
+        if ($s -is [PipelineAst] -and $s.PipelineElements.Count -eq 1 -and $s.PipelineElements[0] -is [CommandExpressionAst]) {
+            return @(Vals $s.PipelineElements[0].Expression)
+        }
+    }
+    if ($ast -is [UnaryExpressionAst] -and $ast.TokenKind -in [TokenKind]::Join) {
+        $l = ListParts $ast.Child
+        $rows = if ($null -ne $l) { Picks $l.parts } else { $null }
+        if ($null -ne $rows) { return @($rows | ForEach-Object { $_ -join '' }) }
+        return $unknown
+    }
+    if ($ast -is [BinaryExpressionAst]) {
+        $op = $ast.Operator
+        if ($op -eq [TokenKind]::Plus) {
+            $rows = Picks @(@(Vals $ast.Left), @(Vals $ast.Right))
+            if ($null -ne $rows) { return @($rows | ForEach-Object { $_ -join '' }) }
+            return $unknown
+        }
+        # A number, or nothing where the sum fails. `'x' * 1` is text, so there the left side has to be a number.
+        if ($op -in [TokenKind]::Minus, [TokenKind]::Divide, [TokenKind]::Rem, [TokenKind]::Multiply) {
+            $rows = Picks @(@(Vals $ast.Left), @(Vals $ast.Right))
+            if ($null -eq $rows -or ($op -eq [TokenKind]::Multiply -and @($rows | Where-Object { $_[0] -notmatch '^\d+$' }).Count)) { return $unknown }
+            return @(foreach ($row in $rows) {
+                if ($row[0] -notmatch '^-?\d{1,9}$' -or $row[1] -notmatch '^-?\d{1,9}$') { ''; 'x4fresh'; continue }
+                $l = [long]$row[0]; $r = [long]$row[1]
+                if ($op -eq [TokenKind]::Minus) { [string]($l - $r) } elseif ($op -eq [TokenKind]::Multiply) { [string]($l * $r) }
+                elseif ($r -eq 0) { '' } elseif ($op -eq [TokenKind]::Rem) { [string]($l % $r) } else { [string]($l / $r) }
+            })
+        }
+        if ($op -eq [TokenKind]::Format) { return @(FormatVals $ast.Left (ArgParts $ast.Right).parts) }
+        if ($op -eq [TokenKind]::Join) {
+            $l = ListParts $ast.Left
+            $sep = @(Vals $ast.Right)
+            $rows = if ($null -ne $l -and $sep.Count -eq 1) { Picks $l.parts } else { $null }
+            if ($null -ne $rows) { return @($rows | ForEach-Object { $_ -join $sep[0] }) }
+            return $unknown
+        }
+        if ($op -in [TokenKind]::Ireplace, [TokenKind]::Creplace) {
+            $rows = Picks (@(, @(Vals $ast.Left)) + @((ArgParts $ast.Right).parts))
+            if ($null -eq $rows) { return $unknown }
+            $opt = if ($op -eq [TokenKind]::Ireplace) { [Text.RegularExpressions.RegexOptions]::IgnoreCase } else { [Text.RegularExpressions.RegexOptions]::None }
+            $out = @()
+            foreach ($row in $rows) {
+                $with = if ($row.Count -gt 2) { $row[2] } else { '' }
+                if ($row[1] -like '*x4fresh*') { return $unknown }                        # what it looks for is not known
+                if ($row[0] -like '*x4fresh*') {
+                    $made = ReplaceFresh $row[0] $row[1] $with $opt
+                    if ($null -eq $made) { return $unknown }
+                    $out += $made
+                    continue
+                }
+                try { $out += [regex]::Replace($row[0], $row[1], $with, $opt, [TimeSpan]::FromMilliseconds(200)) } catch { return $unknown }
+            }
+            return $out
+        }
+        return $unknown
+    }
+    if ($ast -is [InvokeMemberExpressionAst]) {
+        $m = MemberName $ast
+        $args1 = @($ast.Arguments | Where-Object { $null -ne $_ })
+        if ($ast.Static -and $ast.Expression -is [TypeExpressionAst]) {
+            $t = TypeTail $ast.Expression.TypeName.FullName
+            if ($t -eq 'path' -and $m -eq 'gettemppath') { return @(UVar 'TEMP' $false) }
+            if ($t -eq 'path' -and $m -eq 'gettempfilename') { return @((UVar 'TEMP' $false) + '/x4fresh') }
+            if ($t -eq 'path' -and $m -in 'combine', 'join' -and $args1.Count) {
+                $rows = Picks $(if ($args1.Count -eq 1) { , (ArgParts $args1[0]).parts } else { , @($args1 | ForEach-Object { , @(Vals $_) }) })
+                if ($null -ne $rows) { return @($rows | ForEach-Object { Combine-Parts $_ ($m -eq 'combine') }) }
+                return $unknown
+            }
+            if ($t -eq 'path' -and $m -in $NAME_PARTS -and $args1.Count -eq 1) { return @(NamePart (Vals $args1[0]) $m.Substring(3)) }
+            if ($t -eq 'path' -and $m -eq 'changeextension' -and $args1.Count -eq 2) {
+                $rows = Picks @(@(Vals $args1[0]), @(Vals $args1[1]))
+                if (-not (AllPlain $rows)) { return $unknown }
+                return @($rows | ForEach-Object { [IO.Path]::ChangeExtension($_[0], $_[1]) })
+            }
+            if ($t -eq 'string' -and $m -eq 'format' -and $args1.Count -ge 2) {
+                $parts = if ($args1.Count -eq 2) { (ArgParts $args1[1]).parts } else { @($args1 | Select-Object -Skip 1 | ForEach-Object { , @(Vals $_) }) }
+                return @(FormatVals $args1[0] $parts)
+            }
+            if ($t -eq 'string' -and $m -in 'join', 'concat' -and $args1.Count) {
+                $rest = @($args1 | Select-Object -Skip $(if ($m -eq 'join') { 1 } else { 0 }))
+                $sep = if ($m -eq 'join') { @(Vals $args1[0]) } else { @('') }
+                $rows = if ($sep.Count -ne 1) { $null } elseif ($rest.Count -eq 1) { Picks (ArgParts $rest[0]).parts } else { Picks @($rest | ForEach-Object { , @(Vals $_) }) }
+                if ($null -ne $rows) { return @($rows | ForEach-Object { $_ -join $sep[0] }) }
+                return $unknown
+            }
+        } elseif ($m -eq 'substring' -and $args1.Count -in 1, 2) {
+            $rows = Picks (@(, @(Vals $ast.Expression)) + @($args1 | ForEach-Object { , @(Vals $_) }))
+            if (-not (AllPlain $rows)) { return $unknown }
+            try { return @(foreach ($row in $rows) { if ($args1.Count -eq 1) { $row[0].Substring([int]$row[1]) } else { $row[0].Substring([int]$row[1], [int]$row[2]) } }) }
+            catch { return $unknown }
+        } elseif ($m -in 'trim', 'trimstart', 'trimend', 'tostring', 'tolower', 'toupper', 'tolowerinvariant', 'toupperinvariant', 'replace') {
+            $on = @(Vals $ast.Expression)
+            $rows = Picks (@(, $on) + @($args1 | ForEach-Object { , @(Vals $_) }))
+            if ($null -ne $rows) {
+                $out = @()
+                foreach ($row in $rows) {
+                    $a = @($row | Select-Object -Skip 1)
+                    if ($row[0] -like '*x4fresh*' -and $m -ne 'replace' -and [string]$a[0] -match '[^-_:. ]') { return $unknown }     # Trim('0123456789')
+                    if ($m -eq 'replace' -and $a.Count -eq 2 -and ($row -join '') -like '*x4fresh*') {
+                        if ([string]$a[0] -like '*x4fresh*') { return $unknown }
+                        if ($row[0] -like '*x4fresh*') {
+                            $made = ReplaceFresh $row[0] ([regex]::Escape([string]$a[0])) ([string]$a[1]) ([Text.RegularExpressions.RegexOptions]::None)
+                            if ($null -eq $made) { return $unknown }
+                            $out += $made
+                            continue
+                        }
+                    }
+                    if ($m -eq 'replace' -and $a.Count -eq 2 -and $a[0] -ne '') { $out += $row[0].Replace([string]$a[0], [string]$a[1]) }
+                    elseif ($m -like 'trim*' -and $a.Count -le 1) {
+                        $cs = if ($a.Count) { ([string]$a[0]).ToCharArray() } else { [char[]](' ', "`t", "`r", "`n") }
+                        $out += if ($m -eq 'trim') { $row[0].Trim($cs) } elseif ($m -eq 'trimstart') { $row[0].TrimStart($cs) } else { $row[0].TrimEnd($cs) }
+                    } elseif ($m -like 'to*' -and $a.Count -eq 0) { $out += $row[0] }       # paths are judged without case
+                    elseif ($m -eq 'tostring' -and $a.Count -eq 1 -and $row[0] -match '^\d{1,9}$' -and $a[0] -match '^(0{1,9}|[dD]\d?)$') { $out += ([long]$row[0]).ToString([string]$a[0]) }
+                    else { return $unknown }
+                }
+                return $out
+            }
+            return $unknown
+        }
+    }
+    if ($ast -is [IndexExpressionAst]) {
+        # One element of the list; any of them, where the index is not a plain number.
+        $l = ListParts $ast.Target
+        if ($null -eq $l) {
+            $r = Finalize (Resolve-Target $ast.Target)
+            if (-not $r.known -or $ast.Target -is [VariableExpressionAst]) { return $unknown }
+            return @(Entries $r)
+        }
+        $parts = $l.parts
+        if ($ast.Index -is [ConstantExpressionAst] -and $ast.Index.Value -is [int] -and $ast.Index.Value -lt $parts.Count) { return @($parts[$ast.Index.Value]) }
+        return @($parts | ForEach-Object { $_ })
+    }
+    # Part of the name of a file: (Get-Item x.zip).BaseName
+    if ($ast -is [MemberExpressionAst] -and $ast -isnot [InvokeMemberExpressionAst] -and -not $ast.Static -and (MemberName $ast) -in $FILE_PROPERTIES.Keys) {
+        $r = Finalize (Resolve-Target $ast.Expression)
+        if ($r.known -and -not $r.filter -and @($r.paths).Count) {
+            $part = $FILE_PROPERTIES[(MemberName $ast)]
+            $items = @($r.paths | ForEach-Object { ([string]$_).TrimEnd('/', '\') })
+            NamePart $items $part
+            if ($part -eq 'filenamewithoutextension') { NamePart $items 'filename' }      # a folder's BaseName keeps the dot
+            return
+        }
+    }
+    if (-not $script:Working.Add($ast)) { return $unknown }      # Unres asks here again: do not go round in circles
+    try { $r = Finalize (Resolve-Target $ast) } finally { [void]$script:Working.Remove($ast) }
+    if ($r.known -and -not $r.filter -and @($r.paths).Count) { return @($r.paths) }
+    return $unknown
+}
+
+# `{0:yyyyMMdd}` given a fresh name, as `{0}`: the format is one that prints a date, or on a number its own letters.
+function DateItems($row) {
+    return [regex]::Replace($row[0], '\{(\d):([^{}]+)\}', {
+        param($m)
+        $i = 1 + [int]$m.Groups[1].Value; $f = $m.Groups[2].Value
+        $date = $f.Length -gt 1 -and $f -cmatch '[yMdHhmsf]' -and $f -cmatch '^(?![. ])(?>(yy(yy)?|MM|dd|HH|hh|mm|ss|f{1,7}|[-_. ])+)$'
+        if ($date -and $i -lt $row.Count -and $row[$i] -cin $FRESH_VALUES) { '{' + $m.Groups[1].Value + '}' } else { $m.Value }
+    }.GetNewClosure())
+}
+
+function FormatVals($format, $parts) {
+    $rows = Picks (@(, @(Vals $format)) + @($parts))
+    if ($null -eq $rows) { return (UVar 'PS_COMPUTED') }
+    $out = @()
+    foreach ($row in $rows) {
+        # `{0:text}` prints words of its own for a number; only the plain number and width forms are worked out.
+        $row[0] = DateItems $row
+        if ($row[0] -match '\{\d+(,-?\d+)?:(?![DdXxNnFfGg0#.,]*\d*\})') { return (UVar 'PS_COMPUTED') }
+        try { $out += [string]::Format([Globalization.CultureInfo]::InvariantCulture, $row[0], [object[]]@($row | Select-Object -Skip 1)) }
+        catch { return (UVar 'PS_COMPUTED') }
+    }
+    return $out
+}
+
+# Where a command takes ONE value and the variable holds several (a loop), the first reading judges the first of
+# them; the exact reading judges all.
+function OneOrAll($vals) {
+    $vals = @($vals)
+    if ($script:Exact -or $vals.Count -le 1) { return $vals }
+    $script:Guessed = $true
+    return $vals[0]
+}
+# The same for a folder to change to, where only one can be written down: several are UNKNOWN. Not when the two differ only
+# in a fresh name being there or not: then it is the one with the name, so that `..` after it is followed. What joined the
+# name to the rest may be gone as well: Combine drops the separator before an empty part, TrimEnd('-') the dash.
+function OneOrUnknown($vals) {
+    $v = @(OneOrAll $vals)
+    if ($v.Count -le 1) { return $v }
+    $named = @($v | Where-Object { ([string]$_).Contains('x4fresh') })
+    if ($v.Count -eq 2 -and $named.Count -eq 1 -and
+        @($v | ForEach-Object { ([string]$_).Replace('x4fresh', '').TrimEnd('/', '\', '-', '_', '.', ' ') } | Select-Object -Unique).Count -eq 1) {
+        return $named[0]
+    }
+    return (UVar 'PS_COMPUTED')
+}
+
+# What Vals answers for an expression it does not evaluate.
+function Guess($ast) {
+    if ($script:Exact) { return @(ExactVals $ast) }
+    $script:Guessed = $true
+    return (Flatten $ast)
+}
+
 function Flatten($ast) {
     # An expression we do not evaluate: keep what it NAMES. `Join-Path $env:X4_REFERENCE
     # 'libraries'` becomes "${X4_REFERENCE}/libraries", which is what it means.
@@ -286,6 +774,14 @@ function VarValue([VariableExpressionAst]$v) {
     if ($key -like 'env:*') { return @(UVar $name $false) }
     if ($key -eq 'pwd') { return @('.') }
     if ($key -eq 'null' -or $key -eq 'true' -or $key -eq 'false') { return @('') }
+    if ($script:Exact) {
+        if ($script:Resolving.ContainsKey($key)) { return @(UVar $name) }
+        $script:Resolving[$key] = $true
+        try { return @(VarHolds $v $key $name) } finally { $script:Resolving.Remove($key) }
+    }
+    return @(VarHolds $v $key $name)
+}
+function VarHolds([VariableExpressionAst]$v, [string]$key, [string]$name) {
     if ($script:Assign.ContainsKey($key) -and $null -ne $script:Assign[$key]) { return $script:Assign[$key] }
     # A variable holding COMMAND OUTPUT (`$t = Join-Path ...`, `$d = Get-Item ...`, a
     # foreach loop variable) or the pipeline item: resolved to the paths it holds when
@@ -304,10 +800,26 @@ function Vals($ast) {
     if ($ast -is [ConstantExpressionAst]) { return @([string]$ast.Value) }
     if ($ast -is [VariableExpressionAst]) { return VarValue $ast }
     if ($ast -is [ExpandableStringExpressionAst]) {
+        if ($script:Exact) {
+            $rows = Picks @($ast.NestedExpressions | ForEach-Object { , @(Vals $_) })
+            if ($null -eq $rows) { return @(UVar 'PS_COMPUTED') }
+            return @(foreach ($row in $rows) {
+                # By position: replacing the text `$p` everywhere would also change the start of `$path`.
+                $s = ''; $rest = $ast.Value; $i = 0
+                foreach ($n in $ast.NestedExpressions) {
+                    $k = $rest.IndexOf($n.Extent.Text, [StringComparison]::Ordinal)
+                    if ($k -lt 0) { $s = UVar 'PS_COMPUTED'; $rest = ''; break }
+                    $s += $rest.Substring(0, $k) + [string]$row[$i]
+                    $rest = $rest.Substring($k + $n.Extent.Text.Length); $i++
+                }
+                $s + $rest
+            })
+        }
         $s = $ast.Value
+        if ($ast.NestedExpressions.Count -gt 1) { $script:Guessed = $true }      # `$p` is also the start of `$path`
         foreach ($n in $ast.NestedExpressions) {
-            $rep = if ($n -is [VariableExpressionAst]) { (VarValue $n) | Select-Object -First 1 }
-                   else { @((Finalize (Resolve-Target $n)).paths) | Select-Object -First 1 }
+            $rep = if ($n -is [VariableExpressionAst]) { $held = @(VarValue $n); if ($held.Count -gt 1) { $script:Guessed = $true }; $held[0] }
+                   else { $script:Guessed = $true; @((Finalize (Resolve-Target $n)).paths) | Select-Object -First 1 }
             # NestedExpressions carry their own source text; the Value holds it verbatim.
             if ($script:FoldAppends) {
                 $count = [regex]::Matches($s, [regex]::Escape($n.Extent.Text)).Count
@@ -327,16 +839,17 @@ function Vals($ast) {
         if ($inner -is [PipelineAst] -and $inner.PipelineElements.Count -eq 1 -and $inner.PipelineElements[0] -is [CommandExpressionAst]) {
             return Vals $inner.PipelineElements[0].Expression
         }
-        return Flatten $ast
+        return (Guess $ast)
     }
-    if ($ast -is [BinaryExpressionAst] -and $ast.Operator -eq [TokenKind]::Plus) {
+    if ($ast -is [BinaryExpressionAst] -and $ast.Operator -eq [TokenKind]::Plus -and -not $script:Exact) {
+        if ($ast.Left -isnot [StringConstantExpressionAst] -and $ast.Left -isnot [ExpandableStringExpressionAst]) { $script:Guessed = $true }
         $l = @(Vals $ast.Left); $r = @(Vals $ast.Right)
         if ($l.Count -eq 1 -and $r.Count -eq 1) {
             if ($script:FoldAppends) { Use-FoldBudget (([string]$l[0]).Length + ([string]$r[0]).Length) }
             return @($l[0] + $r[0])
         }
     }
-    return Flatten $ast
+    return (Guess $ast)
 }
 
 # ------------------------------------------------------------------ commands
@@ -438,7 +951,15 @@ $script:RDepth = 0
 function RT([bool]$known, $paths, $filter = $null, [bool]$children = $false, [bool]$recurse = $false) {
     return @{ known = $known; paths = @($paths); filter = $filter; children = $children; recurse = $recurse }
 }
-function Unres($ast) { return (RT $false @(Flatten $ast)) }
+function Unres($ast) {
+    if ($script:Exact) {
+        if ($null -eq $ast -or $script:Working.Contains($ast)) { return (RT $false @(UVar 'PS_COMPUTED')) }
+        $v = @(ExactVals $ast)
+        return (RT (-not (AnyOpaque $v)) $v)
+    }
+    $script:Guessed = $true
+    return (RT $false @(Flatten $ast))
+}
 $PATH_MEMBERS = @('fullname', 'pspath', 'path', 'providerpath', 'literalpath', 'fullpath')
 
 function Finalize($r) {
@@ -509,6 +1030,8 @@ function Resolve-Target1($e) {
             $tail = TypeTail $e.Expression.TypeName.FullName
             $mn = MemberName $e
             if ($tail -eq 'path' -and $mn -in 'combine', 'join') {
+                if ($script:Exact) { $v = @(ExactVals $e); return (RT (-not (AnyOpaque $v)) $v) }
+                $script:Guessed = $true
                 $known = $true; $bits = @()
                 foreach ($x in $e.Arguments) {
                     $r = Finalize (Resolve-Target $x)
@@ -634,9 +1157,8 @@ function Resolve-Produced([CommandAst]$cmd, $pipe) {
             $known = $known -and $ex.known
             $tails = @($tails | ForEach-Object { $_ + '/' + (@($ex.paths) -join '/') })
         }
-        $out = @()
-        foreach ($bp in @($base.paths)) { foreach ($tp in $tails) { $out += ([string]$bp).TrimEnd('/', '\') + '/' + $tp } }
-        return (RT $known $out)
+        $limit = if ($script:Exact) { $MAX_VALUES } else { [int]::MaxValue }
+        return (RT $known @(foreach ($row in (Pairs $base.paths $tails $limit)) { ([string]$row[0]).TrimEnd('/', '\') + '/' + $row[1] }))
     }
     if ($cn -eq 'split-path') {
         $base = BTarget $b @('Path', 'LiteralPath')
@@ -805,10 +1327,13 @@ function IsStopParsing($e) {
 # The verbatim text as the program's own command line reads it: whitespace separates words, double quotes group
 # and are removed. A `%NAME%` part is environment text at run time, so it is an UNRESOLVED part, never literal.
 # `""` inside a quoted word is a literal quote to most programs, so where the words end is not known: reported unread.
+# So are two forms only cmd reads: `"rd /s /q "<path>""`, whose outer quotes cmd takes off (seen by a quote that closes
+# after a space with text right behind it), and `^"`, a plain quote to cmd and a caret in the path to other programs.
 function Split-Verbatim([string]$text) {
     $words = New-Object Collections.Generic.List[string]
     $cur = New-Object Text.StringBuilder
     $inq = $false; $have = $false; $justClosed = $false
+    if ($text.Contains('^"') -or $text -match '^[^"]*(?:"[^"]*"[^"]*)*"[^"]*\s"[^\s"]') { Unknown "--%: a nested or escaped quote the guard cannot place: $text" }
     foreach ($ch in $text.ToCharArray()) {
         if ($ch -eq '"') {
             if ($justClosed) { Unknown "--%: a doubled quote inside quotes the guard cannot place: $text" }
@@ -835,9 +1360,8 @@ function Redirs([CommandBaseAst]$c) {
         if ($x -isnot [FileRedirectionAst]) { continue }
         $loc = $x.Location
         if ($loc -is [VariableExpressionAst] -and $loc.VariablePath.UserPath -eq 'null') { continue }
-        $t = @(Vals $loc) | Select-Object -First 1
         $op = if ($x.Append) { '>>' } else { '>' }
-        $r += " $op " + (Q $t)
+        foreach ($t in (OneOrAll @(Vals $loc))) { $r += " $op " + (Q $t) }
     }
     return $r
 }
@@ -859,6 +1383,13 @@ $SAFE_VERBS = @('get', 'test', 'select', 'format', 'measure', 'join', 'split', '
                 'wait', 'show', 'read', 'write', 'trace', 'import', 'out', 'start', 'stop', 'push',
                 'pop', 'enter', 'exit', 'debug', 'receive', 'invoke', 'new', 'add', 'use', 'tee',
                 'suspend', 'resume', 'confirm', 'approve', 'search', 'watch', 'ping', 'step')
+
+# The lines of a command that takes every source to one target.
+function Transfers([string]$verb, $from, $to, [string]$red) {
+    $from = @($from); $to = @($to)
+    if ($to.Count -le 1 -or $from.Count * $to.Count -le $PAIRED_LINES) { foreach ($d in $to) { "$verb $(Words $from) $(Q $d)$red" } }
+    else { foreach ($row in (Pairs $from $to 0)) { "$verb $(Q $row[0]) $(Q $row[1])$red" } }
+}
 
 function Translate-Command([CommandAst]$c) {
     $lines = New-Object Collections.Generic.List[string]
@@ -929,23 +1460,29 @@ function Translate-Command([CommandAst]$c) {
             $pat = @(BVals $binding @('Filter', 'Include')) | Select-Object -First 1
             if ($pat -and $pat -ne '*' -and $pat -ne '*.*') { $t.scoped = $true; $t.filter = $pat }
             foreach ($p in $t.paths) {
-                if ($t.scoped) { $lines.Add("find $(Q $p) -name $(Q $t.filter) -delete$red") }
+                if ($t.scoped) {
+                    $lines.Add("find $(Q $p) -name $(Q $t.filter) -delete$red")
+                    # -Recurse deletes a folder that matches WITH its files, which find -delete cannot.
+                    if (IsSet $binding 'Recurse') { $lines.Add("rm -rf $(Words (Entries @{ paths = @($p); filter = $t.filter }))") }
+                }
                 else { $lines.Add("rm -rf $(Q $p)$red") }
             }
             return $lines
         }
         { $_ -in 'move-item', 'copy-item' } {
             $t = Targets $c $binding @('Path', 'LiteralPath') ($name -eq 'move-item')
-            $dst = @(WriteDest $binding @('Destination') $raw) | Select-Object -First 1
-            if (-not $dst) { $dst = '.' }
+            $dsts = @(OneOrAll (WriteDest $binding @('Destination') $raw))
+            if (-not $dsts) { $dsts = @('.') }
             $verb = if ($name -eq 'move-item') { 'mv' } else { 'cp -r' }
-            if ($t.paths.Count) { $lines.Add("$verb $(Words $t.paths) $(Q $dst)$red") }
+            if ($t.paths.Count) { foreach ($l in (Transfers $verb $t.paths $dsts $red)) { $lines.Add($l) } }
             return $lines
         }
         'rename-item' {
             $t = Targets $c $binding @('Path', 'LiteralPath') $true
-            $nn = @(BVals $binding @('NewName')) | Select-Object -First 1
-            foreach ($p in $t.paths) {
+            $nns = @(OneOrAll (BVals $binding @('NewName')))
+            if (-not $nns.Count) { $nns = @($null) }
+            foreach ($row in (Pairs $t.paths $nns $PAIRED_LINES)) {
+                $p, $nn = $row
                 $dst = $nn
                 if ($nn -and $nn -notmatch '[/\\]') {
                     $cut = [Math]::Max($p.LastIndexOf('/'), $p.LastIndexOf('\'))
@@ -993,16 +1530,16 @@ function Translate-Command([CommandAst]$c) {
         }
         'expand-archive' {
             $t = Targets $c $binding @('Path', 'LiteralPath')
-            $d = @(WriteDest $binding @('DestinationPath') $raw) | Select-Object -First 1
-            if (-not $d) { $d = '.' }
-            $lines.Add("cp -r $(Words $t.paths) $(Q $d)$red")
+            $ds = @(OneOrAll (WriteDest $binding @('DestinationPath') $raw))
+            if (-not $ds) { $ds = @('.') }
+            foreach ($l in (Transfers 'cp -r' $t.paths $ds $red)) { $lines.Add($l) }
             return $lines
         }
         'compress-archive' {
-            $d = @(WriteDest $binding @('DestinationPath') $raw) | Select-Object -First 1
-            if (-not $d) { Unknown "Compress-Archive with no resolvable -DestinationPath"; return $lines }
+            $ds = @(OneOrAll (WriteDest $binding @('DestinationPath') $raw))
+            if (-not $ds) { Unknown "Compress-Archive with no resolvable -DestinationPath"; return $lines }
             $op = if (IsSet $binding 'Update') { '>>' } else { '>' }
-            $lines.Add(": $op $(Q $d)$red")
+            foreach ($d in $ds) { $lines.Add(": $op $(Q $d)$red") }
             return $lines
         }
         { $_ -in 'invoke-webrequest', 'invoke-restmethod' } {
@@ -1027,7 +1564,8 @@ function Translate-Command([CommandAst]$c) {
         'new-item' {
             $paths = @(WriteDest $binding @('Path') $raw)
             if ($paths.Count -eq 0) { $paths = @('.') }
-            $nm = @(BVals $binding @('Name')) | Select-Object -First 1
+            $nms = @(OneOrAll (BVals $binding @('Name')))
+            if (-not $nms.Count) { $nms = @($null) }
             $type = (@(BVals $binding @('ItemType')) | Select-Object -First 1)
             $isDir = ((LeafName $raw).ToLowerInvariant() -in 'md', 'mkdir') -or ($type -and $type.ToLowerInvariant() -eq 'directory')
             # F331 follow-up: a LINK item carries a TARGET (-Value, alias -Target), and every later
@@ -1051,7 +1589,8 @@ function Translate-Command([CommandAst]$c) {
                 $linkTo = @(BVals $binding @('Value')) | Select-Object -First 1
                 if ($null -eq $linkTo -or "$linkTo" -eq '') { $linkTo = UVar 'PS_LINK_TARGET' }
             }
-            foreach ($p in $paths) {
+            foreach ($row in (Pairs $paths $nms $PAIRED_LINES)) {
+                $p, $nm = $row
                 $full = if ($nm) { $p.TrimEnd('/', '\') + '/' + $nm } else { $p }
                 if ($isLink) {
                     $lnv = if ($linkKind -eq 'hardlink') { 'ln' } else { 'ln -s' }
@@ -1064,7 +1603,7 @@ function Translate-Command([CommandAst]$c) {
             return $lines
         }
         'set-location' {
-            $p = @(BVals $binding @('Path', 'LiteralPath')) | Select-Object -First 1
+            $p = OneOrUnknown (BVals $binding @('Path', 'LiteralPath'))
             if ($p) { $lines.Add("cd $(Q $p)") }
             # `Set-Location -StackName s` makes s the default stack. MEASURED (pwsh 7): a stack that
             # does not exist is refused ("Cannot find path") and the default stays, so a name this
@@ -1076,7 +1615,7 @@ function Translate-Command([CommandAst]$c) {
             return $lines
         }
         'push-location' {
-            $p = @(BVals $binding @('Path', 'LiteralPath')) | Select-Object -First 1
+            $p = OneOrUnknown (BVals $binding @('Path', 'LiteralPath'))
             # No path: the current location is pushed and stays in force.
             $lines.Add($(if ($p) { "pushd $(Q $p)" } else { 'pushd .' }))
             $script:LocPushes.Add((LocStack $binding))
@@ -1224,7 +1763,18 @@ function TypeTail($typeName) {
 
 function MemberName($m) { return ($m.Member.Extent.Text).Trim("'", '"').ToLowerInvariant() }
 
-function FirstVal($ast) { return @(Vals $ast) | Select-Object -First 1 }
+function FirstVal($ast) { return @(OneOrAll (Vals $ast)) | Select-Object -First 1 }
+# The arguments a call takes, in rows that hold every value of every argument at least once (the first reading has
+# one row). Not every combination: a source and a target are judged each for itself.
+function ArgRows($asts) {
+    if (-not $script:Exact) { return @{ rows = @(, @(foreach ($x in $asts) { FirstVal $x })) } }
+    $vals = @($asts | ForEach-Object { $v = @(Vals $_); if (-not $v.Count) { $v = @($null) }; , $v })
+    $most = 1
+    foreach ($v in $vals) { if ($v.Count -gt $most) { $most = $v.Count } }
+    $rows = New-Object Collections.ArrayList
+    for ($i = 0; $i -lt $most; $i++) { [void]$rows.Add(@(foreach ($v in $vals) { $v[$i % $v.Count] })) }
+    return @{ rows = $rows }
+}
 
 function IsResolved([string]$v) { return ($null -ne $v) -and ($v -notmatch "[$SOH$STX]") }
 
@@ -1250,14 +1800,13 @@ function Resolve-FileObject($e, [int]$depth = 0) {
     }
     if ($e -is [ConvertExpressionAst]) {
         if ($FILE_OBJECT_TAILS -contains (TypeTail $e.Type.TypeName.FullName)) {
-            $v = FirstVal $e.Child
-            return @{ kind = 'file'; paths = @($v) }
+            return @{ kind = 'file'; paths = @(OneOrAll (Vals $e.Child)) }
         }
         return Resolve-FileObject $e.Child ($depth + 1)
     }
     if ($e -is [InvokeMemberExpressionAst] -and $e.Static -and $e.Expression -is [TypeExpressionAst] -and
         (MemberName $e) -eq 'new' -and $FILE_OBJECT_TAILS -contains (TypeTail $e.Expression.TypeName.FullName)) {
-        if ($e.Arguments.Count -ge 1) { return @{ kind = 'file'; paths = @(FirstVal $e.Arguments[0]) } }
+        if ($e.Arguments.Count -ge 1) { return @{ kind = 'file'; paths = @(OneOrAll (Vals $e.Arguments[0])) } }
         return @{ kind = 'unknown' }
     }
     if ($e -is [VariableExpressionAst]) {
@@ -1319,7 +1868,7 @@ function Resolve-Producer([CommandAst]$cmd, $pipe, [int]$depth) {
         $t = @(BVals $b @('TypeName')) | Select-Object -First 1
         if ($t -and $FILE_OBJECT_TAILS -contains (TypeTail $t)) {
             $al = @(BVals $b @('ArgumentList'))
-            if ($al.Count -ge 1) { return @{ kind = 'file'; paths = @($al[0]) } }
+            if ($al.Count -ge 1) { return @{ kind = 'file'; paths = @(OneOrAll $al) } }
             return @{ kind = 'unknown' }
         }
         if ($t) { return @{ kind = 'notfile' } }
@@ -1336,27 +1885,30 @@ function FromSource($up) {
 
 function MemberLines([string]$member, $paths, [string]$filter, $args2) {
     $out = @()
+    $ds = @($args2)
+    if (-not $ds.Count) { $ds = @($null) }        # a call with no argument is judged too
     foreach ($p in $paths) {
         if (-not (IsResolved $p)) {
             Unknown ".${member}() on an object whose path cannot be resolved"
         }
         switch -regex ($member) {
             '^delete$' {
-                if ($filter) { $out += "find $(Q $p) -name $(Q $filter) -delete" } else { $out += "rm -rf $(Q $p)" }
+                if ($filter) {
+                    $out += "find $(Q $p) -name $(Q $filter) -delete"
+                    # .Delete($true) takes a folder WITH its files, like Remove-Item -Recurse.
+                    if (@($args2).Count) { $out += "rm -rf $(Words (Entries @{ paths = @($p); filter = $filter }))" }
+                } else { $out += "rm -rf $(Q $p)" }
             }
             '^(moveto|replace)$' {
-                $d = $args2 | Select-Object -First 1
-                if (IsResolved $d) { $out += "mv $(Q $p) $(Q $d)" } else { Unknown ".${member}() to a destination that cannot be resolved" }
+                foreach ($d in $ds) { if (IsResolved $d) { $out += "mv $(Q $p) $(Q $d)" } else { Unknown ".${member}() to a destination that cannot be resolved" } }
             }
             '^copyto$' {
-                $d = $args2 | Select-Object -First 1
-                if (IsResolved $d) { $out += "cp -r $(Q $p) $(Q $d)" } else { Unknown ".${member}() to a destination that cannot be resolved" }
+                foreach ($d in $ds) { if (IsResolved $d) { $out += "cp -r $(Q $p) $(Q $d)" } else { Unknown ".${member}() to a destination that cannot be resolved" } }
             }
             '^(create|createtext|openwrite|open)$' { $out += ": > $(Q $p)" }
             '^(appendtext|encrypt|decrypt|setaccesscontrol)$' { $out += ": >> $(Q $p)" }
             '^createsubdirectory$' {
-                $d = $args2 | Select-Object -First 1
-                $out += ": >> $(Q ($p.TrimEnd('/', '\') + '/' + $d))"
+                foreach ($d in $ds) { $out += ": >> $(Q ($p.TrimEnd('/', '\') + '/' + $d))" }
             }
         }
     }
@@ -1374,8 +1926,10 @@ function Translate-Code($ast, [string]$what, [string]$label) {
     $textual = $null -ne $ast -and (
         $ast -is [StringConstantExpressionAst] -or $ast -is [ExpandableStringExpressionAst] -or
         $ast -is [VariableExpressionAst] -or $ast -is [BinaryExpressionAst])
-    $txt = if ($textual) { FirstVal $ast } else { $null }
-    if (-not $textual -or -not $txt -or $txt -match "[$SOH$STX]") {
+    # Each text it can be is judged, one after the other, as a loop runs them. A date in it is judged present and empty.
+    # shortcut: more than 8 texts stay UNKNOWN; each may run text of its own, four levels deep.
+    $texts = if ($textual) { @(OneOrAll (Vals $ast)) } else { @() }
+    if (-not $texts.Count -or $texts.Count -gt 8 -or @($texts | Where-Object { -not $_ -or $_ -match "[$SOH$STX]" }).Count) {
         Unknown "$what of text the guard cannot read: $label"
         return @()
     }
@@ -1384,7 +1938,7 @@ function Translate-Code($ast, [string]$what, [string]$label) {
         return @()
     }
     $script:Depth++
-    try { return @(Translate-Text $txt) }
+    try { return @(foreach ($t in $texts) { Translate-Text $t }) }
     catch [FormatException] { Unknown "$what of text that does not parse as PowerShell: $label"; return @() }
     finally { $script:Depth-- }
 }
@@ -1576,13 +2130,15 @@ function Translate-Member([InvokeMemberExpressionAst]$m) {
         # dropped (read as a `create`, a truncation of the link path). Now `ln -s`, judged by
         # its target, and the link path stays a write where it lands.
         if ($member -eq 'createsymboliclink') {
-            $a = @(foreach ($x in ($m.Arguments | Select-Object -First 2)) { FirstVal $x })
-            if ($a.Count -lt 2) {
+            if (@($m.Arguments).Count -lt 2) {
                 Unknown "[$($m.Expression.TypeName.FullName)]::$($m.Member.Extent.Text)() with no path the guard can read"
                 return @()
             }
-            $to = if ($null -eq $a[1] -or "$($a[1])" -eq '') { UVar 'PS_LINK_TARGET' } else { $a[1] }
-            return @(": >> $(Q $a[0])", "ln -s -- $(Q $to) $(Q $a[0])")
+            return @(foreach ($a in (ArgRows @($m.Arguments | Select-Object -First 2)).rows) {
+                $to = if ($null -eq $a[1] -or "$($a[1])" -eq '') { UVar 'PS_LINK_TARGET' } else { $a[1] }
+                ": >> $(Q $a[0])"
+                "ln -s -- $(Q $to) $(Q $a[0])"
+            })
         }
         $kind = switch -regex ($member) {
             '^(delete|deletefile|deletedirectory)$' { 'rm' ; break }
@@ -1596,27 +2152,27 @@ function Translate-Member([InvokeMemberExpressionAst]$m) {
         }
         if (-not $kind) { return @() }
         $need = if ($kind -in 'mv', 'cp', 'replace') { 2 } else { 1 }
-        $a = @(foreach ($x in ($m.Arguments | Select-Object -First $need)) { FirstVal $x })
-        if ($a.Count -lt $need) {
+        if (@($m.Arguments | Where-Object { $null -ne $_ }).Count -lt $need) {
             Unknown "[$($m.Expression.TypeName.FullName)]::$($m.Member.Extent.Text)() with no path the guard can read"
             return @()
         }
         # Unresolved is UNKNOWN (ask) -- and the line is still emitted, so a path that
         # names a root through its variable (`"$env:X4_REFERENCE/a"`) still reaches the
         # root rules and a deny still wins, exactly as it does for Remove-Item.
-        if (-not (IsResolved $a[0]) -or ($need -eq 2 -and -not (IsResolved $a[1]))) {
-            Unknown "[$($m.Expression.TypeName.FullName)]::$($m.Member.Extent.Text)() on a path that cannot be resolved"
-        }
-        switch ($kind) {
-            'rm'      { return @("rm -rf $(Q $a[0])") }
-            'trunc'   { return @(": > $(Q $a[0])") }
-            'append'  { return @(": >> $(Q $a[0])") }
-            'mv'      { return @("mv $(Q $a[0]) $(Q $a[1])") }
-            'cp'      { return @("cp -r $(Q $a[0]) $(Q $a[1])") }
-            # File.Replace(source, destination, backup): destination is overwritten by source
-            'replace' { return @("mv $(Q $a[0]) $(Q $a[1])") }
-        }
-        return @()
+        return @(foreach ($a in (ArgRows @($m.Arguments | Select-Object -First $need)).rows) {
+            if (-not (IsResolved $a[0]) -or ($need -eq 2 -and -not (IsResolved $a[1]))) {
+                Unknown "[$($m.Expression.TypeName.FullName)]::$($m.Member.Extent.Text)() on a path that cannot be resolved"
+            }
+            switch ($kind) {
+                'rm'      { "rm -rf $(Q $a[0])" }
+                'trunc'   { ": > $(Q $a[0])" }
+                'append'  { ": >> $(Q $a[0])" }
+                'mv'      { "mv $(Q $a[0]) $(Q $a[1])" }
+                'cp'      { "cp -r $(Q $a[0]) $(Q $a[1])" }
+                # File.Replace(source, destination, backup): destination is overwritten by source
+                'replace' { "mv $(Q $a[0]) $(Q $a[1])" }
+            }
+        })
     }
     if ($member -in 'invokescript', 'newscriptblock', 'addscript') {
         return @(Translate-Code (@($m.Arguments)[0]) ".$member()" $m.Extent.Text)
@@ -1626,7 +2182,7 @@ function Translate-Member([InvokeMemberExpressionAst]$m) {
     if (-not ($strong -or $ambig)) { return @() }
     $obj = Resolve-FileObject $m.Expression
     if ($obj.kind -eq 'file') {
-        $a = @(foreach ($x in ($m.Arguments | Select-Object -First 1)) { FirstVal $x })
+        $a = @(foreach ($x in ($m.Arguments | Select-Object -First 1)) { OneOrAll (Vals $x) })
         return @(MemberLines $member $obj.paths $obj.filter $a)
     }
     if ($obj.kind -eq 'unknown' -and $strong) {
@@ -1636,6 +2192,7 @@ function Translate-Member([InvokeMemberExpressionAst]$m) {
 }
 
 function Collect-Assignments($ast) {
+    foreach ($pm in $ast.FindAll({ param($x) $x -is [ParameterAst] }, $true)) { $script:Parameters[(VarKey $pm.Name.VariablePath.UserPath)] = $true }
     # A `foreach ($f in <collection>)` loop variable holds each item of <collection>:
     # `foreach ($f in gci <S>) { Remove-Item $f.FullName }` deletes <S>'s entries, and read
     # as an unassigned `$f` it named nothing (the reviewer's pre-arc note). FIRST, because an
@@ -1653,7 +2210,8 @@ function Collect-Assignments($ast) {
     # A variable CHANGED after its assignment (`$p.Path = ...`, `$p['Path'] = ...`, `$p += ...`, `$t += 'e'`,
     # `$p.Add(...)`/`.Remove(...)`) no longer holds what that assignment said: its value and splat table are
     # AMBIGUOUS, never the stale first value (issue #35 review, MEASURED: all of these read the old target).
-    $script:Mutated = @{}
+    # The exact reading relies on this record, so text run by the command (`iex '...'`) adds to it and never clears it.
+    if (-not ($script:Exact -and $script:Depth -gt 0)) { $script:Mutated = @{} }
     foreach ($as in $ast.FindAll({ param($x) $x -is [AssignmentStatementAst] }, $true)) {
         $left = $as.Left
         while ($left -is [MemberExpressionAst] -or $left -is [IndexExpressionAst]) {
@@ -1773,11 +2331,34 @@ function Collect-Assignments($ast) {
 
 function Fold-Append([AssignmentStatementAst]$assignment) {
     $key = VarKey $assignment.Left.VariablePath.UserPath
-    if (-not $script:Assign.ContainsKey($key) -or $null -eq $script:Assign[$key]) { return }
-    if ($assignment.Right -isnot [CommandExpressionAst] -or $assignment.Right.Expression -is [HashtableAst]) { return }
+    if (-not $script:Assign.ContainsKey($key) -or $null -eq $script:Assign[$key]) {
+        # Several values already: what is added may be one more of them.
+        if ($script:Exact -and $script:AssignAll.ContainsKey($key)) { [void]$script:AssignAll[$key].Add($assignment.Right) }
+        return
+    }
+    if ($assignment.Right -isnot [CommandExpressionAst] -and -not $script:Exact) { $script:Guessed = $true; return }
+    if ($assignment.Right -is [CommandExpressionAst] -and $assignment.Right.Expression -is [HashtableAst]) { return }
     $start = $script:AssignAst[$key]
     if ($null -ne $start -and $start.Extent.EndOffset -gt $assignment.Extent.StartOffset) { return }
-    $suffix = @(CandidateVals $assignment.Right.Expression $key)
+    if ($assignment.Right -is [CommandExpressionAst]) { $suffix = @(CandidateVals $assignment.Right.Expression $key) }
+    else {                                                                                # `$l += Join-Path ...`
+        $r = Finalize (Resolve-Output $assignment.Right)
+        $suffix = if ($r.known) { @(Entries $r) } else { @(UVar 'PS_COMPUTED') }
+    }
+    if ($script:Exact) {
+        $old = @($script:Assign[$key])
+        $list = $script:Lists.ContainsKey($key) -or ($start -is [CommandExpressionAst] -and $null -ne (ListParts $start.Expression))
+        if ($list) { $script:Lists[$key] = $true; $new = $old + $suffix }
+        else {
+            $rows = Picks @($old, $suffix)
+            $new = if ($null -eq $rows) { @(UVar 'PS_COMPUTED') } else { @($rows | ForEach-Object { $_ -join '' }) }
+            Use-FoldBudget (($new -join '').Length)
+        }
+        if ($new.Count -gt $MAX_VALUES) { $new = @(UVar 'PS_COMPUTED') }
+        $script:Assign[$key] = [string[]]$new
+        $script:AssignAst[$key] = $null
+        return
+    }
     if ($suffix.Count -ne 1) { return }
     $old = @($script:Assign[$key])
     $isArray = ($old.Count -gt 1) -or ($start -is [CommandExpressionAst] -and
@@ -1834,6 +2415,14 @@ function Translate-Text([string]$src) {
     return $out
 }
 
+# Every reading starts from an empty table of variables and the same working directory. What is unknown adds up.
+function Reset-Reading {
+    $script:Assign = @{}; $script:Tables = @{}; $script:AssignAst = @{}; $script:AssignAll = @{}
+    $script:AmbiguousBindings = @{}; $script:Parameters = @{}
+    $script:SplatNow = @{}; $script:SplatFor = $null; $script:Depth = 0; $script:RDepth = 0
+    $script:LocPushes = New-Object Collections.Generic.List[string]; $script:LocDefault = 'default'; $script:LocLost = $false
+}
+
 try {
     $stdin = [Console]::OpenStandardInput()
     $ms = New-Object IO.MemoryStream
@@ -1841,22 +2430,34 @@ try {
     $src = [Text.Encoding]::UTF8.GetString($ms.ToArray())
     if ($src.Length -gt 0 -and $src[0] -eq [char]0xFEFF) { $src = $src.Substring(1) }
     $lines = @(Translate-Text $src)
-    $alternate = ''
+    $alternates = @()
     # Judge the folded reading separately so both readings start from the same working directory.
-    if ($src.Contains('+=')) {
-        $script:Assign = @{}; $script:Tables = @{}; $script:AssignAst = @{}; $script:AssignAll = @{}
-        $script:AmbiguousBindings = @{}
-        $script:SplatNow = @{}; $script:SplatFor = $null; $script:Depth = 0; $script:RDepth = 0
-        $script:LocPushes = New-Object Collections.Generic.List[string]; $script:LocDefault = 'default'; $script:LocLost = $false
+    $grows = $src.Contains('+=')
+    $tooLong = $false                     # already refused: the exact reading would only build the same text again
+    if ($grows) {
+        Reset-Reading
         $script:FoldAppends = $true
         try {
             $folded = @(Translate-Text $src) -join "`n"
-            if ($folded -cne ($lines -join "`n")) { $alternate = $folded }
+            if ($folded -cne ($lines -join "`n")) { $alternates += $folded }
         } catch [InsufficientMemoryException] {
+            $tooLong = $true
             Unknown $_.Exception.Message
         } finally { $script:FoldAppends = $false }
     }
-    Out-Json @{ ok = $true; command = ($lines -join "`n"); alternate = $alternate; unknown = @($script:Unknown) }
+    if ($script:Guessed -and -not $tooLong) {
+        Reset-Reading
+        $script:Exact = $true
+        $script:FoldAppends = $grows
+        $script:FoldRemaining = 131072
+        try {
+            $exact = @(Translate-Text $src) -join "`n"
+            if ($exact -cne ($lines -join "`n") -and $alternates -cnotcontains $exact) { $alternates += $exact }
+        } catch [InsufficientMemoryException] {
+            Unknown $_.Exception.Message
+        }
+    }
+    Out-Json @{ ok = $true; command = ($lines -join "`n"); alternates = @($alternates); unknown = @($script:Unknown) }
 } catch [FormatException] {
     Out-Json @{ ok = $false; reason = $_.Exception.Message }
 } catch {

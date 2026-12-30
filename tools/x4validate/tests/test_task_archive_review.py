@@ -273,7 +273,7 @@ def test_configured_archive_scope_remains_eligible(tmp_path):
 
 
 @pytest.mark.skipif(os.name != "nt", reason="Windows recycler")
-def test_recycler_propagates_native_refusal_without_a_capacity_estimate(tmp_path, monkeypatch):
+def test_recycler_propagates_a_native_refusal(tmp_path, monkeypatch):
     h, cfg = entry_config(tmp_path)
     from modding_harness import windows_recycle
 
@@ -285,6 +285,7 @@ def test_recycler_propagates_native_refusal_without_a_capacity_estimate(tmp_path
         seen.extend(paths)
         return {path: "test refusal" for path in paths}
 
+    monkeypatch.setattr(h.recycle_room, "refusals", lambda paths: {})
     monkeypatch.setattr(windows_recycle, "recycle", refuse)
     assert h.recycle([p]) == {str(p): "test refusal"}
     assert seen == [str(p)] and p.read_bytes() == b"unique"
@@ -331,6 +332,7 @@ def test_an_empty_recycler_error_is_never_a_success(tmp_path, monkeypatch):
     ok, bad = tmp_path / "ok.bin", tmp_path / "bad.bin"
     ok.write_bytes(b"a")
     bad.write_bytes(b"b")
+    monkeypatch.setattr(h.recycle_room, "refusals", lambda paths: {})
     monkeypatch.setattr(windows_recycle, "recycle", lambda paths: {str(ok): None, str(bad): ""})
     result = h.recycle([ok, bad])
     assert result[str(ok)] is None

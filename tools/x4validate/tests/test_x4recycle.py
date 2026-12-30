@@ -68,3 +68,36 @@ def test_home_alias_is_refused_before_calling_any_backend(tmp_path, monkeypatch)
     with pytest.raises(OSError, match="root or home"):
         recycle_or_raise([home / "sub/.."], recycler=unexpected)
     assert (home / "precious").read_bytes() == b"keep"
+
+
+def test_the_question_about_room_reserves_nothing_and_passes_the_reason_on(monkeypatch):
+    import recycle_room
+    import x4recycle
+    asked = []
+    monkeypatch.setattr(x4recycle.os, "name", "nt")
+    monkeypatch.delenv("PYTEST_CURRENT_TEST")
+    monkeypatch.setattr(recycle_room, "refusals",
+                        lambda paths, **kw: asked.append((paths, kw)) or {paths[0]: "the Recycle Bin is full"})
+    assert x4recycle.no_room(["a", "b"]) == "the Recycle Bin is full"
+    assert asked == [(["a", "b"], {"sending": False})]
+
+
+def test_check_room_only_answers(tmp_path, monkeypatch, capsys):
+    import x4recycle
+    victim = tmp_path / "old"
+    victim.write_bytes(b"keep")
+    assert x4recycle.main(["--check-room", str(victim)]) == 0
+    monkeypatch.setenv("X4_RECYCLE_TEST_NO_ROOM", "the Recycle Bin is full")
+    assert x4recycle.main(["--check-room", str(victim)]) == 1
+    assert "the Recycle Bin is full" in capsys.readouterr().err and victim.read_bytes() == b"keep"
+
+
+def test_one_reason_for_many_files_is_said_once(tmp_path):
+    files = [tmp_path / n for n in ("one", "two", "three")]
+    for f in files:
+        f.write_bytes(b"x")
+    why = {str(files[0]): "the Bin is full", str(files[1]): "the Bin is full", str(files[2]): "in use"}
+    with pytest.raises(OSError) as caught:
+        recycle_or_raise(files, recycler=lambda paths: {p: why[p] for p in paths})
+    said = str(caught.value)
+    assert said.count("the Bin is full") == 1 and said.count("in use") == 1 and all(str(f) in said for f in files)

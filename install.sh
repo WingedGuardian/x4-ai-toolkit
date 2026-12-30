@@ -411,6 +411,7 @@ recycle_before_copy() {   # DEST
   echo "  No toolkit file has been copied, so this folder is still the old version. A changed CLAUDE.md, AGENTS.md or" >&2
   echo "  KNOWLEDGEBASE.md may already be kept under the name given above. Another program may have a file open: close" >&2
   echo "  editors, terminals and agents that use this folder, then run the same command again. That is safe." >&2
+  echo "  Only if the reason says the Recycle Bin is full or could not be checked: empty it or raise its maximum size first." >&2
   return 1
 }
 
@@ -430,22 +431,28 @@ _kb_needs_preserving() {   # DEST
     && ! _h_is_shipped "$1" KNOWLEDGEBASE.md
 }
 
-#: Refuse for want of Python BEFORE the user's CLAUDE.md and AGENTS.md are moved aside. The copy
-#: refused after that, and left a folder in which no agent loads any instructions. The three
-#: conditions are the three places copy_toolkit runs Python: keep them in step.
-precheck_python_for_copy() {   # DEST TRACKED
-  local dest="$1" junk need=""
+#: Refuse for want of Python, or of room in the Recycle Bin, BEFORE the user's CLAUDE.md and AGENTS.md are
+#: moved aside. The copy refused after that, and left a folder in which no agent loads any instructions. The
+#: three conditions are the three places copy_toolkit runs Python: keep them in step.
+precheck_python_and_bin_for_copy() {   # DEST TRACKED
+  local dest="$1" junk need="" old=()
   _kb_needs_preserving "$dest" && need="keep your KNOWLEDGEBASE.md"
   if { [ ! -e "$SRC/BUILD-INFO" ] || [ "$2" = 1 ]; } && [ -e "$dest/BUILD-INFO" ] && [ ! -L "$dest/BUILD-INFO" ]; then
-    need="recycle old installer files"
+    old+=("$dest/BUILD-INFO")
   fi
   for junk in $X4_COPY_PRUNE; do
-    [ ! -e "$dest/$junk" ] && [ ! -L "$dest/$junk" ] || need="recycle old installer files"
+    [ ! -e "$dest/$junk" ] && [ ! -L "$dest/$junk" ] || old+=("$dest/$junk")
   done
+  [ "${#old[@]}" = 0 ] || need="recycle old installer files"
   [ -n "$need" ] || return 0
-  _oc_python && return 0
-  echo "REFUSING: this upgrade needs Python >= 3.10 to $need. Install it, or set X4_PYTHON to one, and" >&2
-  echo "  re-run. Nothing has been changed." >&2
+  if ! _oc_python; then
+    echo "REFUSING: this upgrade needs Python >= 3.10 to $need. Install it, or set X4_PYTHON to one, and" >&2
+    echo "  re-run. Nothing has been changed." >&2
+    exit 1
+  fi
+  [ "${#old[@]}" -gt 0 ] || return 0
+  recycle_installer_paths --check-room "${old[@]}" && return 0
+  echo "  This upgrade recycles those old installer files first. Nothing has been changed." >&2
   exit 1
 }
 
@@ -2774,7 +2781,7 @@ case "$METHOD" in
       tracked_marker=0
       _tracked_copy_set && tracked_marker=1
       precheck_build_info "$TOOLKIT" "$tracked_marker" || exit 1
-      precheck_python_for_copy "$TOOLKIT" "$tracked_marker"
+      precheck_python_and_bin_for_copy "$TOOLKIT" "$tracked_marker"
       announce_copy_plan "$TOOLKIT"
       preserve_user_agents_md "$TOOLKIT"   # after every precheck, before the copy
       preserve_user_claude_md "$TOOLKIT"   # 3.x -> 4.0: same position, same shape
@@ -2825,7 +2832,7 @@ case "$METHOD" in
       tracked_marker=0
       _tracked_copy_set && tracked_marker=1
       precheck_build_info "$TOOLKIT" "$tracked_marker" || exit 1
-      precheck_python_for_copy "$TOOLKIT" "$tracked_marker"
+      precheck_python_and_bin_for_copy "$TOOLKIT" "$tracked_marker"
       announce_copy_plan "$TOOLKIT"
       preserve_user_agents_md "$TOOLKIT"   # after every precheck, before the copy
       preserve_user_claude_md "$TOOLKIT"   # 3.x -> 4.0: same position, same shape

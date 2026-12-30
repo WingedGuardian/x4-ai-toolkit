@@ -370,6 +370,19 @@ def test_a_zone_that_no_map_file_defines_is_still_named(tmp_path, rel, defined):
     assert [f.severity for f in _file_findings(mod, ref)] == ["info"]
 
 
+@pytest.mark.parametrize("applies", [True, False], ids=["switched on", "switched off"])
+def test_a_zone_only_a_switched_off_patch_adds_is_named(tmp_path, applies):
+    """The game never applies an op whose `if=` is false, so the zone it would add does not exist."""
+    ref = _ref(tmp_path)
+    mod = _patch_mod(tmp_path, _ADD_CONNECTION.format("my_zone_macro"), rel="maps/u/sectors.xml")
+    _w(mod / "maps/u/zones.xml", _ZONES.format("my_zone_macro"))
+    rep = _check.Report()
+    if not applies:
+        rep.guarded_off.add(("maps/u/zones.xml", 0))
+    found = _file_findings(mod, ref, rep, overlays=(mod,))
+    assert ["my_zone_macro" in f.message for f in found] == ([] if applies else [True])
+
+
 @pytest.mark.parametrize("zone_in", ["another mod", "the base game", "nowhere"])
 def test_a_zone_another_loaded_document_defines_needs_no_index_entry_either(tmp_path, zone_in):
     """A submod of a map mod attaches the map mod's zone. With the other mods loaded, only that mod's own map files

@@ -666,6 +666,34 @@ def test_a_link_plan_cannot_make_a_live_game_file_readonly(tree):
     assert hk.check(action, cfg, hk.Guard(cfg), time.time())
 
 
+@pytest.mark.parametrize("leftover, reused", [("own", True), ("other log", False), ("no gzip", False)])
+def test_a_compressed_log_whose_original_the_bin_refused_is_finished_by_the_next_run(tmp_path, leftover, reused):
+    import gzip
+    log = write(tmp_path / "x.log", blob("log", 5000))
+    action = {"path": str(log), "hash": hk.blake(log)}
+    gz = tmp_path / "x.log.gz"
+    gz.write_bytes({"own": gzip.compress(log.read_bytes()), "other log": gzip.compress(b"another log"),
+                    "no gzip": b"not a gzip file"}[leftover])
+    before = gz.read_bytes()
+    if reused:
+        assert hk.compress(action) == gz
+    else:
+        with pytest.raises(OSError, match="not a copy"):
+            hk.compress(action)
+    assert gz.read_bytes() == before and log.is_file()
+
+
+@pytest.mark.parametrize("damage", [lambda b: b[:-4], lambda b: b[:-8] + bytes(8)], ids=["cut trailer", "wrong checksum"])
+def test_a_leftover_gz_with_a_damaged_end_is_no_copy_even_when_every_block_was_read(tmp_path, damage):
+    import gzip
+    log = write(tmp_path / "x.log", blob("log", 1 << 20))          # one whole read block, so the error comes after the data
+    gz = tmp_path / "x.log.gz"
+    gz.write_bytes(damage(gzip.compress(log.read_bytes())))
+    with pytest.raises(OSError, match="not a copy"):
+        hk.compress({"path": str(log), "hash": hk.blake(log)})
+    assert log.is_file() and gz.is_file()
+
+
 def test_a_launch_folder_holding_a_backup_is_never_recycled_or_gzipped(tree):
     old = "launch-20200101-000000"
     write(tree / "launches" / old / "backups" / "x.log", blob("bk", 100_000))
@@ -1040,6 +1068,7 @@ def test_recycle_reports_native_refusal_per_path(tmp_path, monkeypatch):
     item = tmp_path / "owned-item"
     item.write_bytes(b"fixture")
     monkeypatch.setattr(hk, "bin_refusal", lambda p: "")
+    monkeypatch.setattr(hk.recycle_room, "refusals", lambda paths: {})
     monkeypatch.setattr(windows_recycle, "recycle", lambda paths: dict.fromkeys(paths, "recycle refused"))
     assert _REAL_RECYCLE([item]) == {str(item): "recycle refused"}
     assert item.read_bytes() == b"fixture"

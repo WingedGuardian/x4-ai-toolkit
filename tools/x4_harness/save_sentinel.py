@@ -113,8 +113,9 @@ def save_folders_and_gaps(roots):
     UNKNOWN for this look, never removed -- whatever the core's own listing of that folder says (4.1.1: a failed
     `iterdir` while the core's `scandir` of the same folder worked read every save below it as removed)."""
     found, gaps = list(save_policy.folders(roots)), []
-    for docs in _known_documents():
-        profile = docs / "Egosoft" / "X4"
+    configured = save_policy.accounts_folder(roots)         # may lie outside the Documents folders
+    known = [docs / "Egosoft" / "X4" for docs in _known_documents()]
+    for profile in dict.fromkeys(([configured] if configured else []) + known):
         if _is_dir(profile):
             found.append(profile / "save")
             try:

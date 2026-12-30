@@ -57,7 +57,7 @@ REPO = Path(__file__).resolve().parents[3]
 MODS = REPO / "mods"
 FLAGS = {"--apply", "-h", "--help"}
 sys.path.insert(0, str(REPO / "scripts"))
-from x4recycle import recycle_or_raise  # noqa: E402
+from x4recycle import no_room, recycle_or_raise  # noqa: E402
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from x4validate import _paths  # noqa: E402
@@ -195,6 +195,9 @@ def deploy(name: str, apply: bool, src_root: Path = MODS, ext_root: Path | None 
         t = dst / f
         if t.is_symlink() or not t.is_file() or not _inside(t, dst):
             raise Refused(f"refusing to delete {t}: not a plain file under {dst}")
+    # Asked before the copy: refused after it, the new files would be live next to the old ones the game still loads.
+    if orphan and (why := no_room([dst / f for f in orphan])):
+        raise Refused(f"the files no longer in the source cannot go to the Recycle Bin: {why}")
 
     if not apply:
         out("  (dry run -- nothing written)\n")

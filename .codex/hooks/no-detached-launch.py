@@ -89,9 +89,15 @@ INTERP_TOKEN = r"(?:" + INTERP_BASE + r"|" + CMD_POS + VAR + r")"
 INTERP = re.compile(r"(?im)" + INTERP_TOKEN)  # heredoc headers, here-string tails ("$PY" - <<EOF counts)
 PIPE_TO_INTERP = re.compile(r"(?i)\|\s*&?\s*(?:" + INTERP_BASE + r"|" + VAR + r")(?:\s+-{1,2}[\w.-]+)*(?:\s+-)?\s*$")
 HERE3 = re.compile(r"(?im)" + INTERP_TOKEN + r"[^|;&\n]*?<<<\s*(\"(?:[^\"\\]|\\.)*\"|'[^']*')")
-CODE_PATH = r"[\"']?[^\s\"'|;&<>]+(?:" + "|".join(re.escape(e) for e in CODE_FILES) + r")\b"
-WRITES_CODE = re.compile(r"(?i)(?:>>?\s*" + CODE_PATH + r"|\b(?:Set-Content|Add-Content|Out-File|tee)\b[^|;\n]*?" +
-                         CODE_PATH + ")")
+_CODE_END = "(?:" + "|".join(re.escape(e) for e in CODE_FILES) + ")"
+# One shell word that ends in a code file's extension. Its parts may be quoted ("$DIR"/d.py, "C:/a b"/d.py), and a
+# backslash keeps the space after it.
+CODE_PATH = (r"(?:\"[^\"\n]*\"|'[^'\n]*'|\\.|[^\s\"'\\|;&<>])+(?:"
+             + "|".join("(?<=" + re.escape(e) + q + ")" for e in CODE_FILES for q in ("", '"', "'")) + r")(?!\w)")
+_WRITER = r"\b(?:Set-Content|Add-Content|Out-File|tee)\b"
+# From a writer to its file, but not past the next writer: that one is looked at by itself, and a long line stays fast.
+WRITES_CODE = re.compile(r"(?i)(?:>>?\|?\s*" + CODE_PATH + "|" + _WRITER + r"(?:(?!" + _WRITER + r")[^|;\n])*?(?<=\s)" + CODE_PATH + ")")
+CODE_NAME = re.compile(r"(?i)[\"'][^\n]*" + _CODE_END + r"[\"']")  # a quoted word that ends like a code file's path
 HEREDOC = re.compile(r"(?<!<)<<(?!<)-?[ \t]*(['\"]?)([A-Za-z_][A-Za-z0-9_]*)\1")
 HERESTRING = re.compile(r"@(['\"])\r?\n(.*?)\r?\n\1@", re.S)
 # interpreter, then only its own options (-B, -3, -NoProfile, /d /s), then the script flag and a quoted script
@@ -367,7 +373,9 @@ def shell_payloads(command, depth=0):
         if depth < 3:
             out.extend(shell_payloads(body, depth + 1))
     for seg in segments(plain):  # echo "..." > x.py / "..." | Set-Content x.py / echo "..." | python -
-        writes = WRITES_CODE.search(QUOTED_ML.sub("''", seg))
+        # Only the paths are kept, and without the characters that would read as a redirect of their own.
+        writes = WRITES_CODE.search(QUOTED_ML.sub(
+            lambda m: re.sub("[|;&<>]", "_", m.group(0)) if CODE_NAME.fullmatch(m.group(0)) else "''", seg))
         piped = PIPE_TO_INTERP.search(seg.rstrip(" \t;&"))
         if writes or piped:
             kind = (writes.group(0) if writes else "") + (piped.group(0) if piped else "")

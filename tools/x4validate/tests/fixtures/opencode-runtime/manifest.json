@@ -15,7 +15,7 @@
     },
     "patch_paths.py": {
       "source": ".opencode/hooks/patch_paths.py",
-      "sha256": "6913455d5b24633e937e4e195e024bb264b007e85c6cead84571b1ec01f0fd8f"
+      "sha256": "fa9b6335443d4330e7f56c31c33aeec7593b374dc86c425f11136272969531cf"
     },
     "x4guard.js": {
       "source": ".opencode/plugins/x4guard.js",

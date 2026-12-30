@@ -862,6 +862,50 @@ def recycle_bin_usage(*, shell32=None):
 RECYCLE_BIN_CHECK_SECONDS = 24 * 3600
 
 
+STORAGE_SENSE_USER = r'Software\Microsoft\Windows\CurrentVersion\StorageSense\Parameters\StoragePolicy'
+STORAGE_SENSE_POLICY = r'SOFTWARE\Policies\Microsoft\Windows\StorageSense'
+
+
+def _storage_sense_value(hive, key, name):
+    import winreg
+    root = winreg.HKEY_CURRENT_USER if hive == 'user' else winreg.HKEY_LOCAL_MACHINE
+    try:
+        with winreg.OpenKey(root, key) as settings:
+            return winreg.QueryValueEx(settings, name)[0]
+    except FileNotFoundError:
+        return None
+
+
+def storage_sense_note(*, read=None):
+    """Session note when Windows' Storage Sense empties the Recycle Bin on its own: then the Bin keeps what the toolkit
+    recycles only that many days, and the user should know it is not a lasting copy (user ruling 2026-12-21).
+
+    User settings live under STORAGE_SENSE_USER: 01 = Storage Sense on, 08 = Bin cleanup on, 256 = days (0 = never).
+    A Group Policy (AllowStorageSenseGlobal, ConfigStorageSenseRecycleBinCleanupThreshold) overrides them."""
+    if read is None:
+        if os.name != 'nt':
+            return ''
+        if (os.environ.get('PYTEST_CURRENT_TEST') or os.environ.get('HARNESS_FIXTURE_ROOT')) \
+                and not os.environ.get('HOUSEKEEP_REAL_BIN_IN_TESTS'):
+            return ''          # tests stay hermetic: this machine's own Storage Sense setting must not reach a note
+        read = _storage_sense_value
+    allowed = read('policy', STORAGE_SENSE_POLICY, 'AllowStorageSenseGlobal')
+    if allowed == 0:
+        return ''
+    enabled = allowed == 1 or read('user', STORAGE_SENSE_USER, '01') == 1
+    days = read('policy', STORAGE_SENSE_POLICY, 'ConfigStorageSenseRecycleBinCleanupThreshold')
+    if days is None:
+        cleanup, days = read('user', STORAGE_SENSE_USER, '08'), read('user', STORAGE_SENSE_USER, '256')
+        if enabled and cleanup != 0 and days is None:
+            return ('Storage Sense is on and may permanently empty old Recycle Bin items (Settings > System > Storage '
+                    'shows after how many days)')
+        days = 0 if cleanup == 0 else days
+    if not enabled or not isinstance(days, int) or isinstance(days, bool) or days <= 0:
+        return ''
+    return ('Storage Sense permanently empties Recycle Bin items older than {} days, so anything recycled is kept only '
+            'that long (Settings > System > Storage)'.format(days))
+
+
 def recycle_bin_note(cfg, *, query=None, now=None):
     """The session-start warning when the Recycle Bin is large (the user's rule: it is emptied deliberately).
 

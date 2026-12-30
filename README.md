@@ -374,7 +374,8 @@ in `.agents/skills/` and for OpenCode in `.opencode/skills/`; ask for one by nam
   rebuild; `X4_FRESH_AUTO=off` stops only the rebuild). Age and size only trigger a review: unique
   bytes are retired only against a proven identical copy or your explicit, evidence-backed
   `obsolete_items` entry, and the session note warns when the Recycle Bin passes `recycle_bin_warn_gib`
-  (default 10 GiB; checked at most once a day). Two opt-in features, both off until you configure them: archiving finished task
+  (default 10 GiB; checked at most once a day). Files that would not fit in the Recycle Bin stay in
+  place, so Windows never deletes your older items there to make room. Two opt-in features, both off until you configure them: archiving finished task
   folders, and a verified cold vault for old backup generations (`x4housekeep backups ...`).
   See [RETENTION.md](RETENTION.md).
 - **Confidence system** — no guessing; the agent rates confidence and lists assumptions first.

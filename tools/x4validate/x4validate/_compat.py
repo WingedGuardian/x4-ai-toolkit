@@ -534,8 +534,12 @@ def base_tree_for(vpath: str, folder_to_path: dict[str, Path],
     they were computed against. The gate used to build a bare `Config()` tree, which is
     None for every nested vpath -- MEASURED 2026-10-12: 9 of 50 mappable HARD rows
     UNRESOLVED, over its 10% floor (FX-H8)."""
-    return _merge.build_effective(
-        vpath, _owner_aware_config(vpath, folder_to_path, config)).tree
+    return _base_result(vpath, folder_to_path, config).tree
+
+
+def _base_result(vpath: str, folder_to_path: dict[str, Path], config: _merge.Config) -> _merge.MergeResult:
+    """`base_tree_for` with what could not be read into it (`.skipped`)."""
+    return _merge.build_effective(vpath, _owner_aware_config(vpath, folder_to_path, config))
 
 
 def _no_base_reason(vpath: str, folder_to_path: dict[str, Path],
@@ -606,7 +610,10 @@ def _analyze_vpath(
     known: every overwrite of another mod's added content then stays HARD.
     """
     config = _owner_aware_config(vpath, folder_to_path, config)   # idempotent
-    base_tree = base_tree_for(vpath, folder_to_path, config)
+    base = _base_result(vpath, folder_to_path, config)
+    base_tree = base.tree
+    for lost in base.skipped if report is not None else ():     # a target that file supplies matches nothing below, so its collision is not seen
+        report.skip(vpath, f"the base+DLC tree is incomplete: {lost}", degraded=True)
     is_union = vpath.lower().startswith(UNION_DIRS)
     at = per_mod_vpath or {}
 
@@ -2253,14 +2260,16 @@ def _macro_defs(mod_path: Path) -> dict[str, str]:
 
 
 def _macro_def_entries(
-        mod_path: Path) -> list[tuple[str, str, etree._Element | None, int]]:
+        mod_path: Path, unreadable: list[_scan.Unreadable] | None = None,
+        ) -> list[tuple[str, str, etree._Element | None, int]]:
     """Every macro definition of this mod as ``(name_lower, vpath, diff_root, op_index)``
     in file order. *diff_root* is set only for a definition supplied by an `if=`-GUARDED
     `<diff>` op (issue #8) -- the caller decides at the mod's load position whether the
-    guard lets it through; for every other definition it is None and *op_index* -1."""
+    guard lets it through; for every other definition it is None and *op_index* -1.
+    Files that could not be read go to *unreadable*."""
     out: list[tuple[str, str, etree._Element | None, int]] = []
     for vpath, root in _scan.iter_mod_xml(
-            mod_path, lambda v: "/macros/" in v.replace("\\", "/").lower(), None):
+            mod_path, lambda v: "/macros/" in v.replace("\\", "/").lower(), unreadable):
         if root.tag == "diff":
             # A <diff> can still DEFINE macros: `<replace sel="//macros">` with a
             # fresh <macros> payload is the standard whole-file override idiom
@@ -2335,8 +2344,14 @@ def _name_clashes(mods: list[dict], rank: dict[str, int],
         folder = m["folder"]
         if folder.lower().startswith("ego_dlc_"):
             continue
-        for name, vpath, root, idx in _macro_def_entries(Path(m["path"])):
+        unread: list[_scan.Unreadable] = []
+        for name, vpath, root, idx in _macro_def_entries(Path(m["path"]), unread):
             defs[name][folder].append((vpath, root, idx))
+        # A file that was read but is not XML is not reported: the game cannot load it either, so it hides no clash.
+        for u in unread if report is not None else ():
+            what = f"{folder} at {u.vpath}"
+            if (u.unread or u.folder) and all(s.what != what for s in report.skipped):
+                report.skip(what, f"{u.why}; the macro names it defines took no part in NAME-CLASH", degraded=True)
 
     ordered = sorted(folder_to_path, key=lambda f: rank.get(f, len(rank)))
     verdicts: dict[tuple[str, str], dict[int, tuple[str, str]]] = {}

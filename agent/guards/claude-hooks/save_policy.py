@@ -106,6 +106,13 @@ def _windows_native_text(path):
     return path
 
 
+def accounts_folder(roots):
+    """The folder that holds one folder per X4 account, or None. The profile is that folder (the fallback when none is
+    configured) or one account in it; the saves of every account are the user's."""
+    profile = native(roots["profile"]) if roots.get("profile") else None
+    return next((path for path in (profile, profile.parent) if path.name.lower() == "x4"), None) if profile else None
+
+
 def folders(roots):
     result = []
     if roots.get("saves"):
@@ -113,9 +120,12 @@ def folders(roots):
     if roots.get("profile"):
         profile = native(roots["profile"])
         result.append(profile / "save")
-        # The fallback protection root can hold several account directories.
-        if profile.name.lower() == "x4" and profile.is_dir():
-            result.extend(path / "save" for path in profile.iterdir() if path.is_dir())
+        accounts = accounts_folder(roots)
+        try:
+            if accounts and accounts.is_dir():
+                result.extend(path / "save" for path in accounts.iterdir() if path.is_dir())
+        except OSError:
+            pass  # silent-ok: the configured account stays protected; save_sentinel looks at this folder itself and names the gap
     return tuple(dict.fromkeys(result))
 
 

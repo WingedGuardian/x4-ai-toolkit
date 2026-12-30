@@ -7029,6 +7029,7 @@ _PS_CATEGORIES = (
     ("PowerShell translator file missing", lambda w: w.startswith("ps_translate.ps1 is missing ")),
     ("PowerShell could not be started", lambda w: re.fullmatch(r"PowerShell could not be run \(\w+\)", w)),
     ("PowerShell translator returned no verdict", lambda w: w.startswith("the PowerShell translator returned no ")),
+    ("a quote after --% that the guard cannot place: write the command without --%", lambda w: w.startswith("--%: ")),
 )
 
 
@@ -7042,7 +7043,10 @@ def untranslated_category(whys) -> str:
 
 
 def powershell_to_sh(text: str) -> tuple:
-    """(sh, unknown, "", alternate) or (None, [], reason, "").
+    """(sh, unknown, "", alternates) or (None, [], reason, ()).
+
+    `alternates` are further readings of the same text (built with `+=`, or with computed values worked
+    out), each judged beside `sh` from the same working directory; the strictest verdict stands.
 
     `unknown` lists the parts of a TRANSLATED command whose write/delete target could not
     be resolved -- an unresolvable splat, a method on an unknown object, Invoke-Expression
@@ -7059,7 +7063,7 @@ def powershell_to_sh(text: str) -> tuple:
     remaining = _PS_BUDGET_S - _ps_spent[0]
     if remaining < 0.5:
         return None, [], ("the PowerShell translation budget for one command (%.0f s) is "
-                          "spent, so this part was not analysed" % _PS_BUDGET_S), ""
+                          "spent, so this part was not analysed" % _PS_BUDGET_S), ()
     left = (_DEADLINE[0] - _clock()) if _DEADLINE[0] is not None else _PS_CALL_CAP_S
     if left <= 0:
         raise AnalysisTimeout()         # round 8, F2: no time left before the analysis deadline
@@ -7079,10 +7083,10 @@ def _translate_ps(text: str, timeout: float = _PS_CALL_CAP_S) -> tuple:
     if not exe:
         return None, [], ("no PowerShell was found to parse it (pwsh, or powershell"
                       + (", or X4_PWSH=" + os.environ["X4_PWSH"] if os.environ.get("X4_PWSH")
-                             else "") + ")"), ""
+                             else "") + ")"), ()
     script = os.path.join(os.path.dirname(os.path.abspath(__file__)), "ps_translate.ps1")
     if not os.path.isfile(script):
-        return None, [], "ps_translate.ps1 is missing beside hook_facts.py", ""
+        return None, [], "ps_translate.ps1 is missing beside hook_facts.py", ()
     # No telemetry or update check: each is a network call at PowerShell startup, and a hook
     # pays the startup once per command it parses. (4.0.1: ci/v4.0.1-rc7 and -rc8 each had a
     # ~40 s window on the ubuntu runner where every translation hit the 10 s cap; the probe
@@ -7096,24 +7100,24 @@ def _translate_ps(text: str, timeout: float = _PS_CALL_CAP_S) -> tuple:
             input=text.encode("utf-8"), capture_output=True, timeout=timeout, env=env,
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     except (OSError, subprocess.SubprocessError) as exc:
-        return None, [], "PowerShell could not be run (%s)" % type(exc).__name__, ""
+        return None, [], "PowerShell could not be run (%s)" % type(exc).__name__, ()
     try:
         res = json.loads(p.stdout.decode("utf-8"))
     except (ValueError, UnicodeDecodeError):
         return None, [], ("the PowerShell translator returned no verdict (exit %d)"
-                          % p.returncode), ""
+                          % p.returncode), ()
     if not isinstance(res, dict) or not res.get("ok"):
-        return None, [], str((res or {}).get("reason") or "not translated"), ""
+        return None, [], str((res or {}).get("reason") or "not translated"), ()
     sh = res.get("command")
     if not isinstance(sh, str):
-        return None, [], "the PowerShell translator returned no command", ""
-    alternate = res.get("alternate", "")
-    if not isinstance(alternate, str):
-        return None, [], "the PowerShell translator returned an invalid alternate reading", ""
+        return None, [], "the PowerShell translator returned no command", ()
+    alternates = res.get("alternates")
+    if not isinstance(alternates, list) or not all(isinstance(a, str) for a in alternates):
+        return None, [], "the PowerShell translator returned an invalid alternate reading", ()
     unknown = res.get("unknown") or []
     if not isinstance(unknown, list):
         unknown = [str(unknown)]
-    return sh, [str(u) for u in unknown], "", alternate
+    return sh, [str(u) for u in unknown], "", tuple(a for a in alternates if a)
 
 
 _PS_EXES = ("powershell", "pwsh")
@@ -7467,12 +7471,12 @@ def _windows_carrier(seg: str, cmd: str, prev=None) -> list:
         text = chr(10).join(texts)
     else:
         return []
-    sh, unknown, why, alternate = powershell_to_sh(text)
+    sh, unknown, why, alternates = powershell_to_sh(text)
     if sh is None:
         _UNTRANSLATED.append(why)
         return []
     _UNTRANSLATED.extend(unknown)
-    return [sh, alternate] if alternate else [sh]
+    return [sh, *alternates]
 
 
 #: A shell option word after `-c`: bash reads every option before its program text, so
@@ -9816,9 +9820,9 @@ def _facts(payload: dict, roots: dict, *, evidence: list | None = None, executio
     # front-ends. Untranslatable (does not parse, no PowerShell to parse it) is reported
     # as `powershell_error`, and main() turns that into a refusal, never an allow.
     from_powershell = payload.get("tool_name") == "PowerShell"
-    alternate = ""
+    alternates = ()
     if from_powershell:
-        sh, unknown, why, alternate = powershell_to_sh(cmd)
+        sh, unknown, why, alternates = powershell_to_sh(cmd)
         if sh is None:
             return {"command": cmd, "powershell_error": why or "not translated",
                     "untranslated_category": untranslated_category([why])}
@@ -9830,16 +9834,16 @@ def _facts(payload: dict, roots: dict, *, evidence: list | None = None, executio
     # not parse as PowerShell is not a PowerShell program, so that reading is skipped, never refused.
     # Its UNRESOLVED parts are not reported either: ordinary bash (`t="$t/x"`) parses as PowerShell
     # with unresolvable leftovers, and refusing on those denied 14 of 99 replayed bash lines that the
-    # Bash tool allows. The folded reading (`$t+='x'`, the 4.3.2 built-path pass) is added like the
+    # Bash tool allows. The further readings (`$t+='x'`, a computed path) are added like the
     # PowerShell tool's.
     # Only text that does NOT PARSE is skipped. Any other failure (the time budget ran out, the
     # translator crashed or returned nothing) is a reading never made, so on Windows, where Monitor
     # may run it under PowerShell, it is refused as untranslated (review of #49, 2026-12-06).
     monitor_ps = []
     if payload.get("tool_name") == "Monitor" and cmd.strip():
-        sh_m, _unknown_m, why_m, alt_m = powershell_to_sh(cmd)
+        sh_m, _unknown_m, why_m, alts_m = powershell_to_sh(cmd)
         if sh_m is not None:
-            monitor_ps = [t for t in (sh_m, alt_m) if t and t.strip() and t.strip() != cmd.strip()]
+            monitor_ps = [t for t in (sh_m, *alts_m) if t.strip() and t.strip() != cmd.strip()]
         elif sys.platform == "win32" and PS_PARSE_ERROR not in str(why_m or ""):
             _UNTRANSLATED.append(str(why_m or "not translated"))
 
@@ -9860,10 +9864,9 @@ def _facts(payload: dict, roots: dict, *, evidence: list | None = None, executio
     # Heredoc bodies come from the RAW command: strip_heredocs has already removed
     # them from `body`, and only the ones opened by a shell are commands at all.
     extra = [strip_comments(h) for h in heredoc_bodies(spliced)]
-    folded_top = strip_comments(strip_heredocs(join_continuations(alternate))) if alternate else ""
-    if folded_top:
-        extra.append(folded_top)
-        _WIN_DIALECT.add(folded_top)
+    alternate_tops = [t for t in (strip_comments(strip_heredocs(join_continuations(a))) for a in alternates) if t]
+    extra += alternate_tops
+    _WIN_DIALECT.update(alternate_tops)
     for monitor_text in monitor_ps:
         monitor_top = strip_comments(strip_heredocs(join_continuations(monitor_text)))
         extra.append(monitor_top)
@@ -9875,16 +9878,15 @@ def _facts(payload: dict, roots: dict, *, evidence: list | None = None, executio
     # A heredoc fed to a PowerShell host is a PowerShell PROGRAM (finding 2): translated,
     # or reported untranslated -- never dropped as file payload.
     for h in ps_heredoc_bodies(spliced):
-        sh_, unknown_, why_, alternate_ = powershell_to_sh(h)
+        sh_, unknown_, why_, alternates_ = powershell_to_sh(h)
         if sh_ is None:
             _UNTRANSLATED.append(why_)
         else:
             _UNTRANSLATED.extend(unknown_)
             _WIN_DIALECT.add(sh_)
             extra.append(sh_)
-            if alternate_:
-                _WIN_DIALECT.add(alternate_)
-                extra.append(alternate_)
+            _WIN_DIALECT.update(alternates_)
+            extra += alternates_
     # Which dialect spelled each command's paths (LINUX GAP): see carried_commands.
     dialects = {body: WINDOWS_DIALECT if from_powershell else "bash"}
     # LITERAL `$` (4.1.1 port of 6cbeb825/51129cde/ed667b4a): which texts a shell parses
@@ -9990,7 +9992,7 @@ def _facts(payload: dict, roots: dict, *, evidence: list | None = None, executio
     unknown_seed = ("", True, "", "")
     seeds_of = {}
     for i_, c in enumerate(carried):
-        top = i_ == 0 or c == folded_top
+        top = i_ == 0 or c in alternate_tops
         mine = [(base, True, "", base)] if (top or not moves) else seeds_of.get(c, []) + [unknown_seed]
         seeds_of[c] = mine = list(dict.fromkeys(mine))
     # ...spread to a FIXPOINT, never in one pass over `carried`: carried_commands dedupes, so a text
@@ -10029,7 +10031,7 @@ def _facts(payload: dict, roots: dict, *, evidence: list | None = None, executio
                 got.append(new)
                 work.append((child, new))
     for child, got in inherited.items():
-        seeds_of[child] = (seeds_of[child] if child == folded_top else []) + got + [unknown_seed]
+        seeds_of[child] = (seeds_of[child] if child in alternate_tops else []) + got + [unknown_seed]
     for c in all_cmds:
         # A spanning view is walked as the text it views (the top level's view as the top level).
         seeds = seeds_of.get(body if c == top_view else view_of.get(c, c), [unknown_seed])
@@ -10774,8 +10776,8 @@ def _facts(payload: dict, roots: dict, *, evidence: list | None = None, executio
     result = {
         # The shell backend uses this text for diagnostics and to detect when
         # it must re-check the protected path config. Path analysis above
-        # walks the two readings independently.
-        "command": cmd + chr(10) + alternate if alternate else cmd,
+        # walks every reading independently.
+        "command": chr(10).join((cmd, *alternates)),
         "timeout": timeout,
         "background": background,
 

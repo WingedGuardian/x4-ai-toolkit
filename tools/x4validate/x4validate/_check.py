@@ -2254,9 +2254,11 @@ def check_file_existence(mod_dir: Path, config: _merge.Config, report: Report) -
     # own. MEASURED 2026-12-25: three zones an overlay adds in maps/**/zones.xml, none of them indexed, are all
     # in a save made with that overlay. The document may be another loaded mod's, a DLC's or the base game's
     # (a submod attaches its map mod's zone), so all are read, once, and only when a name is not registered.
-    def _mapped(roots) -> set[str]:
-        return {name.lower() for vpath, root in roots
-                if "maps" in vpath.lower().split("/")[:-1] for name in root.xpath("//macro/@name")}
+    def _mapped(roots, own: bool = False) -> set[str]:
+        # *own*: this mod's files, whose switched-off ops are known. Another mod's are read as if all applied.
+        return {el.get("name").lower() for vpath, root in roots
+                if "maps" in vpath.lower().split("/")[:-1] for el in root.iterfind(".//macro[@name]")
+                if not (own and config.overlays and _in_guarded_off_op(el, vpath, report))}
 
     def _base_maps():
         for tree in (config.reference, *config.dlc_dirs()):
@@ -2266,7 +2268,7 @@ def check_file_existence(mod_dir: Path, config: _merge.Config, report: Report) -
                 except (OSError, etree.XMLSyntaxError) as exc:
                     report.skip(f"base map file {path.name}", f"{exc}; a zone it defines may be called unregistered")
 
-    own_map_names = _mapped(iter_mod_xml_roots(mod_dir))
+    own_map_names = _mapped(iter_mod_xml_roots(mod_dir), own=True)
     other_map_names: set[str] | None = None
 
     def _in_a_map_file(name: str) -> bool:

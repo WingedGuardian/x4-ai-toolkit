@@ -62,6 +62,7 @@ from urllib.parse import unquote
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
+import recycle_room
 from x4temp import MARKER as TEMP_RECEIPT, identity as temp_identity, owns_temp
 
 TOOLKIT_ROOT = Path(__file__).resolve().parent.parent
@@ -1226,6 +1227,7 @@ def recycle(paths, *, deadline=None) -> dict:
     if os.name != "nt":
         raise RuntimeError("Recycle Bin removal is implemented for Windows only")
     refused = {p: reason for p in paths if (reason := bin_refusal(p))}
+    refused.update(recycle_room.refusals([p for p in paths if p not in refused]))
     eligible = [p for p in paths if p not in refused]
     if eligible:
         from modding_harness.windows_recycle import recycle as recycle_items
@@ -1236,6 +1238,23 @@ def recycle(paths, *, deadline=None) -> dict:
     # recycled to a caller that tests truthiness (review of core #26, 2026-11-29).
     return {p: (e if e is None or (isinstance(e, str) and e) else
                 "the recycler reported a failure without a message ({!r})".format(e)) for p, e in refused.items()}
+
+
+def no_room_to_archive(path, sizes) -> str:
+    """Why this folder would not fit in the Recycle Bin beside those in *sizes* (which it joins if it fits), or "".
+    Asked before it is zipped: a folder that is zipped and then not recycled counts as archived, so no later run
+    finishes it and both copies stay. Counts the evidence that stays local too, so it errs toward waiting."""
+    if os.name != "nt":
+        return ""
+    def size_of(p):
+        if p not in sizes:
+            sizes[p] = recycle_room.tree_bytes(p)
+        return sizes[p]
+    path = str(path)
+    why = recycle_room.refusals([*sizes, path], sending=False, size_of=size_of).get(path, "")
+    if why:
+        sizes.pop(path, None)
+    return why
 
 
 def _set_readonly(path):
@@ -1390,14 +1409,22 @@ def link(action, expected_canonical_links=1):
 def compress(action) -> Path:
     src = Path(action["path"])
     gz = src.with_name(src.name + ".gz")
-    if gz.exists():
-        raise OSError("{} already exists".format(gz.name))
-    with open(src, "rb") as fi, gzip.open(gz, "wb", compresslevel=6) as fo:
-        shutil.copyfileobj(fi, fo, 1 << 20)
+    # Left by an earlier run whose original the Recycle Bin did not take: the check below proves it is this log's copy.
+    leftover = gz.exists()
+    if not leftover:
+        with open(src, "rb") as fi, gzip.open(gz, "wb", compresslevel=6) as fo:
+            shutil.copyfileobj(fi, fo, 1 << 20)
     d = hashlib.blake2b(digest_size=16)
-    with gzip.open(gz, "rb") as f:
-        for b in iter(lambda: f.read(1 << 20), b""):
-            d.update(b)
+    try:
+        with gzip.open(gz, "rb") as f:
+            for b in iter(lambda: f.read(1 << 20), b""):
+                d.update(b)
+    except (OSError, EOFError, zlib.error) as exc:
+        if not leftover:
+            raise
+        raise OSError("{} already exists and is not a copy of this log ({})".format(gz.name, exc)) from exc
+    if leftover and d.hexdigest() != action["hash"]:
+        raise OSError("{} already exists and is not a copy of this log".format(gz.name))
     if d.hexdigest() != action["hash"] or blake(src) != action["hash"]:
         recycle([gz])                                             # our own bad output -- still the bin, never a delete
         raise OSError("gzip round trip does not reproduce the original")
@@ -1443,6 +1470,7 @@ def apply(plan_doc: dict, cfg, only=None, recycler=None, now: float | None = Non
             continue
         to_recycle, done = [], 0
         archived = []                       # (action, record) awaiting the batched recycle of their payload
+        waiting = {}                        # {folder: bytes} of those, for the Recycle Bin's room
         if cls == "archive":                # read again now: the plan's note may be days old, and this run acts on it
             ledger_note = job_cwds(cfg)[1]
             if ledger_note:
@@ -1476,6 +1504,8 @@ def apply(plan_doc: dict, cfg, only=None, recycler=None, now: float | None = Non
                     to_recycle.append(a)
                 elif cls == "archive":
                     ha = _archive_module()
+                    if recycler is recycle and (why := no_room_to_archive(a["path"], waiting)):
+                        raise OSError(why)
                     archived.append((a, ha.archive_folder(Path(a["path"]), Path(a["nas"]), None,
                                                           _kept_extra(guard, a["path"]), save_exts=X4_SAVE_EXTS)))
                 else:
@@ -1483,6 +1513,7 @@ def apply(plan_doc: dict, cfg, only=None, recycler=None, now: float | None = Non
             except Exception as e:          # OSError, or the archive module's ArchiveError: local folder untouched
                 if not isinstance(e, OSError) and type(e).__name__ != "ArchiveError":
                     raise
+                waiting.pop(a["path"], None)
                 print("  FAILED   {:<11} {}  ({})".format(cls, a["path"], e))
                 failed += 1
         if archived:
@@ -1877,6 +1908,10 @@ def add_bin_note(cfg, state: Path) -> None:
         note = "Recycle Bin check failed ({}: {})".format(type(exc).__name__, str(exc)[:200])
     if not note:
         return
+    try:
+        sense = certainty.storage_sense_note()        # only beside a warning: alone it would repeat at every session
+    except Exception as exc:
+        sense = "Storage Sense check failed ({}: {})".format(type(exc).__name__, str(exc)[:200])
     head = "[x4 disk] run `python scripts/x4housekeep.py report` -- "
     try:
         text = state.read_text(encoding="utf-8").rstrip("\n")
@@ -1884,7 +1919,7 @@ def add_bin_note(cfg, state: Path) -> None:
         text = ""
     body = text[len(head):] if text.startswith(head) else ""
     try:
-        state.write_bytes(format_note([n for n in (body, note) if n]).encode("utf-8"))
+        state.write_bytes(format_note([n for n in (body, note, sense) if n]).encode("utf-8"))
     except OSError:
         pass  # silent-ok: the note is a convenience; the cached answer reaches the next session that can write it
 
@@ -2096,7 +2131,7 @@ def cleanup_code_sha256():
     d = hashlib.sha256()
     here = Path(__file__).resolve().parent
     for name in ("x4housekeep.py", "housekeep_archive.py", "housekeep_archive_policy.py",
-                 "housekeep_backups.py", "../tools/modding_harness/housekeep_budget.py",
+                 "housekeep_backups.py", "recycle_room.py", "../tools/modding_harness/housekeep_budget.py",
                  "../tools/modding_harness/windows_recycle.py"):
         d.update(name.encode()+b"\0"+(here/name).read_bytes())
     return d.hexdigest()

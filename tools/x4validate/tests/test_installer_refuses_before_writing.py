@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import stat
 from pathlib import Path
 
@@ -17,6 +18,14 @@ NO_PYTHON = {"X4_NO_PYTHON_FALLBACK": "1", "X4_PYTHON": ""}
 
 def _tree(root: Path) -> dict:
     return {p.relative_to(root).as_posix(): p.read_bytes() for p in root.rglob("*") if p.is_file()}
+
+
+def _source_with_recycler(tmp_path: Path) -> Path:
+    src = _agent_source(tmp_path)
+    for name in ("x4recycle.py", "recycle_room.py"):
+        (src / "scripts").mkdir(exist_ok=True)
+        shutil.copy2(Path(__file__).resolve().parents[3] / "scripts" / name, src / "scripts" / name)
+    return src
 
 
 def _changed(before: dict, after: dict) -> list:
@@ -102,6 +111,37 @@ def test_an_upgrade_that_needs_python_refuses_before_moving_the_users_files(inst
     assert r.returncode == 1, _ok(r)
     out = r.stdout + r.stderr
     assert "needs Python >= 3.10" in out and "Nothing has been changed" in out, _ok(r)
+
+
+@INSTALLERS
+@pytest.mark.parametrize("old", ["old-venv", "old-build-info"])
+def test_an_upgrade_whose_old_files_do_not_fit_in_the_bin_refuses_before_moving_the_users_files(installer, old, tmp_path):
+    """The room was asked after CLAUDE.md was moved aside: until the user emptied the Bin and ran it again, no agent
+    loaded any instructions."""
+    src = _source_with_recycler(tmp_path)
+    dest = _fresh(tmp_path)
+    (dest / "CLAUDE.md").write_text("my own rules\n", encoding="utf-8")
+    if old == "old-venv":
+        (dest / "tools/x4validate/.venv").mkdir(parents=True)
+        (dest / "tools/x4validate/.venv/pyvenv.cfg").write_text("old\n", encoding="utf-8")
+    else:
+        (dest / "BUILD-INFO").write_text("version: 1\n", encoding="utf-8")
+    before = _tree(dest)
+    full = {"X4_RECYCLE_TEST_NO_ROOM": "the Recycle Bin is full"}
+    r = _install(installer, tmp_path, dest, "--agent", "claude", source=src, inherit=full)
+    assert _changed(before, _tree(dest)) == [], _ok(r)
+    out = r.stdout + r.stderr
+    assert r.returncode == 1 and "the Recycle Bin is full" in out and "Nothing has been changed" in out, _ok(r)
+
+
+@INSTALLERS
+def test_TWIN_a_full_bin_does_not_stop_an_upgrade_with_nothing_to_recycle(installer, tmp_path):
+    src = _source_with_recycler(tmp_path)
+    dest = _fresh(tmp_path)
+    (dest / "CLAUDE.md").write_text("my own rules\n", encoding="utf-8")
+    r = _install(installer, tmp_path, dest, "--agent", "claude", source=src,
+                 inherit={"X4_RECYCLE_TEST_NO_ROOM": "the Recycle Bin is full"})
+    assert r.returncode == 0, _ok(r)
 
 
 @INSTALLERS
