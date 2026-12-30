@@ -14424,13 +14424,13 @@ measurements and lists what stays open: dot segments after such a name, the same
 stream suffix before an unresolved part. Re-derived by `TestLinkNamesGitBashSpellsDifferently` in
 `.claude/hooks/test_hook_facts.py` and by `tests/test_guard_links_under_device_named_folders.py`.
 
-## F399 - the order of an unknown DLC without a manifest is a guess · **SCOPE** · 4.4 · warned
+## F399 - the order of an unknown DLC without a manifest is a guess · **SCOPE** · 4.4 · confidence 95% · OPEN, warned
 
 The game orders the DLC by the dependencies in their `content.xml`, and so do the tools since #78. A DLC that has no manifest
 and is not in the built-in table has nothing to order it by. It goes by folder name, and a warning names it. No DLC of game
 9.00 is in that position.
 
-## F400 - which copy of a doubled text entry the game shows is not measured · **UNMEASURED** · 4.4
+## F400 - which copy of a doubled text entry the game shows is not measured · **UNMEASURED** · 4.4 · confidence 95% · OPEN
 
 A mod can patch a second copy of a base-game text page into the table. An entry that stands in both copies then has two
 values, and the store reports the later one. That is an assumption. It decides 763 rows on the measured mod list, all from one
