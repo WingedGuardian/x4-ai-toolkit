@@ -666,13 +666,14 @@ def test_a_link_plan_cannot_make_a_live_game_file_readonly(tree):
     assert hk.check(action, cfg, hk.Guard(cfg), time.time())
 
 
-@pytest.mark.parametrize("leftover, reused", [(True, True), (False, False)], ids=["the log's own copy", "something else"])
+@pytest.mark.parametrize("leftover, reused", [("own", True), ("other log", False), ("no gzip", False)])
 def test_a_compressed_log_whose_original_the_bin_refused_is_finished_by_the_next_run(tmp_path, leftover, reused):
     import gzip
     log = write(tmp_path / "x.log", blob("log", 5000))
     action = {"path": str(log), "hash": hk.blake(log)}
     gz = tmp_path / "x.log.gz"
-    gz.write_bytes(gzip.compress(log.read_bytes()) if leftover else b"not a gzip file")
+    gz.write_bytes({"own": gzip.compress(log.read_bytes()), "other log": gzip.compress(b"another log"),
+                    "no gzip": b"not a gzip file"}[leftover])
     before = gz.read_bytes()
     if reused:
         assert hk.compress(action) == gz

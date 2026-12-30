@@ -681,6 +681,11 @@ def main(argv: list[str] | None = None) -> int:
               file=sys.stderr)
         return 2
     print(render_wares(compare_wares(cand, eff), rows, gone))
+    # The game cannot load a malformed file either, so its wares are rightly absent: said, but no incomplete answer.
+    malformed = [lost for lost in unread if ": malformed XML, overlay skipped (" in lost]      # _merge.overlay_root
+    unread = [lost for lost in unread if lost not in malformed]
+    for lost in malformed:
+        print(f"\nNOTE: not valid XML, so the game cannot load it and its wares are not compared: {lost}")
     if unread:
         print(f"\nINCOMPLETE: {len(unread)} file(s) could not be read, so their wares are missing from the peers above "
               "and a change to one of them is not shown. Exit 3.")

@@ -63,7 +63,9 @@ def _native_recycle(paths):
 
 def no_room(paths) -> str:
     """Why these files would not all fit in the Recycle Bin, or "": ask before work that recycles at its end."""
-    if os.name != "nt" or os.environ.get("PYTEST_CURRENT_TEST"):
+    if os.environ.get("PYTEST_CURRENT_TEST"):
+        return os.environ.get("X4_RECYCLE_TEST_NO_ROOM", "")
+    if os.name != "nt":
         return ""
     from recycle_room import refusals
     return next(iter(refusals([str(p) for p in paths], sending=False).values()), "")
@@ -87,23 +89,28 @@ def recycle_or_raise(paths, *, recycler=None):
     if not names:
         return
     results = (recycler or _native_recycle)(names)
-    errors = []
+    errors = {}                              # {reason: names}: a full Bin gives every item the same long reason
     for name in names:
         reason = results.get(name, "recycler returned no result")
         if reason is None and os.path.lexists(name):
             reason = "still present after reported recycle"
         if reason is not None:
-            errors.append(f"{name}: {reason}")
+            errors.setdefault(reason, []).append(name)
     if errors:
-        raise OSError("Recycle Bin/Trash refusal: " + "; ".join(errors))
+        raise OSError("Recycle Bin/Trash refusal: " + "; ".join(f"{', '.join(held)}: {reason}" for reason, held in errors.items()))
 
 
 def main(argv=None):
     paths = sys.argv[1:] if argv is None else argv
-    if not paths:
-        print("usage: python scripts/x4recycle.py <path> [<path> ...]", file=sys.stderr)
+    check = paths[:1] == ["--check-room"]
+    if not paths[check:]:
+        print("usage: python scripts/x4recycle.py [--check-room] <path> [<path> ...]", file=sys.stderr)
         return 2
     try:
+        if check:                            # only asks: 1 and the reason when they would not all fit
+            if why := no_room(paths[1:]):
+                raise OSError(why)
+            return 0
         recycle_or_raise(paths)
     except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
         print(f"REFUSING: {exc}", file=sys.stderr)

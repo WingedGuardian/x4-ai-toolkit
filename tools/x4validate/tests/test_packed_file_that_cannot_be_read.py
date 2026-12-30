@@ -195,6 +195,17 @@ def test_x4compat_names_a_dlc_file_it_could_not_read_under_two_mods_patches(tmp_
         assert rc == 3 and "NOT ANALYSED" in out and "ego_dlc_mini_01" in out, out
 
 
+def test_x4stats_does_not_call_the_run_incomplete_for_a_file_the_game_cannot_load_either(tmp_path, capsys):
+    ref, ext = tmp_path / "reference", tmp_path / "extensions"
+    _w(ref / WARES, '<wares><ware id="ore"><price average="1"/></ware></wares>')
+    mod = _pack(ext / "mod", {WARES: '<diff><add sel="/wares"><ware id="a"><price average="2"/></ware></add></diff>'})
+    _pack(ext / "peer", {WARES: '<diff><add sel="/wares"><ware id="p">'})
+    rc = _stats.main(["wares", str(mod), "--ext-dir", str(ext), "--reference", str(ref)])
+    said = capsys.readouterr().out
+    assert rc == 0 and "INCOMPLETE" not in said and "could not be read" not in said, said
+    assert "peer" in said and "not valid XML" in said, said
+
+
 @pytest.mark.parametrize("damage", ["", "damaged checksum", "wrong checksum", "damaged size"])
 def test_x4stats_says_the_ware_list_is_incomplete_when_another_mods_wares_cannot_be_read(tmp_path, capsys, damage):
     ref, ext = tmp_path / "reference", tmp_path / "extensions"

@@ -109,13 +109,22 @@ def _bin_volume(path) -> tuple:
     return name.value[start:end + 1], root
 
 
-def _registry_value(key, name):
+def _setting(hive, key, name):
     import winreg
     try:
-        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, key) as settings:
+        with winreg.OpenKey({"HKLM": winreg.HKEY_LOCAL_MACHINE, "HKCU": winreg.HKEY_CURRENT_USER}[hive], key) as settings:
             return winreg.QueryValueEx(settings, name)[0]
     except FileNotFoundError:
         return None
+
+
+def _registry_value(key, name):
+    """The value, or None when not set. A policy can be set for the machine, which wins, or for the user."""
+    for hive in ("HKLM", "HKCU") if key == BIN_POLICY else ("HKCU",):
+        value = _setting(hive, key, name)
+        if value is not None:
+            return value
+    return None
 
 
 def bin_cap_bytes(guid, *, read=None) -> int | None:
@@ -143,15 +152,8 @@ def default_cap_bytes(root, *, total_of=None) -> int:
 
 
 def _policy_percent():
-    """An administrator's RecycleBinSize policy (percent of each drive), machine policy first; None when not set."""
-    import winreg
-    for hive in (winreg.HKEY_LOCAL_MACHINE, winreg.HKEY_CURRENT_USER):
-        try:
-            with winreg.OpenKey(hive, BIN_POLICY) as settings:
-                return winreg.QueryValueEx(settings, "RecycleBinSize")[0]
-        except FileNotFoundError:
-            continue
-    return None
+    """An administrator's RecycleBinSize policy (percent of each drive); None when not set."""
+    return _registry_value(BIN_POLICY, "RecycleBinSize")
 
 
 def policy_cap_bytes(root, *, percent_of=None, total_of=None):

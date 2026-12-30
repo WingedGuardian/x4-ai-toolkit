@@ -1240,6 +1240,23 @@ def recycle(paths, *, deadline=None) -> dict:
                 "the recycler reported a failure without a message ({!r})".format(e)) for p, e in refused.items()}
 
 
+def no_room_to_archive(path, sizes) -> str:
+    """Why this folder would not fit in the Recycle Bin beside those in *sizes* (which it joins if it fits), or "".
+    Asked before it is zipped: a folder that is zipped and then not recycled counts as archived, so no later run
+    finishes it and both copies stay. Counts the evidence that stays local too, so it errs toward waiting."""
+    if os.name != "nt":
+        return ""
+    def size_of(p):
+        if p not in sizes:
+            sizes[p] = recycle_room.tree_bytes(p)
+        return sizes[p]
+    path = str(path)
+    why = recycle_room.refusals([*sizes, path], sending=False, size_of=size_of).get(path, "")
+    if why:
+        sizes.pop(path, None)
+    return why
+
+
 def _set_readonly(path):
     os.chmod(path, stat.S_IREAD | stat.S_IRGRP | stat.S_IROTH)
 
@@ -1453,6 +1470,7 @@ def apply(plan_doc: dict, cfg, only=None, recycler=None, now: float | None = Non
             continue
         to_recycle, done = [], 0
         archived = []                       # (action, record) awaiting the batched recycle of their payload
+        waiting = {}                        # {folder: bytes} of those, for the Recycle Bin's room
         if cls == "archive":                # read again now: the plan's note may be days old, and this run acts on it
             ledger_note = job_cwds(cfg)[1]
             if ledger_note:
@@ -1486,6 +1504,8 @@ def apply(plan_doc: dict, cfg, only=None, recycler=None, now: float | None = Non
                     to_recycle.append(a)
                 elif cls == "archive":
                     ha = _archive_module()
+                    if recycler is recycle and (why := no_room_to_archive(a["path"], waiting)):
+                        raise OSError(why)
                     archived.append((a, ha.archive_folder(Path(a["path"]), Path(a["nas"]), None,
                                                           _kept_extra(guard, a["path"]), save_exts=X4_SAVE_EXTS)))
                 else:

@@ -323,6 +323,26 @@ def test_housekeep_hands_windows_only_what_fits(monkeypatch):
     assert handed == ["fine"]
 
 
+@pytest.mark.parametrize("machine, user, off", [(None, None, False), (1, None, True), (None, 1, True), (0, 1, False)])
+def test_a_policy_of_this_pc_or_this_user_that_turns_the_bin_off_is_seen(monkeypatch, machine, user, off):
+    """The machine's policy wins over the user's, as Windows reads it."""
+    monkeypatch.setattr(room, "_setting", lambda hive, key, name: {"HKLM": machine, "HKCU": user}[hive]
+                        if (key, name) == (room.BIN_POLICY, "NoRecycleFiles") else None)
+    if off:
+        with pytest.raises(room.BinTurnedOff):
+            room.bin_cap_bytes("{guid}")
+    else:
+        assert room.bin_cap_bytes("{guid}") is None
+
+
+def test_the_bin_is_measured_as_a_folder_in_use(tmp_path, monkeypatch):
+    seen = []
+    (tmp_path / "$Recycle.Bin" / "S-1").mkdir(parents=True)
+    monkeypatch.setattr(room, "tree_bytes", lambda path, *, vanished_ok=False: seen.append(vanished_ok) or 0)
+    room.bin_used_bytes(str(tmp_path), sid="S-1")
+    assert seen == [True]
+
+
 def test_snapshots_and_screenshots_ask_the_same_check(monkeypatch):
     monkeypatch.setattr(room, "refusals", lambda paths: {p: "asked" for p in paths})
     assert _inputs._bin_room(["x"]) == {"x": "asked"}

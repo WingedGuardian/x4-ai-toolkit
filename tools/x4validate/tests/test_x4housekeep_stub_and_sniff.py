@@ -577,3 +577,26 @@ def test_the_refusal_names_why_the_record_cannot_be_read(tmp_path):
     (t / "ARCHIVED.md").write_text('# A\n\n<!-- {"source_hashes": ["notes.md"]} -->\n', encoding="utf-8")
     notes = _notes(cfg, now)
     assert "source_hashes is list, not an object" in notes[0], notes
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows Recycle Bin")
+def test_a_folder_that_does_not_fit_in_the_bin_is_not_archived_yet_and_the_next_run_does_it(tmp_path, monkeypatch, capsys):
+    """It was zipped first and refused after that: the next run held it as already archived, so both copies stayed."""
+    root = tmp_path / "r"
+    cfg = mkcfg(root)
+    folder = task(root, payload=b"p" * (3 << 20))
+    room, asked = {"full": True}, []
+
+    def refusals(paths, *, sending=True, size_of=None):
+        asked.append((list(paths), sending))
+        return {p: "left in place: the Recycle Bin is full" for p in paths} if room["full"] else {}
+    monkeypatch.setattr(hk.recycle_room, "refusals", refusals)
+    monkeypatch.setattr(hk, "recycle", moving_bin(root))
+    now = time.time()
+    before = sorted(p.relative_to(root) for p in root.rglob("*") if p.is_file())
+    assert hk.apply(hk.plan(cfg, now=now), cfg, now=now) == 1
+    assert "the Recycle Bin is full" in capsys.readouterr().out
+    assert sorted(p.relative_to(root) for p in root.rglob("*") if p.is_file()) == before, "no zip and no stub"
+    room["full"] = False
+    assert hk.apply(hk.plan(cfg, now=now), cfg, now=now) == 0
+    assert not (folder / "payload").exists() and asked == [([str(folder)], False)] * 2

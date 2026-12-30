@@ -1754,21 +1754,32 @@ function Test-KbNeedsPreserving($dest) {
           -not (Test-HIsShipped $dest 'KNOWLEDGEBASE.md'))
 }
 
-#: Refuse for want of Python BEFORE the user's CLAUDE.md and AGENTS.md are moved aside. The copy
-#: refused after that, and left a folder in which no agent loads any instructions. Mirror:
-#: precheck_python_for_copy in install.sh; the conditions are the places Copy-Toolkit runs Python.
-function Test-PythonForCopyPrecheck($dest, $tracked) {
+#: Refuse for want of Python, or of room in the Recycle Bin, BEFORE the user's CLAUDE.md and AGENTS.md are
+#: moved aside. The copy refused after that, and left a folder in which no agent loads any instructions. Mirror:
+#: precheck_python_and_bin_for_copy in install.sh; the conditions are the places Copy-Toolkit runs Python.
+function Test-PythonAndBinForCopyPrecheck($dest, $tracked) {
   $need = ''
+  $old = @()
   if (Test-KbNeedsPreserving $dest) { $need = 'keep your KNOWLEDGEBASE.md' }
   $marker = Get-Item -LiteralPath (Join-Path $dest 'BUILD-INFO') -Force -ErrorAction SilentlyContinue
   if (($tracked -or -not (Test-Path -LiteralPath (Join-Path $SRC 'BUILD-INFO'))) -and $marker -and
-      -not ($marker.Attributes -band [System.IO.FileAttributes]::ReparsePoint)) { $need = 'recycle old installer files' }
+      -not ($marker.Attributes -band [System.IO.FileAttributes]::ReparsePoint)) { $old += $marker.FullName }
   foreach ($junk in $X4CopyPrune) {
-    if (Test-Path -LiteralPath (Join-Path $dest $junk)) { $need = 'recycle old installer files' }
+    if (Test-Path -LiteralPath (Join-Path $dest $junk)) { $old += (Join-Path $dest $junk) }
   }
-  if (-not $need -or (Find-OcPython)) { return }
-  Write-Host "REFUSING: this upgrade needs Python >= 3.10 to $need. Install it, or set X4_PYTHON to one, and" -ForegroundColor Red
-  Write-Host '  re-run. Nothing has been changed.' -ForegroundColor Red
+  if ($old.Count) { $need = 'recycle old installer files' }
+  if (-not $need) { return }
+  $py = Find-OcPython
+  if (-not $py) {
+    Write-Host "REFUSING: this upgrade needs Python >= 3.10 to $need. Install it, or set X4_PYTHON to one, and" -ForegroundColor Red
+    Write-Host '  re-run. Nothing has been changed.' -ForegroundColor Red
+    exit 1
+  }
+  if (-not $old.Count) { return }
+  $r = Invoke-X4Native $py[0] (@($py | Select-Object -Skip 1) + @((Join-Path $SRC 'scripts/x4recycle.py'), '--check-room') + $old) -MergeStderr
+  if ($r.Rc -eq 0) { return }
+  Write-Host $r.Out -ForegroundColor Red
+  Write-Host '  This upgrade recycles those old installer files first. Nothing has been changed.' -ForegroundColor Red
   exit 1
 }
 
@@ -2849,7 +2860,7 @@ switch ($Method) {
       Test-ProjectSettingsPrecheck $Toolkit
       Test-LockedTargetsPrecheck $Toolkit
       Test-BuildInfoPrecheck $Toolkit (Get-TrackedCopySet)
-      Test-PythonForCopyPrecheck $Toolkit (Get-TrackedCopySet)
+      Test-PythonAndBinForCopyPrecheck $Toolkit (Get-TrackedCopySet)
       Show-CopyPlan $Toolkit
       Save-UserAgentsMd $Toolkit        # after every precheck, before the copy
       Save-HUserClaudeMd $Toolkit       # 3.x -> 4.0: same position, same shape
@@ -2888,7 +2899,7 @@ switch ($Method) {
       Test-ProjectSettingsPrecheck $Toolkit
       Test-LockedTargetsPrecheck $Toolkit
       Test-BuildInfoPrecheck $Toolkit (Get-TrackedCopySet)
-      Test-PythonForCopyPrecheck $Toolkit (Get-TrackedCopySet)
+      Test-PythonAndBinForCopyPrecheck $Toolkit (Get-TrackedCopySet)
       Show-CopyPlan $Toolkit
       Save-UserAgentsMd $Toolkit        # after every precheck, before the copy
       Save-HUserClaudeMd $Toolkit       # 3.x -> 4.0: same position, same shape

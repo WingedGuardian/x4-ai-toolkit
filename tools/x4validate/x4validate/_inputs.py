@@ -676,7 +676,8 @@ def dispose(old: Path, what: str = "the previous input snapshot") -> str:
     if err is None:
         return (f"moved {what} to the Recycle Bin (unproven: {why[0]}"
                 f"{f'; and {len(why) - 1} more' if len(why) > 1 else ''})")
-    return f"WARNING: left {what} in place at {old} ({why[0]}; recycle: {err})"
+    return (f"WARNING: left {what} in place at {old} ({why[0]}; recycle: {err}). "
+            "No later run retries it: recycle that folder yourself")
 
 
 def install(snap: Snapshot, db_path: Path, progress=lambda s: None) -> Snapshot:
