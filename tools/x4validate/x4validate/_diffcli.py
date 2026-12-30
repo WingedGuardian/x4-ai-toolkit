@@ -114,7 +114,7 @@ def main(argv: list[str] | None = None) -> int:
                                 epilog="exit: 0 every XML file compared (other files are counted, never compared); 1 a --file answer that is not 'no differences' "
                                        "(not compared, or not in the comparison), or a three-way decision to make; "
                                        "2 refused (a folder does not exist); 3 answered, but some files or the "
-                                       "manifest were NOT COMPARED (listed).")
+                                       "manifest were NOT COMPARED (listed; with --base that is exit 1).")
     p.add_argument("--version", action="version",
                    version=f"%(prog)s {__version__}")
     p.add_argument("old", help="pristine/older mod dir (baseline)")

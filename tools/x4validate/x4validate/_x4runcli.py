@@ -11,7 +11,8 @@ ladder, the run record) is `x4validate._x4run`.
 
 EXIT CODES. 0 success. 2 a REFUSAL before any launch call (`StartRefused.launch_attempted`
 False): an incomplete approval, a `--desktop` other than `main`, a refused preflight, a run
-record in the way, an unreadable record, a refused `forget`, a bad argument, the stubbed
+record in the way, an unreadable record, a refused `forget`, a refused `stop` of a play session,
+a bad argument, the stubbed
 readiness probe; nothing was started, so it is safe to retry once the cause is fixed.
 1 a launch call was made and no game was recorded (a game may still appear or be running: see
 the output), the game is NOT confirmed closed, an X4.exe is still running (or could not be
@@ -44,6 +45,7 @@ from ._x4run import (
     CycleReport,
     ForgetRefused,
     InvalidState,
+    PlaySessionRunning,
     ProcessReadError,
     StartRefused,
     StateFolderError,
@@ -58,6 +60,7 @@ from ._x4run import (
     forget,
     play,
     read_processes,
+    refuse_running_game,
     require_approval,
     run_cycle,
     state_folder,
@@ -65,12 +68,13 @@ from ._x4run import (
 )
 
 #: Printed on every `run` and in the top-level `--help`.
-BANNER = ("x4run: only --mode load-save has run against the real game end to end (two passing runs, "
-          "2026-12-05): other modes and the terminate fallback never have; treat their results as unverified.")
+BANNER = ("x4run: only --mode load-save has run against the real game end to end (three passing runs, "
+          "the last on 2026-12-29); menu-only ran once, with an earlier version. --mode new-game and the terminate fallback "
+          "never have; treat their results as unverified.")
 
 #: The exception types that are REFUSALS (exit 2) unless they carry the unclosed note.
 REFUSALS = (UnapprovedLaunch, UnfinishedRun, InvalidState, CorruptState, StopCannotRead,
-            ForgetRefused, StateFolderError, ProcessReadError, StartRefused, ValueError, TypeError)
+            ForgetRefused, PlaySessionRunning, StateFolderError, ProcessReadError, StartRefused, ValueError, TypeError)
 
 #: The phrase `_x4run` attaches (as an exception note) when a game may still be running.
 _UNCLOSED = "NOT confirmed closed"
@@ -189,7 +193,9 @@ def build_parser() -> argparse.ArgumentParser:
         "stop", help="close the recorded game (the recovery path after a driver crash)",
         description="Close the game named by the run record: a window-close request, then, "
                     "only if that same process is still there, a terminate request. Only the "
-                    "recorded process is ever touched. With no record it reads the X4.exe list: "
+                    "recorded process is ever touched. A game started with `x4run play` that may "
+                    "still be running is refused (exit 2) unless --close-play-session is given. With no "
+                    "record it reads the X4.exe list: "
                     "none running exits 0, any running exits 1 (close it by hand), a failed read "
                     "exits 2.")
     ps.add_argument("--hold", type=_seconds, default=0.0, metavar="SECONDS",
@@ -197,6 +203,10 @@ def build_parser() -> argparse.ArgumentParser:
                          "terminate comes 60 s after the window-close request, which cuts short "
                          "a crash dump in progress; use >= 600 when a dump writer such as "
                          "procdump is attached)")
+
+    ps.add_argument("--close-play-session", action="store_true",
+                    help="also close a game the USER is playing (started with `x4run play`): unsaved "
+                         "progress is lost, so use it only when the user asked for it")
 
     pp = sub.add_parser(
         "play", help="start X4 through the launch queue for the USER to play; never closes it",
@@ -302,7 +312,8 @@ class _Io:
         self._out = out
 
     def say(self, text: str = "") -> None:
-        print(text, file=self._out if self._out is not None else sys.stdout)
+        # Flushed: a launch can wait in the queue for hours, and a pipe would hide why until it ends.
+        print(text, file=self._out if self._out is not None else sys.stdout, flush=True)
 
     def err(self, text: str = "") -> None:
         print(text, file=self._out if self._out is not None else sys.stderr)
@@ -315,6 +326,16 @@ def _starting_record(store: StateStore) -> bool:
     except (CorruptState, OSError):
         return False  # silent-ok: only selects an extra hint; both callers treat False as "not confirmed closed" / no extra hint, the safe default
     return state is not None and state.process is None
+
+
+def _refuse_unfinished(store: StateStore) -> None:
+    """Refuse BEFORE joining the queue when an earlier run's record is in the way. The record of a
+    play session may stay: once its game has closed, the launch clears it."""
+    previous = store.read()
+    if (previous is not None and (previous.approval.mode != "play"
+            or previous.phase != "running" or previous.process is None)):
+        hint = _STARTING_HINT if _starting_record(store) else "use x4run stop or x4run forget"
+        raise UnfinishedRun(f"a run record already exists at {store.path}; {hint}")
 
 
 def _failure(exc: BaseException, io: _Io) -> int:
@@ -480,12 +501,7 @@ def _cmd_run(args, command, *, run, sleep, clock, game_root, store, ready_probe,
 
             if test_context is not None:
                 raise ValueError("a manifest and a supplied outer test context cannot be combined")
-            if store.path.exists():
-                previous = store.read()
-                if (previous is not None and (previous.approval.mode != "play"
-                        or previous.phase != "running" or previous.process is None)):
-                    hint = _STARTING_HINT if _starting_record(store) else "use x4run stop or x4run forget"
-                    raise UnfinishedRun(f"a run record already exists at {store.path}; {hint}")
+            _refuse_unfinished(store)
             deployment = (Deployment.from_file(plan, root, store.folder) if plan is not None
                           else Deployment.observation(root, store.folder))
             try:
@@ -613,6 +629,12 @@ def _cmd_play(args, *, run, sleep, clock, game_root, store, io: _Io) -> int:
         io.err("x4run: refused: the game root cannot be resolved (set X4_GAME or configure "
                "the toolkit); nothing was started")
         return 2
+    try:
+        _refuse_unfinished(store)
+        # Not left to the queue, which would wait for that game to close and then start X4 on its own.
+        refuse_running_game(run, sleep)
+    except (UnfinishedRun, CorruptState, OSError, StartRefused) as exc:
+        return _failure(exc, io)
     io.say(f"approval: by {approval.approved_by}; mode play; desktop {approval.desktop}; recorded_at "
            f"{approval.recorded_at}")
     io.say(f"launch window: exclusive by agreement. Game folder: {root}")
@@ -636,7 +658,8 @@ def _cmd_play(args, *, run, sleep, clock, game_root, store, io: _Io) -> int:
 
 def _cmd_stop(args, *, run, sleep, clock, store, io: _Io) -> int:
     try:
-        rep = stop(store, run=run, sleep=sleep, clock=clock, hold_s=args.hold)
+        rep = stop(store, run=run, sleep=sleep, clock=clock, hold_s=args.hold,
+                   close_play_session=args.close_play_session)
     except (Exception, KeyboardInterrupt) as exc:  # noqa: BLE001
         code = _failure(exc, io)
         if isinstance(exc, KeyboardInterrupt):

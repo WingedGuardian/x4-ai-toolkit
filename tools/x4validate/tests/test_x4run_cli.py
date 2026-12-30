@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import argparse
 import io
+import json
 import os
 import subprocess
 import sys
@@ -251,7 +252,7 @@ def test_run_says_plainly_how_little_it_has_been_run(tmp_path, capsys):
     fake, store = _world(tmp_path)
     _main(fake, store, _run_argv("--no-ready-check"))
     out = capsys.readouterr().out
-    assert "other modes and the terminate fallback never have; treat their results as unverified" in out
+    assert "--mode new-game and the terminate fallback never have; treat their results as unverified" in out
 
 
 def test_an_injected_probe_is_used_instead_of_the_stub(tmp_path):
@@ -1290,6 +1291,57 @@ def test_load_save_owns_backup_launch_readiness_command_and_close(
     assert "SETA stopped" in output
 
 
+def _capture_hangs(monkeypatch):
+    """The capture child waits for a window that never answers."""
+    shot = cli._x4runshot
+    monkeypatch.setattr(shot, "_child_argv", lambda request: [sys.executable, "-c", "import time; time.sleep(60)"])
+    monkeypatch.setattr(shot, "CAPTURE_LIMIT_S", 0.5)
+
+
+@pytest.mark.parametrize("why", ["the main menu never answered", "the world pipe is silent"])
+def test_a_frozen_game_is_still_closed_and_the_report_says_no_screenshot_was_possible(
+        tmp_path, monkeypatch, capsys, why):
+    fake, store = _world(tmp_path)
+    profile = tmp_path / "9000000"
+    save_dir = profile / "save"
+    save_dir.mkdir(parents=True)
+    (save_dir / "save_010.xml.gz").write_bytes(b"test save")
+    monkeypatch.setattr(cli._paths, "profile", lambda: profile)
+    monkeypatch.setattr(cli._paths, "savegames", lambda: save_dir)
+    _capture_hangs(monkeypatch)
+
+    class Loader(cli._x4runload.SaveLoader):
+        """The real failure path of `load`, without the launch preconditions."""
+        def __init__(self, root, state_dir, approval, **timing):
+            self.profile_id, self.state_dir, self._seta = "9000000", state_dir, None
+            self.capture = cli._x4runshot.capture
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            pass
+
+        def _load(self, state):
+            raise cli._x4runload.SaveLoadUnavailable(why)
+
+    monkeypatch.setattr(cli._x4runload, "SaveLoader", Loader)
+    assert _main(fake, store, _load_args()) == 1
+    assert len(fake.close_calls) == 1 and not store.path.exists()
+    output = capsys.readouterr().out
+    assert why in output and "closed: yes" in output
+    assert "screenshot not taken: the game window did not answer within 0.5 s" in output
+
+
+def test_screenshot_of_a_frozen_game_ends_with_the_reason(tmp_path, monkeypatch, capsys):
+    fake, store = _world(tmp_path)
+    _record(store)
+    _capture_hangs(monkeypatch)
+    assert _main(fake, store, ["screenshot"]) == 2
+    assert "screenshot not taken: the game window did not answer within 0.5 s" in capsys.readouterr().out
+    assert store.read().process == GAME
+
+
 def test_load_save_refuses_an_ambiguous_backed_up_slot(tmp_path):
     from x4validate._x4runload import _selected_input, SaveLoadUnavailable
 
@@ -1595,3 +1647,22 @@ def test_a_high_slot_under_another_mode_keeps_the_plain_refusal(tmp_path):
     with pytest.raises(_x4runload.SaveLoadUnavailable, match="requires an approved manual slot") as info:
         _x4runload.SaveLoader(tmp_path, tmp_path, approval, timeout=1, clock=lambda: 0.0, sleep=lambda s: None)
     assert "copy" not in str(info.value)
+
+
+@pytest.mark.parametrize("place, allowed", [("toolkit", True), ("elsewhere", False)])
+def test_the_save_store_may_be_below_the_game_only_inside_a_toolkit_installed_there(tmp_path, monkeypatch, place, allowed):
+    """The guards keep an in-game toolkit's save backups there too, and save-restore reads them from there."""
+    game = tmp_path / "game"
+    workspace = game / "toolkit" if place == "toolkit" else tmp_path / "beside"
+    config = workspace / ".modding-agent-harness"
+    config.mkdir(parents=True)
+    store = {} if place == "toolkit" else {"save_store": str(game / "backups")}
+    (config / "config.json").write_text(json.dumps({"save_reserve_bytes": 0, **store}), encoding="utf-8")
+    monkeypatch.setattr(cli._x4runsaves, "_workspace", lambda: workspace)
+    state = tmp_path / "state"
+    state.mkdir()
+    if allowed:
+        assert cli._x4runsaves.resolve(game, state)[2].root.is_relative_to(workspace)
+    else:
+        with pytest.raises(cli._x4runsaves.SaveCheckFailed, match="outside the game"):
+            cli._x4runsaves.resolve(game, state)

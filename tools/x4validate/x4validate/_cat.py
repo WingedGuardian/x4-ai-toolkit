@@ -60,45 +60,37 @@ class CatMember:
     dat_offset: int
 
 
-def _parse_line(line: str) -> tuple[str, int, int, str] | None:
-    """Parse one index line into ``(path, size, mtime, md5)`` or ``None`` if malformed."""
-    stripped = line.strip()
-    if not stripped:
-        return None
-    parts = stripped.rsplit(" ", 3)
-    if len(parts) != 4:
-        return None
-    raw_path, size_s, mtime_s, md5 = parts
+def _whole_number(text: str) -> int | None:
     try:
-        size, mtime = int(size_s), int(mtime_s)
+        return int(text)
     except ValueError:
-        # silent-ok: int() coercion on one catalog index line. The caller logs
-        # "Malformed catalog line in %s: %r" for every None, so the failure IS
-        # reported — one level up, where the file name is known.
+        # silent-ok: `_parse_line` names the unreadable field, and `_read_index` logs it.
         return None
-    # Catalog timestamps are signed. Every valid payload contributes to subsequent offsets.
-    if size < 0 or not _MD5_RE.match(md5):
-        return None
-    normalized = raw_path.replace("\\", "/").lstrip("/")
-    return normalized, size, mtime, md5
 
 
-def _line_size(line: str) -> int | None:
-    """The SIZE field of a line `_parse_line` rejected, or ``None`` if even that is unreadable.
+def _parse_line(line: str) -> tuple[str, int, int, str, str] | None:
+    """Parse one index line into ``(path, size, mtime, md5, fault)``, or ``None`` if it names no file.
 
-    A line can be unusable as a member (bad md5, non-numeric mtime) and still say how
-    many ``.dat`` bytes it occupies. Those bytes must still advance the offset, or every
-    later member of the catalog is read from the wrong place.
+    ``fault`` is empty for a good line, else what is wrong with it. A line with a fault still names a
+    file, so it stays a member: with a bad time it reads normally, and with a bad md5 or size reading
+    it fails the MD5 check, which every caller records as a file it could not read. An unreadable size
+    counts as 0, so the files behind it are read from the wrong place and fail the same way.
     """
     parts = line.strip().rsplit(" ", 3)
     if len(parts) != 4:
         return None
-    try:
-        size = int(parts[1])
-    except ValueError:
-        # silent-ok: the caller reports None as "offsets unknowable" and stops the catalog.
-        return None
-    return size if size >= 0 else None
+    raw_path, size_s, mtime_s, md5 = parts
+    size, mtime, md5_ok = _whole_number(size_s), _whole_number(mtime_s), bool(_MD5_RE.match(md5))
+    fault = ""
+    if size is None or size < 0:
+        if not md5_ok:
+            return None   # neither a size nor an md5: a comment, or anything else
+        size, fault = 0, "its size is unreadable, so files listed after it may be unreadable too"
+    elif not md5_ok:
+        fault = "its md5 is unreadable, so the file cannot be checked and is not used"
+    elif mtime is None:   # a negative one is valid: catalog timestamps are signed
+        fault = "its time is unreadable; the file is used"
+    return raw_path.replace("\\", "/").lstrip("/"), size, mtime or 0, md5, fault
 
 
 def _iter_mod_cats(mod_dir: Path) -> list[Path]:
@@ -141,34 +133,23 @@ def _read_index(cat_path: Path, xml_only: bool) -> list[CatMember]:
     Offsets accumulate over EVERY member (even non-XML ones we don't return), because
     the ``.dat`` concatenates all payloads regardless of what we choose to expose.
 
-    A line that is unusable as a member but still has a readable size is skipped and its
-    size is still added. A line whose size cannot be read makes every later offset
-    unknowable, so the rest of that catalog is NOT returned and the count of dropped
-    lines is logged -- members at guessed offsets would only fail their MD5 later,
-    under a misleading name.
+    A bad line never ends the catalog. One that names no file (a comment) is skipped and moves no
+    offset; `_parse_line` says what becomes of the others. Every bad line is logged.
     """
     members: list[CatMember] = []
     offset = 0
     with open(cat_path, encoding="utf-8", errors="replace") as f:
         lines = f.readlines()
     for lineno, line in enumerate(lines, 1):
+        if not line.strip():
+            continue
         parsed = _parse_line(line)
+        fault = parsed[4] if parsed else "it names no file, so it is skipped"
+        if fault:
+            logger.warning("Bad catalog line, %s line %d: %s: %r", cat_path.name, lineno, fault, line.strip())
         if parsed is None:
-            if not line.strip():
-                continue
-            size = _line_size(line)
-            if size is not None:
-                logger.warning("Malformed catalog line in %s (line %d, skipped; its %d bytes "
-                               "still advance the offset): %r",
-                               cat_path.name, lineno, size, line.strip())
-                offset += size
-                continue
-            rest = sum(1 for ln in lines[lineno:] if ln.strip())
-            logger.warning("Unreadable size in catalog %s line %d: %r. Every later offset is "
-                           "unknowable, so the remaining %d line(s) of this catalog are NOT "
-                           "indexed.", cat_path.name, lineno, line.strip(), rest)
-            break
-        path, size, mtime, md5 = parsed
+            continue
+        path, size, mtime, md5, _fault = parsed
         if not xml_only or path.lower().endswith(_XML_SUFFIXES):
             members.append(CatMember(path, size, mtime, md5, cat_path, offset))
         offset += size

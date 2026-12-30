@@ -74,7 +74,7 @@ conventional, or present in your memory does not change that.
 **Then check REQUIRED attributes for every element you use:**
 
     cd "$CLAUDE_PROJECT_DIR/tools/x4validate"      # md.xsd for md/, aiscripts.xsd for aiscripts/
-    uv run python -c "import os, sys; from x4validate import _xsd; t = _xsd.required_attr_table(os.environ['X4_REFERENCE'] + '/libraries/' + sys.argv[1]); assert t, 'schema not found or empty'; [print(e, t.get(e, 'none known')) for e in sys.argv[2:]]" md.xsd create_station write_to_logbook
+    uv run python -c "import sys; from x4validate import _paths, _xsd; t = _xsd.required_attr_table(str(_paths.reference() / 'libraries' / sys.argv[1])); assert t, 'schema not found or empty'; [print(e, t.get(e, 'none known')) for e in sys.argv[2:]]" md.xsd create_station write_to_logbook
 
 A missing required attribute fails the file exactly like a missing element. `none known` is not
 proof: a misspelled element prints it too, and an element declared differently in several places

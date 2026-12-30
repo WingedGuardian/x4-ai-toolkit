@@ -67,7 +67,7 @@ def uncompared_vpaths(dirs: list[Path]) -> set[str]:
 def read_vpath(mod_dir: Path, vpath: str) -> etree._Element | None:
     try:
         return _merge.overlay_root(mod_dir, vpath)
-    except etree.LxmlError:
+    except (etree.LxmlError, OSError, ValueError):   # OSError: a packed file with a wrong md5 or size
         # silent-ok: None is this function's documented "could not read" sentinel
         # and every caller branches on it (diff_mods records it in
         # ModDiff.unreadable). Absent != unreadable is preserved by the caller.
@@ -84,7 +84,7 @@ def read_merged(dirs: list[Path], vpath: str,
     for d in dirs:
         try:
             oroot = _merge.overlay_root(d, vpath)
-        except etree.LxmlError as exc:
+        except (etree.LxmlError, OSError, ValueError) as exc:
             if unreadable is not None:
                 unreadable.append(f"{d.name}/{vpath}: {exc}")
             continue
@@ -440,7 +440,7 @@ def diff_mods(old_dirs: Path | list[Path], new_dir: Path,
         n = read_vpath(new_dir, nv[low])
         if o is None or n is None:
             side = "OLD" if o is None else "NEW"
-            md.unreadable.append(f"{nv[low]}: the {side} copy would not parse — "
+            md.unreadable.append(f"{nv[low]}: the {side} copy would not parse or could not be read — "
                                  "not compared, and NOT counted as unchanged")
             continue
         fd = diff_file(o, n, nv[low])

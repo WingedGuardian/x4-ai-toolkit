@@ -88,18 +88,19 @@ class SaveUnreadable(Exception):
     """The save could not be opened or decoded. rc 2 -- a NON-ANSWER, never rc 0."""
 
 
-def read_header(path: Path, limit: int = 4_000_000) -> str:
-    """The <info> block as text, by streaming and stopping at </info>."""
+def read_header(path: Path, limit: int = 4_000_000, *, opener=gzip.open) -> str:
+    """The <info> block as text, by streaming and stopping at </info>. `opener=open` reads an uncompressed save."""
     raw = b""
     try:
-        with gzip.open(path, "rb") as fh:
+        with opener(path, "rb") as fh:
             while b"</info>" not in raw and len(raw) < limit:
                 chunk = fh.read(65536)
                 if not chunk:
                     break
                 raw += chunk
     except (OSError, EOFError, gzip.BadGzipFile, zlib.error) as exc:
-        raise SaveUnreadable(f"{path}: not readable as gzip ({exc})") from exc
+        kind = " as gzip" if opener is gzip.open else ""
+        raise SaveUnreadable(f"{path}: not readable{kind} ({exc})") from exc
     text = raw.decode("utf-8", "replace")
     end = text.find("</info>")
     if end < 0:

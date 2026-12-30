@@ -204,7 +204,8 @@ def test_the_ci_leg_builds_a_real_install_runs_its_suite_and_judges_the_junit():
     assert "!cancelled()" in verdict["if"] and "steps.install.outcome == 'success'" in verdict["if"]
     # floors that can bite: a ceiling above the floor, floors in the thousands
     assert set(args) == {"min-tests", "min-passed", "max-skips"}, args
-    assert args["min-tests"] >= 5000 and args["min-passed"] >= 5000, args
+    # Close to the last counts read (15,311 and 14,011): at 6000 the suite could lose more than half and still pass.
+    assert args["min-tests"] >= 15000 and args["min-passed"] >= 13500, args
     assert 0 < args["max-skips"] < args["min-tests"] // 2, args
 
 

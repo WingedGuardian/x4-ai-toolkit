@@ -36,8 +36,8 @@ the rest.
 | Active mod list | `{user profile}\content.xml` |
 | Testing (in-game) - deploy HERE | `{game root}\extensions\{mod_name}\` (game-root, **never** the profile) |
 
-> **Never redistribute Egosoft game data.** `reference\` is unpacked from your own copy and
-> is gitignored. The toolkit ships no `.cat`/`.dat`/XML game content.
+> **Never redistribute Egosoft game data.** `reference\` is unpacked from your own copy;
+> keep it out of git. The toolkit ships no `.cat`/`.dat`/XML game content.
 
 ### Cross-platform & configurable paths
 Works on **Linux, macOS, and Windows (Git Bash)**. None of the paths above are hardcoded — they

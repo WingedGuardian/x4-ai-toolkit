@@ -442,17 +442,27 @@ function Get-PathsEnvKey($line) {
   return (($line -split '=', 2)[0].Trim() -creplace '^export\s+', '')
 }
 
-#: The value of $key in config lines: the last assignment, unquoted. $null when there is none, and '__X4_UNREAD__' for
-#: one built from other variables, which only a shell could work out.
+#: The value of $key in config lines: the last assignment, without its quotes and the comment behind it. $null when
+#: there is none, and '__X4_UNREAD__' for one only a shell could work out: built from other variables, joined from
+#: several quoted parts, or with an unclosed quote.
 function Get-PathsEnvValue($lines, $key) {
   $val = $null
   foreach ($line in $lines) {
     if ($line -match '^#' -or $line -notmatch '=') { continue }
-    if ((Get-PathsEnvKey $line) -ceq $key) { $val = ($line -split '=', 2)[1].Trim() }
+    if ((Get-PathsEnvKey $line) -ceq $key) { $val = ($line -split '=', 2)[1] }
   }
+  # Unquoted, a `#` starts a comment only behind a space (`a#b` is a path), and may be all there is.
+  if ($val -notmatch '^\s*["'']') { $val = $val -replace '\s#.*$', '' }
+  $val = ([string]$val).Trim()
   if (-not $val) { return $null }
-  if ($val.Length -ge 2 -and $val[0] -eq "'" -and $val[-1] -eq "'") { return $val.Substring(1, $val.Length - 2) }
-  if ($val.Length -ge 2 -and $val[0] -eq '"' -and $val[-1] -eq '"') { $val = $val.Substring(1, $val.Length - 2) }
+  if ($val[0] -eq "'") {
+    if ($val -match "^'([^']*)'(\s+#.*)?$") { return $Matches[1] }
+    return '__X4_UNREAD__'
+  }
+  if ($val[0] -eq '"') {
+    if ($val -notmatch '^"((?:[^"\\]|\\.)*)"(\s+#.*)?$') { return '__X4_UNREAD__' }
+    $val = $Matches[1]
+  }
   $out = New-Object Text.StringBuilder
   for ($i = 0; $i -lt $val.Length; $i++) {
     $c = $val[$i]
@@ -477,7 +487,7 @@ function Use-ConfiguredPaths($t) {   # before Test-ConfigPrecheck
   $isDir = { param($p) $p -and $p -ne '__X4_UNREAD__' -and (Test-Path -LiteralPath $p -PathType Container) }
   $take = [ordered]@{}
   if (-not $X4GameGiven -and $Method -ne 'in-game' -and $oldGame -and -not (& $same $oldGame $Game) -and
-      (-not $Game -or (& $isDir $oldGame))) { $take['X4_GAME'] = $oldGame }
+      (-not $Game -or (& $isDir $oldGame) -or $oldGame -eq '__X4_UNREAD__')) { $take['X4_GAME'] = $oldGame }
   $v = Get-PathsEnvValue $lines 'X4_REFERENCE'
   if (-not $Reference -and $v -and -not (& $same $v (& $under $oldTk 'reference')) -and -not (& $same $v (& $under $t 'reference'))) { $take['X4_REFERENCE'] = $v }
   $v = Get-PathsEnvValue $lines 'X4_EXTENSIONS'
@@ -493,7 +503,7 @@ function Use-ConfiguredPaths($t) {   # before Test-ConfigPrecheck
   foreach ($k in $take.Keys) {
     $v = $take[$k]
     if ($v -eq '__X4_UNREAD__') {
-      Write-Host ('  [WARNING] ' + $k + ' in ' + $f + " is built from other variables, so it was not kept; it is set to this run's path. Your old config is kept beside it.")
+      Write-Host ('  [WARNING] ' + $k + ' in ' + $f + " is built from other variables or not one plain value, so it was not kept; it is set to this run's path. Your old config is kept beside it.")
       continue
     }
     switch ($k) {
@@ -865,6 +875,9 @@ function Show-HHashCaveat {
 #: The user's own top-level files: the mirror of install.sh's keep_user_files, which says why. Leaves $X4Items without
 #: them, so the preview, the prechecks and the copy all follow.
 $X4OwnScripts = @('setup.sh','install.sh','install.ps1')
+#: The mirror of install.sh's X4_PRIVATE_IGNORES, which says why these.
+$X4PrivateIgnores = @('/x4-paths.env*','!/x4-paths.env.example','.claude/x4-paths.env*','.claude/settings.local.json*',
+                      '!.claude/settings.local.json.example','.claude/backups/','/reference/','CLAUDE.local.md')
 function Save-UserTopFiles($dest) {   # BEFORE the first precheck that reads $X4Items
   $rest = @(); $kept = @(); $mine = @()
   $inToolkit = (Test-Path -LiteralPath (Join-Path $dest 'tools\x4validate') -PathType Container) -or
@@ -889,6 +902,13 @@ function Save-UserTopFiles($dest) {   # BEFORE the first precheck that reads $X4
   Write-Host "  [note] not files this toolkit shipped, so yours are KEPT and the toolkit's are not copied:"
   foreach ($i in $kept) { Write-Host ('           ' + $i) }
   Write-Host ("         The toolkit's are in " + $SRC + '. (An old toolkit file you edited? Delete it and install again.)')
+  if ($kept -contains '.gitignore') {
+    # Unindented: a space in front would become part of the pattern.
+    Write-Host '  [IMPORTANT] git may commit your paths, your Nexus key and the unpacked game files from this folder.'
+    Write-Host '         If it is a git repository, add these lines to your .gitignore (those it does not have yet):'
+    foreach ($line in $X4PrivateIgnores) { Write-Host $line }
+    Write-Host ''
+  }
   Show-HHashCaveat
 }
 

@@ -110,7 +110,16 @@ class Deployment:
 
     @property
     def active(self):
-        return hasattr(self, "marker_proof") and (self.marker.exists() or self.marker.is_symlink())
+        """True while this run's test files may be live. Another run's marker does not count, unless this run
+        already wrote its own (it was replaced) or the marker cannot be read."""
+        if not hasattr(self, "marker_proof") or not (self.marker.exists() or self.marker.is_symlink()):
+            return False
+        if self.marked:
+            return True
+        try:
+            return self.common.read_json(self.marker) == self.marker_proof
+        except (OSError, ValueError):
+            return True  # silent-ok: in doubt the queue turn is kept and the restore reports the problem
 
     def check_scope(self, check_live):
         if self.observing:
@@ -119,8 +128,8 @@ class Deployment:
                     or not self.common.absolute(self.profile).is_dir()):
                 raise ValueError("observation context does not match this toolkit and profile")
             folder = _x4testplan.journal_path(self.plan, ROOT)
-            if folder.is_relative_to(self.game) or folder.is_relative_to(self.profile.parent):
-                raise ValueError("the test context journal must be outside the game and profiles")
+            if folder.is_relative_to(self.profile.parent):   # below the game is fine: nothing there is staged or watched
+                raise ValueError("the test context journal must be outside the profiles")
             return folder
         return _x4testplan.validate_deployment(self.plan, ROOT, self.roots, check_live=check_live)
 
@@ -176,6 +185,7 @@ class Deployment:
         self.journal = self.common.Journal(self.folder, self.owner, self.plan["run"], self.changes)
         self.marker_proof = {"owner": self.owner, "run": self.plan["run"], "journal": str(self.folder),
                              "plan": _x4testplan.digest(self.plan)}
+        self.marked = existing is not None      # recovery takes over a marker that is already there
 
     def require_active(self):
         self.assert_turn()
@@ -200,6 +210,7 @@ class Deployment:
         self.journal.begin(self.backend, baseline)
         self.journal.record("deployment-plan", self.plan)
         self.assert_turn()
+        self.marked = True
         _harness.module("durable").atomic_json(self.marker, self.marker_proof)
         self.journal.check(baseline, self._observe())
         for i, directory in enumerate(self.directories):

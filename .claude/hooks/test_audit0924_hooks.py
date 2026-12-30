@@ -339,10 +339,12 @@ class _PSE2E(unittest.TestCase):
     def verdict(self, command, tool="PowerShell"):
         return self.verdict_with(command, tool)[0]
 
-    def verdict_with(self, command, tool="PowerShell"):
-        payload = json.dumps({"tool_name": tool, "tool_input": {"command": command}})
-        p = subprocess.run([BASH, str(HOOKS / "protect-bash.sh")], input=payload,
-                           capture_output=True, text=True, env=self.env, timeout=120)
+    def verdict_with(self, command, tool="PowerShell", cwd=None):
+        payload = {"tool_name": tool, "tool_input": {"command": command}}
+        if cwd is not None:
+            payload["cwd"] = str(cwd)
+        p = subprocess.run([BASH, str(HOOKS / "protect-bash.sh")], input=json.dumps(payload),
+                           capture_output=True, text=True, env=self.env, timeout=120, cwd=cwd)
         self.assertEqual(p.returncode, 0, p.stderr)
         if not p.stdout.strip():
             return "allow", ""
@@ -2105,6 +2107,52 @@ class TestStopParsingIsReadVerbatim(_PSE2E):
         self.assertEqual(self.verdict_with('cmd /c --% rd /s /q "' + self.G + '"', "PowerShell")[0], "deny")
         self.assertEqual(self.verdict_with('robocopy --% C:' + chr(92) + 'empty "' + self.G + '" /MIR',
                                            "PowerShell")[0], "deny")
+
+    def test_an_escaped_quote_after_stop_parsing_is_refused(self):
+        # A backslash before a quote passes a literal quote to the nested PowerShell, which then reads the path
+        # inside it. The guard does not follow that quoting, so it must say it could not read the line, not judge a
+        # path that starts with a stray backslash.
+        q = BS + '"'
+        nested = 'powershell -NoProfile -Command --% "'
+        other = self.tmp / "other folder"
+        other.mkdir()
+        for command in (
+                nested + "Remove-Item -Recurse -Force " + q + ".." + BS + "reference" + q + '"',
+                nested + "Set-Location " + q + str(self.tmp) + q + '; Remove-Item -Recurse -Force reference"',
+                nested + "robocopy " + q + str(other) + q + " " + q + self.G + q + ' /MIR"',
+                nested + "git -C " + q + self.R + q + ' clean -fdx"'):
+            with self.subTest(command=command):
+                got, reason = self.verdict_with(command, "PowerShell", cwd=other)
+                self.assertEqual(got, "deny", reason)
+
+    def test_a_doubled_quote_inside_quotes_after_stop_parsing_is_refused(self):
+        # `""` inside a quoted word is the other spelling of a literal quote: Windows PowerShell 5.1 hands
+        # `Remove-Item "<path with spaces>"` to the nested one, while the guard saw the path cut at its spaces.
+        nested = 'powershell -NoProfile -Command --% "'
+        for command in (nested + 'Remove-Item -Recurse -Force ""' + self.G + '"""',
+                        nested + 'robocopy ""C:' + BS + 'empty"" ""' + self.G + '"" /MIR"'):
+            with self.subTest(command=command):
+                got, reason = self.verdict_with(command, "PowerShell")
+                self.assertEqual(got, "deny", reason)
+
+    def test_an_empty_argument_after_stop_parsing_is_not_refused(self):
+        for command in ('cmd /c --% start "" notepad', 'git --% log --format="" -n 1', 'cmd /c --% echo "" "" "a"'):
+            with self.subTest(command=command):
+                got, reason = self.verdict_with(command, "PowerShell")
+                self.assertIn(got, ("allow", "advise"), reason)
+
+    def test_a_path_ending_in_a_backslash_before_its_quote_stays_refused(self):
+        # `"<dir>\"` is how a folder is often typed. cmd's rd and robocopy take it as that folder, so reading `\"` as a
+        # literal quote (the C runtime's rule) would turn these refusals into allows.
+        R = self.R + BS
+        for command in ('cmd /c --% rd /s /q "' + R + '"',
+                        "robocopy --% " + '"C:' + BS + "empty" + BS + '" "' + R + '" /MIR'):
+            got, reason = self.verdict_with(command, "PowerShell")
+            self.assertEqual(got, "deny", (command, reason))
+
+    def test_a_quoted_format_after_stop_parsing_is_not_refused(self):
+        got, reason = self.verdict_with('git --% log --format="%h %s"', "PowerShell")
+        self.assertIn(got, ("allow", "advise"), reason)
 
 
 class TestEveryLockedReferenceStaysProtected(_RR):

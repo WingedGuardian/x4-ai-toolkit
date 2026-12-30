@@ -44,7 +44,7 @@ _i_seed_config() {
     warn "  Move it: x4config.py migrate --apply, i.e. python \"$ROOT/scripts/x4config.py\" migrate --apply"
   elif [ -f "$CFG_EX" ]; then
     if cp "$CFG_EX" "$CFG" 2>/dev/null && [ -f "$CFG" ]; then
-      ok "created x4-paths.env from example (gitignored) — edit it to point at your game/profile"
+      ok "created x4-paths.env from example — edit it to point at your game/profile; it is yours alone, keep it out of git"
     else
       fail "could not create x4-paths.env from the example (is $CFG a directory?)"
     fi
@@ -141,7 +141,7 @@ elif [ -f "$LOCAL" ]; then ok ".claude/settings.local.json in place -- left as i
 # and neither file existed. Line 76 in this same file already checks its artifact.
 elif [ -f "$EXAMPLE" ]; then
   if cp "$EXAMPLE" "$LOCAL" 2>/dev/null && [ -f "$LOCAL" ]; then
-    ok "created .claude/settings.local.json from its example (your per-machine Claude settings; gitignored)"
+    ok "created .claude/settings.local.json from its example (your per-machine Claude settings; keep it out of git)"
   else
     fail "could not create settings.local.json from the example (is $LOCAL a directory?)"
   fi
@@ -202,7 +202,7 @@ else
   fi
   echo "     Git Bash / Linux / macOS:  bash bin/unpack-reference.sh"
   [ "$OS" = windows ] && echo "     PowerShell:                $_I_PSBASH bin/unpack-reference.sh"
-  echo "   (text-only unpack via XRCatTool → reference/, ~0.6 GB; gitignored, never redistributed.)"
+  echo "   (text-only unpack via XRCatTool → reference/, ~0.6 GB; Egosoft's data: keep it out of git, never redistribute it.)"
 fi
 
 # --- 5. Nexus API (optional, your own key) ---------------------------------

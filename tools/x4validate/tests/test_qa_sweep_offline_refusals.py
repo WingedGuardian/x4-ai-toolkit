@@ -52,6 +52,18 @@ def _stub(monkeypatch, qa, stdout, stderr, rc=2):
         a[0] if a else [], rc, stdout=stdout, stderr=stderr))
 
 
+def test_every_compare_cell_accepts_a_partial_answer_and_no_refusal(gate_install, monkeypatch):
+    """x4diff exits 3 when a file in either folder could not be read; 2 is still a failure."""
+    qa = gate_install.load("qa_sweep")
+    cells = [c for c in qa.CELLS if c.tool == "x4diff"]
+    assert len(cells) == 3, [c.label for c in cells]
+    for rc, status in ((3, "GREEN"), (2, "RED")):
+        _stub(monkeypatch, qa, stdout="NOT COMPARED (1)\n", stderr="", rc=rc)
+        for cell in cells:
+            qa.run(cell)
+            assert cell.status == status, (cell.label, rc, cell.detail)
+
+
 def test_the_text_on_the_WRONG_stream_is_YELLOW(monkeypatch):
     """Twin of the stream clause: the same text on stdout must not satisfy wants_on='stderr'."""
     qa = _qa()

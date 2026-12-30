@@ -662,6 +662,10 @@ def main(argv: list[str] | None = None) -> int:
         cand = candidate_wares(candidate, eff_tree)
         rows = unattributed_ware_ops(candidate, eff_tree)
         gone = removed_wares(candidate, eff_tree)
+    except (OSError, ValueError) as exc:   # a packed file with a wrong md5 or size, or two spellings of one file
+        print(f"REFUSING: {candidate.name}: libraries/wares.xml could not be read, so this "
+              f"run cannot say what it changes.\n  {exc}", file=sys.stderr)
+        return 2
     except etree.XMLSyntaxError as exc:
         print(f"REFUSING: {candidate.name} has a malformed XML document, so this "
               f"run cannot say what it changes.", file=sys.stderr)
