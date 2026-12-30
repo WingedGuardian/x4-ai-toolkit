@@ -94,8 +94,9 @@ _CODE_END = "(?:" + "|".join(re.escape(e) for e in CODE_FILES) + ")"
 # backslash keeps the space after it.
 CODE_PATH = (r"(?:\"[^\"\n]*\"|'[^'\n]*'|\\.|[^\s\"'\\|;&<>])+(?:"
              + "|".join("(?<=" + re.escape(e) + q + ")" for e in CODE_FILES for q in ("", '"', "'")) + r")(?!\w)")
-WRITES_CODE = re.compile(r"(?i)(?:>>?\|?\s*" + CODE_PATH + r"|\b(?:Set-Content|Add-Content|Out-File|tee)\b[^|;\n]*?(?<=\s)" +
-                         CODE_PATH + ")")
+_WRITER = r"\b(?:Set-Content|Add-Content|Out-File|tee)\b"
+# From a writer to its file, but not past the next writer: that one is looked at by itself, and a long line stays fast.
+WRITES_CODE = re.compile(r"(?i)(?:>>?\|?\s*" + CODE_PATH + "|" + _WRITER + r"(?:(?!" + _WRITER + r")[^|;\n])*?(?<=\s)" + CODE_PATH + ")")
 CODE_NAME = re.compile(r"(?i)[\"'][^\n]*" + _CODE_END + r"[\"']")  # a quoted word that ends like a code file's path
 HEREDOC = re.compile(r"(?<!<)<<(?!<)-?[ \t]*(['\"]?)([A-Za-z_][A-Za-z0-9_]*)\1")
 HERESTRING = re.compile(r"@(['\"])\r?\n(.*?)\r?\n\1@", re.S)
