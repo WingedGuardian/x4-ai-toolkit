@@ -279,7 +279,7 @@ What differs from `--desktop main`:
 * Ctrl+C cancels the run: it leaves the queue, or closes X4 and compares the saves, and only then ends. While X4 is
   still starting it waits until the game is recorded. A second Ctrl+C only stops watching. `x4run stop` from another
   window asks the run for the same, waits for it and reports the save comparison; when the run has died, it closes the
-  game itself. `--hold` counts for both, unless the run is already closing.
+  game itself. `--hold` counts for both, also when the run is already closing.
 * Do not give the command a time limit that kills its child processes, as agent tools often do: that kills X4 as well.
   `x4run stop` then compares the saves and clears the record, and `x4run context recover` puts test files back.
 * When the x4run you started is killed alone, a queued run gives up its place; one that has started X4 finishes by itself.
