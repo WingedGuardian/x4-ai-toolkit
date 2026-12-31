@@ -102,11 +102,14 @@ def build(manifest:bytes,ui:bytes,sources:dict[str,bytes],*,extensions=(),capaci
     if len(target)!=1 or any(node.get("name") in owned_loaders for node in files):
         raise ValueError("unambiguous uncomposed helper loader required")
     content.set("description",DESCRIPTION)
+    for node in files:     # the larger bundle does what the shipped start-menu bundle does
+        if node.get("name")=="ui/live_startload_bundle.lua":
+            env.remove(node.getprevious());env.remove(node)     # and the comment that describes it
     generated=E.Element("file",name="ui/live_automation_bundle.lua")
     generated.tail=target[0].tail
     env.insert(env.index(target[0]),generated)
     for node in env:
-        if isinstance(node,E._Comment) and "TWO files, one addon." in (node.text or ""):
+        if isinstance(node,E._Comment) and "THREE files, one addon." in (node.text or ""):
             node.text=" Generated own-code automation bundle loads before the legacy pipe and snapshot probe. "
     md,session=SESSION.prepare()
     lua,bundle=BUNDLE.build(sources,session["revision"],capacity_profile=capacity_profile)

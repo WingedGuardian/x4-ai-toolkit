@@ -37,7 +37,8 @@ The pipe name defaults to `x4live`; set `X4_LIVE_PIPE` to use another. Every pip
 also takes `--pipe` and `--timeout`.
 
 While no `x4live` command is running, the helper retries the pipe at growing intervals (2 s,
-up to 10 s) and logs `pipe idle: no client` to `debug.txt`; that is expected, not an error. A
+up to 10 s) and logs `pipe idle: no client` to `debug.txt`; that is expected, not an error. At the start
+menu it logs one `X4TOOLKIT_UI_START` line, which is expected too. A
 command waits at least 15 s for the game to connect, so the first one after a quiet spell can
 take up to about 10 s to start, and it prints a WARNING on stderr when the helper the game
 loaded is a different build from the toolkit's copy.
@@ -114,7 +115,10 @@ overwrites one:
   and this command reports exit 3.
 - **The pipe is not authenticated.** Any program running as your Windows user can ask the
   helper for a save the same way. The helper itself refuses an occupied slot, so such a
-  request can only fill an empty one.
+  request can only fill an empty one. At the start menu such a program can also have one
+  manual save (`save_001` to `save_010`) loaded, once until the interface reloads (helper
+  version 104 and later, made for [x4run](x4run.md#automatic-save-loading)). It cannot start
+  a new game there.
 
 The save folder is taken from `X4_SAVES`, or from `X4_PROFILE` (its `save` folder), and must
 be the folder of the profile the running game uses: the command cannot tell from the game
@@ -198,6 +202,7 @@ not loaded") until a helper composed with `scripts/prepare_live_helper.py` is in
 That script only returns the files; the toolkit has no command that writes or installs a
 composed helper. In game, so far, only two parts have run: the start-menu save load, and `time.start` /
 `time.stop` (SETA) through `x4run --seta` (three runs, 2026-12-05 and 06); everything else in it is unqualified.
+The shipped helper has the save load on its own, without the rest of this bundle.
 
 Before you compose one, know its limits:
 

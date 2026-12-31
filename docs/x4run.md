@@ -17,7 +17,7 @@ no `X4.exe` is left. See the
 
 ```text
 x4run status                      the recorded run (if any) and the live X4.exe list; read-only
-x4run run --approved-by WHO --exclusive-launch --mode MODE --target WHAT --desktop main [--no-ready-check] -- COMMAND...
+x4run run --approved-by WHO --exclusive-launch --mode MODE --target WHAT --desktop main|background [--no-ready-check] -- COMMAND...
 x4run play --approved-by WHO --exclusive-launch --desktop main
                                   start X4 through the queue for the user to play; returns at once, never closes it
 x4run stop [--close-play-session] close the recorded game (the recovery path after a crash); a game the user is
@@ -32,7 +32,7 @@ x4run screenshot                  a PNG of the recorded game's window; no focus 
 
 * `0` the recorded game closed, the command ran, and the last read saw no `X4.exe` left.
 * `2` refused BEFORE any launch call: nothing was started, so it is safe to retry once the
-  cause is fixed (an incomplete approval, a `--desktop` other than `main`, an `X4.exe`
+  cause is fixed (an incomplete approval, an unknown `--desktop`, an `X4.exe`
   already running when its turn comes, Steam not running, a failed preflight read, a run record in the way, a bad
   argument, the stubbed readiness probe, or a `steam.exe` that could not be started at all).
 * `1` everything else, in particular: a launch call was made and no game was recorded (a game
@@ -79,9 +79,9 @@ Each approval includes an exclusive launch window. Pass `--exclusive-launch` aft
 user agrees that nobody else will launch X4 until the driver records the game process or
 the launch attempt ends.
 
-**The desktop line of an approval must say "main".** The driver cannot choose a desktop: the
-game appears on the current desktop and takes focus. `--desktop` accepts only `main`; any
-other value is refused (exit `2`) before any call.
+**The approval names the desktop.** With `--desktop main` the game appears on the user's desktop and takes focus. With
+`--desktop background` (`run` only) it runs on a private desktop that is never shown: see [below](#running-out-of-sight).
+Any other value is refused (exit `2`) before any call.
 
 No launch happens inside a test, and the driver never retries a launch.
 
@@ -264,11 +264,41 @@ After the user closes the game:
 Saves are neither backed up nor compared: play changes them on purpose. A user who starts X4
 from Steam directly is not affected by any of this: the hooks govern agents only.
 
+## Running out of sight
+
+`x4run run --desktop background` starts a second copy of itself on a private Windows desktop that is never shown, and
+prints here what that copy says. The game, your check command and `x4run screenshot` all run there, so nothing appears
+in front of the user. `x4run stop` and `x4run screenshot` find that desktop by themselves. If the game opens a window
+on the user's desktop after all, x4run says so.
+
+What differs from `--desktop main`:
+
+* x4run starts `X4.exe` itself, because Steam would open it on the user's desktop. Steam must still be running.
+* The launch options set in Steam do not apply. x4run passes `-debug all -logfile debug.txt -skipintro`, so the run has a
+  log in the profile's `debug.txt`. Other options you set in Steam are not used.
+* Ctrl+C cancels the run: it leaves the queue, or closes X4 and compares the saves, and only then ends. While X4 is
+  still starting it waits until the game is recorded. A second Ctrl+C only stops watching. `x4run stop` from another
+  window asks the run for the same, waits for it and reports the save comparison; when the run has died, it closes the
+  game itself. `--hold` counts for both, also when the run is already closing.
+* Do not give the command a time limit that kills its child processes, as agent tools often do: that kills X4 as well.
+  `x4run stop` then compares the saves and clears the record, and `x4run context recover` puts test files back.
+* When the x4run you started is killed alone, a queued run gives up its place; one that has started X4 finishes by itself.
+* The PC must not be locked when you start, stop or take a picture: Windows then refuses to open the private desktop.
+  Locking it later does not stop x4run; how X4 itself behaves on a locked PC is not measured.
+* `x4run stop` of toolkit 4.4.1 and older cannot reach the hidden window: it ends the game by force after 60 seconds.
+* Messages of the run that would go to standard error arrive on standard output.
+* `x4run play` always uses the user's desktop.
+
+MEASURED 2026-12-30 on one PC (X4 9.00, windowed). One run loaded a save: game time ran, stopped on pause and went on,
+screenshots showed the rendered cockpit, and the game closed on request. It used an earlier version of this code. Three
+runs went to the start menu, the last with the current code: it stayed there for a minute, was photographed and then
+ended by `x4run stop` from another window, 14 seconds after the request. The saves were unchanged each time.
+
 ## Automatic save loading
 
-**Not available with the helper this toolkit ships.** It needs a fuller helper that `scripts/prepare_live_helper.py` composes
-in memory; no command builds and installs it yet, and the [x4live guide](x4live.md#the-optional-automation-bundle) lists what to know
-before doing it by hand. With the shipped helper, x4run refuses before it starts X4 and says that the startup save-load bundle is missing.
+It needs the toolkit helper, version 104 or later, and Mod Support APIs, both installed and enabled
+([how](x4live.md#installing-the-helper)). With an older or disabled helper, x4run refuses before it starts X4 and says so. Three earlier game runs used a larger helper built by hand; the run of 2026-12-30
+used the shipped one.
 
 Use `--mode load-save` with a standard manual slot from `save_001` through
 `save_010`. The game's load menu lists only those ten, so a profile carried over from an older game version
@@ -348,7 +378,7 @@ Otherwise it says `SETA requested, not observed`, or `SETA not started: <why>` (
 that was already on is left alone. Just before the close, x4run stops the SETA it started; closing the game would
 end it anyway. Every step is journaled in `startup-loads/<run>/seta.jsonl`.
 
-Limits: needs the composed automation helper (the startup save-load capability already does). MEASURED
+Limits: needs the larger automation helper, which no command installs; the shipped helper only loads saves. MEASURED
 2026-12-05 (one save): game time went from 1.00 to 5.99 times real time, stayed on through a
 pause and unpause (6.00 after), and the stop turned it off; two runs on 2026-12-06 measured 6.01 and 5.92. The ramp-up time and whether results are the same with
 and without SETA are NOT measured. Do not use a SETA run for combat or balance conclusions until a with/without
@@ -430,7 +460,7 @@ before the exclusive launch field was added.
   the game shows at the start menu. x4run cannot tell from the profile files whether a first-start notice is
   pending: none was found in `config.xml` or `userdata.xml` (4 profiles compared, 2026-12-05), and a notice the
   game draws outside its UI scripts shows up only as `the helper never answered`.
-* The game appears on the current (main) desktop and takes focus.
+* With `--desktop main` the game appears on the user's desktop and takes focus.
 * Do not start X4 yourself while the run is starting (up to about 3.5 minutes).
 * `--no-ready-check` is required for menu-only and new-game modes. It runs the
   command when `X4.exe` appears. Load-save requires the live player check.
@@ -504,7 +534,6 @@ Two more load-save runs with `--seta` on 2026-12-06 also reached a running world
 * whether `steam.exe -applaunch 392160 [args]` appends arguments to the saved launch options;
 * what the `steam.exe -applaunch` forwarder's exit codes mean, and how long the call takes;
 * autonomous new-game creation (the startup transition for a named save is measured above);
-* whether X4 renders on a private background desktop;
 * the terminate request on this machine (the close request sufficed, so it never ran);
 * the 30 s terminate wait and 180 s start wait are defaults: the start was measured at about
   3 s and the close at 11 s on one run.
@@ -513,7 +542,7 @@ Two more load-save runs with `--seta` on 2026-12-06 also reached a running world
 
 * No launch approval in code (see above); no automatic retry of a launch; no launch inside a
   test script.
-* No OS input: x4run never presses a key, moves the mouse, takes focus or posts window messages. It controls the
+* No OS input: x4run never presses a key, moves the mouse, takes focus or posts a window message, except the request to close. It controls the
   game only through the helper's pipes, so a dialog that needs answering (a privacy or EULA prompt) is left to you.
   `tests/test_x4run_no_os_input.py` bans the input and focus APIs in every module x4run reaches, and goes red if
   x4run ever imports the separate, unqualified x4live conversation-shortcut prototype (`_livedialoginput`), which
@@ -529,5 +558,5 @@ Two more load-save runs with `--seta` on 2026-12-06 also reached a running world
    reach the main menu, check the pipe, close, verify nothing is left; measures the items
    above. No save is loaded. Needs its own approval.
 3. **A full run** (done 2026-12-05, `--mode load-save`): load a named test save, wait for a running world,
-   run `x4live` checks, close. Three passing runs on two profiles, the last on 2026-12-29. New-game and the other modes are still
+   run `x4live` checks, close. Five passing runs on two profiles, the last two on 2026-12-30 with the shipped helper. New-game and the other modes are still
    unbuilt. Each launch needs its own approval.

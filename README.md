@@ -241,6 +241,8 @@ and the generated staging trees through `scripts/x4basex_artifacts.py`, with no 
 >   an EMPTY standard slot (`save_001` to `save_010`) and never overwrites one, but the
 >   pipe is not authenticated: any program running as your Windows user can ask the
 >   helper for a save the same way (empty slots only);
+> * at the start menu the helper can load one manual save for `x4run` (helper version 104 and
+>   later). Any program running as your Windows user can ask for that too. It overwrites nothing;
 > * it loads a mod into your running game, and the snapshot probe runs automatically
 >   at load;
 > * that probe calls `SaveUIUserData()` — it writes your profile's **UI userdata**,
@@ -294,10 +296,10 @@ not a compatibility or functionality verdict. See [equipment coverage and limits
 
 `x4run` is a driver meant to start the game through Steam, let a caller's command run, and
 close the game again, verifying that no `X4.exe` is left. It is tested with a scripted stand-in
-for the process runner. **Only `--mode load-save` has run against the real game end to end** (three passing runs
-on one machine, the last on 2026-12-29: load a named save, confirm the world runs, run a check, close with the world loaded).
-**It does not work with the helper this toolkit ships:** those runs used a fuller helper built by hand, and there is no command
-yet that builds and installs it. With the shipped helper, `--mode load-save` refuses before X4 starts. `x4run play`, which starts X4 for you to
+for the process runner. **Only `--mode load-save` has run against the real game end to end** (five passing runs
+on one machine, the last on 2026-12-30: load a named save, confirm the world runs, run a check, close with the world loaded).
+The last two used the shipped helper (version 104 and later), the earlier ones a larger helper built by hand.
+With `--desktop background` the game runs on a private desktop that is never shown. With an older one, `--mode load-save` refuses before X4 starts. `x4run play`, which starts X4 for you to
 play, needs no helper. Menu-only ran once, with an earlier version. `--mode new-game` and the terminate fallback have never run, so treat their results as unverified. Every launch needs
 the user's approval of that specific run (one rerun after a fast, harmless failure whose cause is fixed is covered by it); the driver records the approval but cannot grant it. See
 [the x4run guide](https://github.com/WingedGuardian/x4-ai-toolkit/blob/master/docs/x4run.md) for the commands, exit codes, recovery steps and what is

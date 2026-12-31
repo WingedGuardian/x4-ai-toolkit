@@ -20,6 +20,7 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 
 from . import _merge, _registry
+from ._livepipe import HELPER_EXTENSION_ID
 from ._savecli import SaveUnreadable, patch_lists, read_header
 
 
@@ -84,6 +85,11 @@ def check(save: Path, game_root: Path) -> list[str]:
     """Raise PatchesRefused naming every blocking extension; otherwise return the notes (possibly empty)."""
     needs = required(save)
     versions, dropped = loadable(game_root)
+    if HELPER_EXTENSION_ID not in versions:
+        raise PatchesRefused(
+            "the game would not load the X4 toolkit helper, which loads the save: it is disabled, or Mod Support APIs, "
+            "which it requires, is missing or disabled" + (f" (left out: {dropped})" if dropped else "")
+            + ". Nothing was started: enable both in the game's Extensions list")
     refusals, notes = problems(needs, versions)
     if refusals:
         tail = f" (x4run's mod model also left out: {dropped})" if dropped else ""

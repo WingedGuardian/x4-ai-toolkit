@@ -258,6 +258,7 @@ def test_win32_binding_synthetic(monkeypatch,change):
         return 1
     u.GetWindowThreadProcessId=Fn(pid)
     u.IsWindowVisible=Fn(lambda h:change!="hidden")
+    u.GetClassNameW=Fn(lambda h,name,n:0)
     u.IsIconic=Fn(lambda h:change in ("minimized","minimized_allowed","zero_minimized_allowed"))
     def rect(hwnd,ptr):
         p=ctypes.cast(ptr,ctypes.POINTER(W.RECT))

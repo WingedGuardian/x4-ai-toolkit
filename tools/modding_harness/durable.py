@@ -48,15 +48,27 @@ def sync_dir(path):
     return True
 
 
+def _chunks(stream, size, deadline):
+    """Read exactly the starting size and check EOF, without chasing a growing file."""
+    remaining = size
+    while remaining:
+        check_deadline(deadline)
+        block = stream.read(min(CHUNK, remaining))
+        if not block:
+            raise OSError(f"file shrank during preservation: {stream.name}")
+        remaining -= len(block)
+        yield block
+    check_deadline(deadline)
+    if stream.read(1):
+        raise OSError(f"file grew during preservation: {stream.name}")
+
+
 def digest(path, deadline=None):
     value = hashlib.sha256()
     with open(path, "rb") as stream:
-        while True:
-            check_deadline(deadline)
-            block = stream.read(CHUNK)
-            if not block:
-                return value.hexdigest()
+        for block in _chunks(stream, os.fstat(stream.fileno()).st_size, deadline):
             value.update(block)
+    return value.hexdigest()
 
 
 def identity(path):
@@ -72,24 +84,18 @@ def copy_verified(source, target, deadline=None):
     """
     before = identity(source)
     h = hashlib.sha256()
-    count = 0
     with open(source, "rb") as incoming, open(target, "xb") as outgoing:
-        while True:
-            check_deadline(deadline)
-            block = incoming.read(CHUNK)
-            if not block:
-                break
+        for block in _chunks(incoming, before[2], deadline):
             outgoing.write(block)
-            count += len(block)
             h.update(block)
         outgoing.flush()
         os.fsync(outgoing.fileno())
     value = h.hexdigest()
-    if count != before[2] or digest(target, deadline) != value:
+    if digest(target, deadline) != value:
         raise OSError("stored copy failed size/hash verification")
     if identity(source) != before or digest(source, deadline) != value or identity(source) != before:
         raise OSError("source changed during preservation")
-    return {"sha256": value, "size": count, "identity": list(before)}
+    return {"sha256": value, "size": before[2], "identity": list(before)}
 
 
 def publish_new(candidate, target):
@@ -103,6 +109,35 @@ def publish_new(candidate, target):
     else:
         os.link(candidate, target)
         candidate.unlink()
+    sync_dir(target.parent)
+
+
+def replace(part, target, aside):
+    """Put PART in the place of TARGET. Windows refuses that while a program has TARGET open, as an open agent session has
+    the hook script it runs. Such a file is moved into the folder ASIDE (same drive), where the program goes on reading
+    it, and PART takes its place; when that fails the old file is put back. One that cannot even be moved stays, and so
+    does a read-only one: Windows would let it be moved, but its protection is not this function's to lift."""
+    part, target, aside = Path(part), Path(target), Path(aside)
+    try:
+        os.replace(part, target)
+    except PermissionError:
+        if os.name != "nt" or not target.is_file() or not target.stat().st_mode & 0o222:
+            raise
+        aside.mkdir(parents=True, exist_ok=True)
+        old = aside / "{}-{}".format(uuid.uuid4().hex, target.name)
+        os.rename(target, old)
+        try:
+            os.rename(part, target)
+        except BaseException as error:
+            for wait in (0.1, 0.5, 2.0, None):              # a scanner may hold the moved file for a moment
+                try:
+                    os.rename(old, target)
+                    break
+                except OSError:
+                    if wait is None:
+                        raise OSError("{} is missing now; its old content is {}".format(target, old)) from error
+                    time.sleep(wait)
+            raise
     sync_dir(target.parent)
 
 

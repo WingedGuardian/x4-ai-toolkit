@@ -39,7 +39,7 @@ def test_loader_adds_bundle_immediately_before_query_preserving_other_nodes():
     a,b,sources=inputs();files,_=P.build(a,b,sources)
     root=E.fromstring(files["ui.xml"]);before=E.fromstring(b)
     names=[n.get("name") for n in root.findall("environment/file")]
-    original=[n.get("name") for n in before.findall("environment/file")]
+    original=[n.get("name") for n in before.findall("environment/file") if n.get("name")!="ui/live_startload_bundle.lua"]    # the larger bundle replaces it
     assert names==["ui/live_automation_bundle.lua",*original]
     assert [E.tostring(n) for n in root.findall("environment/dependency")]==[E.tostring(n) for n in before.findall("environment/dependency")]
     assert [E.tostring(n) for n in root.findall("environment/savedvariable")]==[E.tostring(n) for n in before.findall("environment/savedvariable")]
@@ -67,7 +67,7 @@ def test_fixed_extensions_load_before_query_with_exact_candidate_pins(extensions
     a,b,sources=inputs();files,receipt=P.build(a,b,sources,extensions=extensions)
     names=[n.get("name") for n in E.fromstring(files["ui.xml"]).findall("environment/file")]
     loaders=[P.EXTENSIONS[name][1] for name in P.EXTENSIONS if name in extensions]
-    original=[n.get("name") for n in E.fromstring(b).findall("environment/file")]
+    original=[n.get("name") for n in E.fromstring(b).findall("environment/file") if n.get("name")!="ui/live_startload_bundle.lua"]    # the larger bundle replaces it
     assert names==["ui/live_automation_bundle.lua",*loaders,*original]
     assert set(receipt["extensions"])==set(extensions)
     expected={"content.xml","ui.xml","ui/live_automation_bundle.lua","md/X4ToolkitSession.xml"}

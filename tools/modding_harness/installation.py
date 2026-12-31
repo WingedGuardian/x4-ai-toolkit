@@ -7,6 +7,7 @@ New files use no-clobber publication. Host review/trust is never established.
 """
 from __future__ import annotations
 
+import glob
 import hashlib
 import json
 import os
@@ -367,8 +368,7 @@ def apply(root, bundle, expected_sha256, choices=None, *, quiescent=False, reser
                 if row["before"] is None:
                     durable.publish_new(part, target)
                 else:
-                    os.replace(part, target)
-                    durable.sync_dir(target.parent)
+                    durable.replace(part, target, journal / "in-use")
                 published.append(row["path"])
                 if durable.digest(target, deadline) != row["after"]:
                     raise OSError("published upgrade file failed readback")
@@ -388,6 +388,17 @@ def apply(root, bundle, expected_sha256, choices=None, *, quiescent=False, reser
                 if part.exists():
                     os.chmod(part, part.stat().st_mode | 0o200)
                     part.unlink()
+
+
+def _out_of_the_way(journal, row, deadline):
+    """True when ROW's target is missing because an update or a rollback was killed while the old file, in use by a
+    program, was moved aside and the new one not in place yet (durable.replace). One the user removed is not that."""
+    name = Path(row["path"]).name
+    folders = [receipt / "in-use" for receipt in journal.glob("rollbacks/*") if not (receipt / "complete.json").exists()]
+    if row["path"] not in {_json(path).get("path") for path in journal.glob("*-published.json")}:
+        folders.append(journal / "in-use")
+    return any(durable.digest(path, deadline) in (row["before"], row["after"])
+               for folder in folders for path in folder.glob("*-" + glob.escape(name)))
 
 
 def rollback(root, operation, *, quiescent=False, deadline=None, notes_files=()):
@@ -435,7 +446,7 @@ def rollback(root, operation, *, quiescent=False, deadline=None, notes_files=())
         if not isinstance(identity, list) or len(identity) != 5 or not all(type(v) is int for v in identity) or not identity[1]:
             raise ValueError("invalid publication identity")
         intents[intent["path"]] = identity
-    actions = []
+    actions, missing = [], set()
     state = root / ".modding-agent-harness"
     with exclusive(upgrade._entry(root, ".modding-agent-harness/upgrade.lock"), max(0, min(5, deadline - time.monotonic()))):
         def check_sources():
@@ -447,6 +458,13 @@ def rollback(root, operation, *, quiescent=False, deadline=None, notes_files=())
                 for name, expected in requires.items():
                     if name not in changed and _current(root, name, deadline) != expected:
                         raise ValueError("retained ordered-policy runtime changed before rollback")
+
+        def as_published(row, target):
+            """The target is still what this operation left there: its new file, or the gap where it was killed."""
+            if row["path"] in missing:
+                return not target.exists()
+            return (_current(root, row["path"], deadline) == row["after"] and
+                    list(durable.identity(target)[:2]) == intents[row["path"]][:2])
         check_sources()
         for row in rows:
             name = row["path"]
@@ -458,7 +476,9 @@ def rollback(root, operation, *, quiescent=False, deadline=None, notes_files=())
             current = _current(root, name, deadline)
             if current == row["before"]:
                 continue
-            if (current != row["after"] or name not in intents or
+            if current is None and name in intents and _out_of_the_way(journal, row, deadline):
+                missing.add(name)
+            elif (current != row["after"] or name not in intents or
                     list(durable.identity(target)[:2]) != intents[name][:2]):
                 raise ValueError("rollback would overwrite a foreign or changed file: " + name)
             _writable_target(target)
@@ -477,8 +497,7 @@ def rollback(root, operation, *, quiescent=False, deadline=None, notes_files=())
                 durable.check_deadline(deadline)
                 check_sources()
                 target = upgrade._entry(root, row["path"])
-                if (_current(root, row["path"], deadline) != row["after"] or
-                        list(durable.identity(target)[:2]) != intents[row["path"]][:2]):
+                if not as_published(row, target):
                     raise OSError("target changed during rollback")
                 _writable_target(target)
                 if row["before"] is None:
@@ -493,13 +512,14 @@ def rollback(root, operation, *, quiescent=False, deadline=None, notes_files=())
                     if copied["sha256"] != row["before"]:
                         raise OSError("rollback candidate changed")
                     os.chmod(part, row["before_mode"] & 0o777)
-                    if (_current(root, row["path"], deadline) != row["after"] or
-                            list(durable.identity(target)[:2]) != intents[row["path"]][:2]):
+                    if not as_published(row, target):
                         raise OSError("target changed before rollback publication")
                     _writable_target(target)
                     check_sources()
-                    os.replace(part, target)
-                    durable.sync_dir(target.parent)
+                    if row["path"] in missing:
+                        durable.publish_new(part, target)
+                    else:
+                        durable.replace(part, target, receipt / "in-use")
                     restored.append(row["path"])
                 durable.atomic_json(receipt / ("{:06d}-restored.json".format(len(restored) + len(retained))),
                                     {"v": 1, "path": row["path"]})

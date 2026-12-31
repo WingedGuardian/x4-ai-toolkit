@@ -31,6 +31,10 @@ error (the file in use, a full disk) raises DeclaredRetry and records nothing as
 so the caller's turn and hold stay until a later restore completes; a deliberate refusal
 (a clash, binary content, a damaged journal copy) is final and lands under "kept".
 
+Copies and SHA-256 checks stream in fixed-size chunks. Only a three-way text merge
+loads file contents, and each version is capped at MAX_MERGE_BYTES. A larger
+conflicted file is kept live with its journal copies available for recovery.
+
 Limits, stated rather than hidden: files only (a directory the test created is left
 and named under "left_directories"); the final check-then-replace of a live file is not
 atomic against a writer in that instant (the window is one hash and one rename); and
@@ -48,7 +52,7 @@ from pathlib import Path
 
 from . import durable, text_merge
 
-MAX_BYTES = 64 * 1024**2
+MAX_MERGE_BYTES = 64 * 1024**2
 VERSION = 1
 
 
@@ -71,45 +75,87 @@ def _absolute(path):
     return Path(os.path.normpath(path))
 
 
-def _read(path):
-    """Bytes of a regular file, None when absent; anything else refuses."""
+def _regular(path):
+    """Return an ordinary file's stat, or None for an absent path."""
     try:
         info = path.lstat()
     except FileNotFoundError:
         return None
-    if not path.is_file() or path.is_symlink() or getattr(info, "st_file_attributes", 0) & 0x400:
+    if not stat.S_ISREG(info.st_mode) or getattr(info, "st_file_attributes", 0) & 0x400:
         raise DeclaredConflict(f"a declared path must be an ordinary file: {path}")
+    return info
+
+
+def _digest(path):
+    before = _regular(path)
+    if before is None:
+        return None
+    value = durable.digest(path)
+    after = _regular(path)
+    if (after is None or not os.path.samestat(before, after) or before.st_size != after.st_size
+            or before.st_mtime_ns != after.st_mtime_ns or before.st_ctime_ns != after.st_ctime_ns):
+        raise DeclaredRetry(f"changed while being checked: {path}")
+    return value
+
+
+def _copy(source, part, expected):
+    """Verify the copy on disk and against the source version the caller expects."""
+    actual = durable.copy_verified(source, part)["sha256"]
+    if expected is not None and actual != expected:
+        raise DeclaredConflict(f"changed while being preserved: {source}")
+    return actual
+
+
+def _keep(path, source, expected=None):
+    """Publish a verified journal copy, or reuse the identical copy from an earlier attempt."""
+    existing = _digest(path)
+    if existing is not None:
+        if existing == (expected if expected is not None else _digest(source)):
+            return existing
+        raise DeclaredConflict(f"a different journal copy already exists: {path}")
+    part = path.with_name(f".copy-{uuid.uuid4().hex}")
+    try:
+        actual = _copy(source, part, expected)
+        durable.publish_new(part, path)
+        return actual
+    finally:
+        part.unlink(missing_ok=True)
+
+
+def _read_merge(path, expected):
+    """Only the text merger needs whole files; bound those reads, including a file that grows."""
+    info = _regular(path)
+    if info is None:
+        raise DeclaredConflict(f"changed while preparing a text merge: {path}")
+    if info.st_size > MAX_MERGE_BYTES:
+        raise DeclaredConflict("changed by someone else and exceeds the text merge size limit; the live file is kept")
     with path.open("rb") as stream:
-        data = stream.read(MAX_BYTES + 1)
-    if len(data) > MAX_BYTES:
-        raise DeclaredConflict(f"a declared file exceeds {MAX_BYTES} bytes: {path}")
+        data = stream.read(MAX_MERGE_BYTES + 1)
+    if len(data) > MAX_MERGE_BYTES:
+        raise DeclaredConflict("changed by someone else and exceeds the text merge size limit; the live file is kept")
+    if _sha(data) != expected:
+        raise DeclaredConflict(f"changed while preparing a text merge: {path}")
     return data
 
 
-def _keep(path, data):
-    """A new journal file with exactly DATA, verified by readback. A retried restore finds its own earlier copy."""
-    if path.exists():
-        if _sha(path.read_bytes()) == _sha(data):
-            return
-        raise DeclaredConflict(f"a different journal copy already exists: {path}")
-    with path.open("xb", buffering=0) as out:
+def _write_merged(part, data):
+    with part.open("xb", buffering=0) as out:
         durable.write_all(out.fileno(), data)
         os.fsync(out.fileno())
-    if _sha(path.read_bytes()) != _sha(data):
-        raise OSError(f"journal copy failed verification: {path}")
+    if durable.digest(part) != _sha(data):
+        raise OSError(f"staged merge failed verification: {part}")
 
 
-def _replace(path, data, expected):
-    """Write DATA over PATH if PATH still holds EXPECTED (sha256) right before the rename."""
+def _replace(path, expected, stage):
+    """Stage verified replacement bytes, then check the live digest just before rename."""
     part = path.with_name(f".{path.name}.restore-{uuid.uuid4().hex}")
     try:
-        _keep(part, data)
+        stage(part)
         if os.name != "nt" and path.exists():
             # Content-only: the restored file keeps the live file's permission bits (a 0755 tool stays executable,
             # a 0600 config stays private), never the umask's (PR #45 review). Windows has only the read-only flag.
             os.chmod(part, stat.S_IMODE(path.stat().st_mode))
-        current = _read(path)
-        if (None if current is None else _sha(current)) != expected:
+        if _digest(path) != expected:
             raise DeclaredConflict(f"changed while being restored: {path}")
         os.replace(part, path)
     finally:
@@ -142,10 +188,13 @@ class DeclaredFiles:
     def _entry(self, index, kind):
         return self.folder / f"{index:04d}.{kind}"
 
-    def _journal(self, index, kind):
-        """A journal copy's bytes. Unreadable (missing, denied) is FINAL, never retried forever (re-review N3)."""
+    def _journal(self, index, kind, expected):
+        """Return a verified journal path. Missing or denied is final (re-review N3)."""
+        path = self._entry(index, kind)
         try:
-            return self._entry(index, kind).read_bytes()
+            actual = _digest(path)
+            if actual is None:
+                raise FileNotFoundError(path)
         except OSError as exc:
             # Only a missing copy or a real access denial is final. A sharing or lock violation (WinError 32/33: an
             # antivirus scan, a backup tool) passes; it stays retryable (round-2 re-review).
@@ -153,16 +202,20 @@ class DeclaredFiles:
                                                        and getattr(exc, "winerror", None) not in (32, 33)):
                 raise DeclaredConflict(f"the journal's {kind} copy cannot be read ({exc}); the live file is kept")
             raise
+        if actual != expected:
+            raise DeclaredConflict(f"the journal's {kind} copy failed verification; the live file is kept")
+        return path
 
     def _copies(self, index, kind):
         return sorted(self.folder.glob(f"{index:04d}.{kind}*"), key=lambda path: path.stat().st_mtime_ns)
 
-    def _keep_copy(self, index, kind, data):
-        """Keep DATA as NNNN.KIND; when an earlier attempt kept different bytes there, beside it, named by hash."""
+    def _keep_copy(self, index, kind, source, digest):
+        """Preserve an additional version beside an earlier attempt's different bytes."""
         path = self._entry(index, kind)
-        if path.exists() and _sha(path.read_bytes()) != _sha(data):
-            path = path.with_name(f"{path.name}.{_sha(data)[:12]}")
-        _keep(path, data)
+        existing = _digest(path)
+        if existing is not None and existing != digest:
+            path = path.with_name(f"{path.name}.{digest[:12]}")
+        _keep(path, source, digest)
         return path
 
     # ------------------------------------------------------------------ lifecycle
@@ -179,10 +232,8 @@ class DeclaredFiles:
         context.folder.mkdir(parents=True)          # a fresh folder per run; an existing one refuses
         rows = []
         for index, path in enumerate(paths):
-            data = _read(path)
-            if data is not None:
-                _keep(context._entry(index, "original"), data)
-            row = {"path": str(path), "original": None if data is None else _sha(data)}
+            digest = None if _regular(path) is None else _keep(context._entry(index, "original"), path)
+            row = {"path": str(path), "original": digest}
             if path in game:
                 row["game"] = True
             rows.append(row)
@@ -198,10 +249,9 @@ class DeclaredFiles:
             raise DeclaredConflict("this run was already restored; it cannot be sealed for launch")
         rows = []
         for index, row in enumerate(manifest["files"]):
-            data = _read(Path(row["path"]))
-            if data is not None:
-                _keep(self._entry(index, "published"), data)
-            rows.append({"path": row["path"], "published": None if data is None else _sha(data)})
+            path = Path(row["path"])
+            digest = None if _regular(path) is None else _keep(self._entry(index, "published"), path)
+            rows.append({"path": row["path"], "published": digest})
         self._record("sealed", {"files": rows})
         return rows
 
@@ -228,13 +278,13 @@ class DeclaredFiles:
                     self._reset(index, path, original_sha, report)
                 else:
                     self._restore_one(index, path, original_sha, published.get(row["path"], "unsealed"), report)
-            except DeclaredConflict as exc:            # a deliberate refusal: final, the live file is kept
-                report["kept"][str(path)] = str(exc)
-            except OSError as exc:                     # a sharing violation, a full disk: retryable, nothing final
+            except (OSError, DeclaredRetry) as exc:    # a sharing violation, a full disk, a write just now: not final
                 if give_up:
                     report["kept"][str(path)] = "given up by the user after: {}".format(exc)
                 else:
                     retry[str(path)] = str(exc)
+            except DeclaredConflict as exc:            # a deliberate refusal: final, the live file is kept
+                report["kept"][str(path)] = str(exc)
         if retry:
             # Not recorded as restored (4.5.0 review B5): the turn stays held and the hold on game files stays on
             # until a later restore finishes; files already put back read as unchanged then.
@@ -246,8 +296,7 @@ class DeclaredFiles:
 
     def _restore_one(self, index, path, original_sha, published_sha, report):
         name = str(path)
-        current = _read(path)
-        current_sha = None if current is None else _sha(current)
+        current_sha = _digest(path)
         if current_sha == original_sha:
             earlier = self._copies(index, "before-restore")
             if earlier:                                # a retry after an earlier attempt already put it back
@@ -256,43 +305,38 @@ class DeclaredFiles:
             else:
                 report["unchanged"].append(name)
             return
-        original = None
-        if original_sha is not None:
-            original = self._journal(index, "original")
-            if _sha(original) != original_sha:
-                raise DeclaredConflict("the journal's original copy failed verification; the live file is kept")
+        original = None if original_sha is None else self._journal(index, "original", original_sha)
         if published_sha == "unsealed" or current_sha == published_sha:
             # Only the test wrote here (or the game never ran): the original goes back.
-            if published_sha == "unsealed" and current is not None:
+            if published_sha == "unsealed" and current_sha is not None:
                 # Unsealed: nothing proves the live bytes are the test's alone (another session may have edited the
                 # file during a --hold), so keep them before replacing (4.5.0 review B4).
-                report["before_restore"][name] = str(self._keep_copy(index, "before-restore", current))
+                report["before_restore"][name] = str(self._keep_copy(index, "before-restore", path, current_sha))
             if original is None:
-                self._retire(index, path, current, current_sha, report)
+                self._retire(index, path, current_sha, report)
             else:
-                _replace(path, original, current_sha)
+                _replace(path, current_sha, lambda part: _copy(original, part, original_sha))
                 report["restored"].append(name)
             return
-        if current is None:
+        if current_sha is None:
             raise DeclaredConflict("deleted by someone else during the run; nothing is recreated")
         if original is None or published_sha is None:
             raise DeclaredConflict("created or deleted by the test and then changed by someone else; the live file is kept")
-        published = self._journal(index, "published")
-        if _sha(published) != published_sha:
-            raise DeclaredConflict("the journal's copy of the test's version failed verification; the live file is kept")
-        if not all(text_merge.is_text(data) for data in (original, published, current)):
+        published = self._journal(index, "published", published_sha)
+        versions = [_read_merge(source, digest) for source, digest in
+                    ((original, original_sha), (published, published_sha), (path, current_sha))]
+        if not all(text_merge.is_text(data) for data in versions):
             raise DeclaredConflict("changed by someone else and not line-mergeable text; the live file is kept")
-        merged = text_merge.undo_test_edits(original, published, current)
+        merged = text_merge.undo_test_edits(*versions)
         if merged is None:
             raise DeclaredConflict("someone else changed the same line as the test or inserted at its edge;"
                                    " the live file is kept")
-        _replace(path, merged, current_sha)
+        _replace(path, current_sha, lambda part: _write_merged(part, merged))
         report["merged"].append(name)
 
     def _reset(self, index, path, original_sha, report):
         """A game file: every change during the run is the run's. Keep the live copy, then put the original back."""
-        current = _read(path)
-        current_sha = None if current is None else _sha(current)
+        current_sha = _digest(path)
         if current_sha == original_sha:
             earlier = self._copies(index, "after-run")
             if earlier:                                # a retry after an earlier attempt already reset it (N8)
@@ -301,24 +345,22 @@ class DeclaredFiles:
             else:
                 report["unchanged"].append(str(path))
             return
-        if current is not None:
-            report["after_run"][str(path)] = str(self._keep_copy(index, "after-run", current))
+        if current_sha is not None:
+            report["after_run"][str(path)] = str(self._keep_copy(index, "after-run", path, current_sha))
         if original_sha is None:
-            if _sha(_read(path) or b"") != current_sha:
+            if _digest(path) != current_sha:
                 raise DeclaredConflict("changed while being reset; the live file is kept")
             path.unlink()
         else:
-            original = self._journal(index, "original")
-            if _sha(original) != original_sha:
-                raise DeclaredConflict("the journal's original copy failed verification; the live file is kept")
-            _replace(path, original, current_sha)
+            original = self._journal(index, "original", original_sha)
+            _replace(path, current_sha, lambda part: _copy(original, part, original_sha))
         report["reset"].append(str(path))
 
-    def _retire(self, index, path, current, current_sha, report):
+    def _retire(self, index, path, current_sha, report):
         """A file the test created: keep a verified copy in the journal, then remove the live one."""
-        if current is not None:
-            _keep(self._entry(index, "removed"), current)
-            if _sha(_read(path) or b"") != current_sha:
+        if current_sha is not None:
+            _keep(self._entry(index, "removed"), path, current_sha)
+            if _digest(path) != current_sha:
                 raise DeclaredConflict("changed while being retired; the live file is kept")
             path.unlink()
             report["removed"].append(str(path))

@@ -90,6 +90,8 @@ def game(tmp_path, monkeypatch):
     monkeypatch.setattr(_registry, "PROFILE_CONTENT", prof)
     monkeypatch.setattr(_registry, "default_installed_dirs", lambda: [ext])
     monkeypatch.setattr(_registry, "_reference_dlc_dirs", lambda config=None: [])
+    _mod(ext, "ws_2042901274", "195")
+    _mod(ext, "x4_toolkit_helper", "104", deps=("ws_2042901274",))
     _mod(ext, "ic", "102")
     _mod(ext, "needy", deps=("nothing_provides_this",))
     _mod(ext, "ego_dlc_on", "900")
@@ -118,3 +120,12 @@ def test_check_refuses_naming_every_blocking_extension(game, tmp_path):
 def test_check_passes_a_save_the_engine_can_load(game, tmp_path):
     save = _save(tmp_path / "save_004.xml.gz", [("ic", "102"), ("ego_dlc_on", "900")])
     assert patches.check(save, game) == []
+
+
+@pytest.mark.parametrize("off", ["x4_toolkit_helper", "ws_2042901274"])
+def test_check_refuses_when_the_game_would_not_load_the_helper(game, tmp_path, off):
+    """Mod Support APIs is the helper's required dependency: without it the engine skips the helper too."""
+    _mod(game / "extensions", off, enabled=False)
+    save = _save(tmp_path / "save_004.xml.gz", [("ic", "102")])
+    with pytest.raises(patches.PatchesRefused, match="would not load the X4 toolkit helper.*Mod Support APIs.*Nothing was started"):
+        patches.check(save, game)

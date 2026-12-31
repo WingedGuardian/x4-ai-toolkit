@@ -819,7 +819,7 @@ def test_the_run_help_says_what_exit_1_and_2_mean(capsys):
     assert "an X4.exe left (or not checkable) after the game closed" in text
     # Ruling 22/23 and I10: what the user must know is in the help itself
     assert "Do not start X4 yourself while a run is starting" in text
-    assert "the driver cannot choose a desktop" in text
+    assert "'background' is a private one" in text
     assert "cuts short a crash dump in progress" in text and ">= 600" in text
     assert "last-command.out" in text
 
@@ -1048,14 +1048,13 @@ def test_a_run_with_nothing_left_still_exits_0(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize("desktop", ["secondary", "Main", "main ", "private"])
-def test_a_desktop_other_than_main_is_refused_before_any_call(tmp_path, capsys, desktop):
+def test_an_unknown_desktop_is_refused_before_any_call(tmp_path, capsys, desktop):
     fake, store = _world(tmp_path)
     approval = ["--approved-by", "u", "--mode", "menu-only", "--target", "t", "--desktop", desktop,
                 "--exclusive-launch"]
     assert _main(fake, store, _run_argv("--no-ready-check", approval=approval)) == 2
     err = capsys.readouterr().err
-    assert ("the driver cannot choose a desktop: the game appears on the current desktop and "
-            "takes focus") in err
+    assert "'main' is the user's desktop, where the game appears and takes focus" in err
     assert fake.calls == [] and not store.path.exists()
 
 

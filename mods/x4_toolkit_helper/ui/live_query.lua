@@ -60,7 +60,7 @@ local PROTO = 1
 --:
 --: Kept honest by `test_the_BUILD_constant_matches_the_file`, so editing the lua and
 --: forgetting to re-stamp this fails the suite rather than silently lying in game.
-local BUILD = "59e5b06f"
+local BUILD = "92c80621"
 local TAG_CMD, TAG_REPLY = "MQ", "MR"
 
 -- Cap on echo, the ramp instrument. Generous: the point of the ramp is to FIND the
@@ -4167,8 +4167,11 @@ if type(ui_bundle)=="table" and type(ui_bundle.start_ui)=="function" then
         assert(type(result)=="table" and type(result.status)=="string","malformed UI startup result")
         return result.status
     end)
-    DebugError("X4TOOLKIT_UI_START "..(ui_ok and "OBSERVED " or "UNAVAILABLE ")..tostring(ui_result)
-        .." build="..tostring(ui_bundle.build))
+    -- Silent in a world: the shipped helper has a bundle, so every player would get this line on every load.
+    if not (ui_ok and ui_result=="NOT_START_MENU") then
+        DebugError("X4TOOLKIT_UI_START "..(ui_ok and "OBSERVED " or "UNAVAILABLE ")..tostring(ui_result)
+            .." build="..tostring(ui_bundle.build))
+    end
     -- Init (and its report) may never run in the start menu: log an install-time
     -- refusal here, AFTER this path's marker. report() logs at most once per guard.
     if pipe_guard then pipe_guard.report() end

@@ -11,7 +11,8 @@ where the platform has modes. Two hook entries:
   captured origin; the file exists only if the agent writes one.
 
 Agreed work lives in the session ledger beside it (`ledger.py`): one row per item with an id, status and evidence.
-`prompt` also prints the ledger's per-prompt inventory; `session-start` prints the whole open ledger after the charter.
+`prompt` also prints the ledger's per-prompt inventory and, when this session has unread agent-mailbox messages,
+one MAILBOX line (`mailbox.py`); `session-start` prints the whole open ledger after the charter.
 
 Pure text in, text out, and NEVER fails the session: every error becomes one printed line (session-start) or nothing
 (prompt), and the process exits 0. Output is written as UTF-8 bytes: a Windows pipe defaults to cp1252, which cannot
@@ -148,10 +149,25 @@ def session_start(raw: bytes, workspace) -> str:
 
 def prompt(raw: bytes, workspace) -> str:
     """UserPromptSubmit JSON -> record the origin on a session's first prompt, then return the per-prompt ledger
-    inventory ("" when nothing is open and no mission is set, so a session without a ledger costs no context)."""
+    inventory, which asks for the mission until the session has set one."""
     capture_origin(raw, workspace)
     session_id = _event(raw).get("session_id")
-    return _ledger(workspace, session_id, False) if session_id else ""
+    ledger_text = _ledger(workspace, session_id, False) if session_id else ""
+    return "\n".join(t for t in (ledger_text, _mail(raw)) if t)
+
+
+def _mail(raw: bytes) -> str:
+    """The agent-mailbox line for this session ("" without unread mail). Rides the prompt hook a host already runs,
+    so no host needs a second hook entry; costs one folder listing when nobody on the machine has mail."""
+    try:
+        if __package__:
+            from . import mailbox
+        else:                                 # run as a file: load the mailbox beside it
+            sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+            from modding_harness import mailbox
+        return mailbox.notice_from_hook(raw)
+    except Exception:                         # noqa: BLE001 -- never fail the prompt
+        return ""
 
 
 def _ledger(workspace, session_id, full: bool, rows_cap=None) -> str:

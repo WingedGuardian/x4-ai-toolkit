@@ -62,6 +62,15 @@ end
             raise TimeoutError("lost after native handling")
         return self.mutate(raw) if self.mutate else raw
 
+class ShippedLuaPipe(ActualLuaPipe):
+    """The same stubs driven by the bundle the shipped helper loads, instead of the four loose modules."""
+    def __init__(self):
+        super().__init__()
+        self.rt.execute("bootstrap.dispose();inputs,outputs,pending,native_loads={},{},{},{}")
+        self.rt.execute((ROOT/"mods/x4_toolkit_helper/ui/live_startload_bundle.lua").read_text(encoding="utf-8"))
+        assert self.rt.eval("X4ToolkitAutomationBundle.start_ui({globals=g,C=C,Helper=H,pipes=pipes}).status")=="SCHEDULED"
+
+
 def make_case(tmp_path):
     root=tmp_path/"client";root.mkdir();authroot=tmp_path/"authority";authroot.mkdir()
     state={"peer":copy.deepcopy(PEER),"now":10,"approved":True}
@@ -462,7 +471,7 @@ def test_a_start_menu_that_is_ready_within_seconds_is_noticed_at_once(case, tmp_
 
 @pytest.mark.parametrize("world_state", ["ready", "no-player", "wrong-process", "menu-dialog", "menu-other-page",
                                          "helper_silent", "world_held", "world_paused", "world_frozen", "world_hung",
-                                         "old-helper", "exited", "wrong-build", "seta", "seta-missing",
+                                         "old-helper", "shipped-helper", "exited", "wrong-build", "seta", "seta-missing",
                                          "patches-refused"])
 def check_run_save_loader_requires_native_dispatch_then_owned_world(tmp_path, world_state):
     with pytest.MonkeyPatch.context() as patch:
@@ -492,9 +501,14 @@ def exercise_run_save_loader(tmp_path, monkeypatch, world_state):
     game = tmp_path / "game"
     bundle = game / "extensions/x4_toolkit_helper/ui/live_automation_bundle.lua"
     bundle.parent.mkdir(parents=True)
+    (bundle.parents[1] / "ui.xml").write_text('<addon><file name="ui/live_automation_bundle.lua"/><file name="ui/live_query.lua"/></addon>', encoding="ascii")
     installed = "c" * 64 if world_state == "wrong-build" else BUILD      # the helper answers from another build
     bundle.write_text(f'local BUILD = "{installed}"\nlocal REVISION = "{"d" * 64}"\n-- X4RUN_STARTMENU_LOAD_V1\n',
                       encoding="ascii")
+    if world_state == "shipped-helper":
+        import shutil
+        shutil.rmtree(bundle.parents[1])
+        shutil.copytree(ROOT / "mods/x4_toolkit_helper", bundle.parents[1])
     state_dir = tmp_path / "state"
     run_id = "1" * 32
     receipt = loader._x4runsaves.receipt_path(state_dir, run_id)
@@ -508,9 +522,9 @@ def exercise_run_save_loader(tmp_path, monkeypatch, world_state):
     # The test's historical names for the fake's states.
     fake = FakeX4({"ready": "menu_ready", "no-player": "not_in_world", "wrong-process": "wrong_process",
                    "menu-dialog": "menu_dialog", "menu-other-page": "menu_other_page",
-                   "wrong-build": "menu_ready", "old-helper": "menu_ready", "seta": "menu_ready",
+                   "wrong-build": "menu_ready", "shipped-helper": "menu_ready", "old-helper": "menu_ready", "seta": "menu_ready",
                    "seta-missing": "menu_ready", "patches-refused": "menu_ready"}.get(world_state, world_state),
-                  lua_pipe=ActualLuaPipe, peer=PEER, gametime=world_state != "old-helper")
+                  lua_pipe=ShippedLuaPipe if world_state == "shipped-helper" else ActualLuaPipe, peer=PEER, gametime=world_state != "old-helper")
     StartupPipe = fake.startup_pipe_class()
     WorldPipe = fake.world_pipe_class(reply_cls=Reply, unavailable=LiveQueryUnavailable)
     peer = fake.peer_factory(expected_image=game / "X4.exe", expected_profile=profile.name, gone=SessionUnavailable)
@@ -578,7 +592,11 @@ def exercise_run_save_loader(tmp_path, monkeypatch, world_state):
                     (state_dir / "startup-loads" / run_id / "seta.jsonl").read_text(encoding="utf-8").splitlines()]
             assert [(r["step"], r["status"]) for r in rows] == [("start", "observed"), ("stop", "stopped")]
             return
-        if world_state == "ready":
+        if world_state == "shipped-helper":
+            said = route.load(state)
+            assert "a live player answered" in said and "liveness: running" in said, said
+            assert list(fake.startup.rt.globals().calls.values()) == ["load:save_010"]
+        elif world_state == "ready":
             said = route.load(state)
             assert "a live player answered" in said and "liveness: running: game time +2.00 s" in said, said
             assert "rate 1.00" in said, said

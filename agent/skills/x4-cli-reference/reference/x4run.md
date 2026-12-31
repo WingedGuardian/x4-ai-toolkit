@@ -21,7 +21,7 @@ options:
   -h, --help            show this help message and exit
   --version             show program's version number and exit
 
-x4run: only --mode load-save has run against the real game end to end (three passing runs, the last on 2026-12-29); menu-only ran once, with an earlier version. --mode new-game and the terminate fallback never have; treat their results as unverified. See https://github.com/WingedGuardian/x4-ai-toolkit/blob/master/docs/x4run.md.
+x4run: only --mode load-save has run against the real game end to end (five passing runs, the last two on 2026-12-30 with the shipped helper); menu-only reached the start menu. --mode new-game and the terminate fallback never have; treat their results as unverified. See https://github.com/WingedGuardian/x4-ai-toolkit/blob/master/docs/x4run.md.
 ```
 
 ## `x4run status`
@@ -46,7 +46,7 @@ usage: x4run run [-h] --approved-by WHO --exclusive-launch --mode {menu-only,loa
                  [--hold SECONDS]
                  [COMMAND ...]
 
-Start X4 through Steam, wait until it is ready, run COMMAND, then ALWAYS close the game and verify it is gone. Every approval flag is required: the driver records the user's approval but cannot grant it. x4run: only --mode load-save has run against the real game end to end (three passing runs, the last on 2026-12-29); menu-only ran once, with an earlier version. --mode new-game and the terminate fallback never have; treat their results as unverified.
+Start X4 through Steam, wait until it is ready, run COMMAND, then ALWAYS close the game and verify it is gone. Every approval flag is required: the driver records the user's approval but cannot grant it. x4run: only --mode load-save has run against the real game end to end (five passing runs, the last two on 2026-12-30 with the shipped helper); menu-only reached the start menu. --mode new-game and the terminate fallback never have; treat their results as unverified.
 
 positional arguments:
   COMMAND               the command to run once the game is ready, after `--`: an argv list, never
@@ -62,8 +62,9 @@ options:
                         the approved launch mode
   --target WHAT         the approved manual slot for load-save (e.g. save_010), or the approved
                         launch target
-  --desktop WHERE       the desktop the user approved; only 'main' is accepted: the driver cannot
-                        choose a desktop: the game appears on the current desktop and takes focus
+  --desktop WHERE       the desktop the user approved: 'main' is the user's desktop, where the
+                        game appears and takes focus; 'background' is a private one that is never
+                        shown (run only)
   --seta                load-save only: start the game's own SETA once the world runs, report
                         whether it measurably sped game time up, and stop it before the close.
                         Refused before launch unless the save holds the SETA item (x4run never
@@ -82,7 +83,7 @@ options:
                         a crash dump in progress; use >= 600 when a dump writer such as procdump
                         is attached)
 
-exit: 0 done; 2 refused before any launch call, nothing started (safe to retry); 1 a launch call was made and no game was recorded (a game may still appear or be running: see the output), a game not confirmed closed, an X4.exe left (or not checkable) after the game closed, or any other failure. Do not start X4 yourself while a run is starting (up to about 3.5 min): the driver cannot tell your game from its own and would close it. The game appears on the current desktop and takes focus. The command's output goes to last-command.out/.err in the state folder.
+exit: 0 done; 2 refused before any launch call, nothing started (safe to retry); 1 a launch call was made and no game was recorded (a game may still appear or be running: see the output), a game not confirmed closed, an X4.exe left (or not checkable) after the game closed, or any other failure. Do not start X4 yourself while a run is starting (up to about 3.5 min): the driver cannot tell your game from its own and would close it. With --desktop main the game appears on the current desktop and takes focus; with --desktop background it runs on a private one that is never shown. The command's output goes to last-command.out/.err in the state folder.
 ```
 
 ## `x4run stop`
@@ -119,8 +120,9 @@ options:
                       recorded verbatim, never verified
   --exclusive-launch  record the agreement that nobody else will launch X4 until the driver
                       records the process or the launch attempt ends
-  --desktop WHERE     only 'main' is accepted: the driver cannot choose a desktop: the game
-                      appears on the current desktop and takes focus
+  --desktop WHERE     only 'main' is accepted: 'main' is the user's desktop, where the game
+                      appears and takes focus; 'background' is a private one that is never shown
+                      (run only)
 
 exit: 0 the game started and was recorded; 2 refused before any launch call, nothing started; 1 a launch call was made and no game was recorded (check by hand: `x4run status`).
 ```

@@ -4,40 +4,21 @@
 inventory; `session-start` (SessionStart, every source including `compact`) prints the charter and the open ledger.
 Never fails the session.
 
-Cost: `prompt` runs before every message. When the charter already exists and the session has no ledger, there is
-nothing to record or print, so it returns before loading anything (the shared core import is most of the cost).
+`prompt` always asks the core, also for a session without a ledger: the core then asks for the session's goal.
 A hook-only game-root deployment keeps tools/ in its configured external toolkit (X4_TOOLKIT), as save_policy._batch
 does: the core is loaded from there, while the charter stays in the hook's own project.
 """
 from pathlib import Path
-import json
 import os
-import re
 import sys
 
 sys.dont_write_bytecode = True
-
-_SESSION = re.compile(r"[A-Za-z0-9_-][A-Za-z0-9._-]{0,127}")
-
-
-def _nothing_to_do(workspace, raw):
-    try:
-        sid = json.loads(raw.decode("utf-8-sig") or "{}").get("session_id")
-    except Exception:                         # noqa: BLE001 -- let the core report it
-        return False
-    if not (isinstance(sid, str) and _SESSION.fullmatch(sid)):
-        return False
-    folder = Path(workspace) / ".agent-sessions"
-    return (folder / (sid + ".md")).is_file() and not (folder / (sid + ".ledger.jsonl")).exists()
-
 
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else argv
     mode = argv[0] if argv else "session-start"
     workspace = Path(__file__).resolve().parents[2]
     raw = sys.stdin.buffer.read(1 << 20)
-    if mode == "prompt" and _nothing_to_do(workspace, raw):
-        return 0
     try:
         import io
         import save_policy

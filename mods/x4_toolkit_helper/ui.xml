@@ -3,12 +3,14 @@
        xsi:noNamespaceSchemaLocation="../../ui/core/addon.xsd">
     <environment type="menus">
         <!--
-          TWO files, one addon. Schema-valid (addon.xsd allows an unbounded sequence)
+          THREE files, one addon. Schema-valid (addon.xsd allows an unbounded sequence)
           and the normal pattern rather than a workaround. MEASURED over 44 installed
           and vanilla ui.xml documents: 6 load more than one file from a single
           environment. Vanilla ego_detailmonitor loads 26, and sn_mod_support_apis,
           which this addon depends on, loads 19.
         -->
+        <!-- Loads one save at the start menu for x4run. Generated; must come before live_query.lua, which starts it. -->
+        <file name="ui/live_startload_bundle.lua"/>
         <file name="ui/live_query.lua"/>
         <file name="ui/engine_probe.lua"/>
 

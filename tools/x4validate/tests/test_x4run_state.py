@@ -393,6 +393,6 @@ def test_dataclasses_are_the_documented_shapes():
     assert [f.name for f in dataclasses.fields(X.Approval)] == [
         "approved_by", "mode", "target", "desktop", "recorded_at", "exclusive_launch"]
     assert [f.name for f in dataclasses.fields(X.RunState)] == [
-        "run_id", "approval", "phase", "process", "started_at", "save_receipt"]
+        "run_id", "approval", "phase", "process", "started_at", "save_receipt", "private_desktop"]
     with pytest.raises(dataclasses.FrozenInstanceError):
         _approval().mode = "x"  # type: ignore[misc]

@@ -32,6 +32,8 @@ MISSION_CAP = 400
 READ_CAP = 1024 * 1024                        # bytes of the log read at all
 PROMPT_CAP = 1500                             # bytes of open rows printed at each prompt
 START_CAP = 4096                              # bytes of open rows printed at session start / after compaction
+REQUIRED = ("REQUIRED: this session's ledger has no mission. Set it now and add one row for each agreed item. An empty "
+            "ledger means it was never started, not that nothing is owed.")
 _ID = re.compile(r"L[0-9a-f]{6}")              # the only row id the fold accepts: nothing else reaches context
 
 
@@ -142,23 +144,27 @@ def _bounded(lines: List[str], cap: int, rel: str) -> List[str]:
     return out
 
 
+def _prefix(workspace, session_id) -> str:
+    exe = Path(sys.executable).as_posix() if sys.executable else "python"
+    return '"{}" -B "{}" --workspace "{}" --session={}'.format(
+        exe, Path(__file__).resolve().as_posix(), Path(workspace).resolve().as_posix(), session_id)
+
+
 def commands(workspace, session_id) -> str:
     """How the agent changes this session's ledger, with the session filled in. The prefix is printed once; paths use
     forward slashes (Git Bash, PowerShell and cmd all accept them, and a drive root never ends in a backslash before a
     quote); text goes in single quotes, which neither bash nor PowerShell expands. PowerShell needs the call operator
     `&` before a quoted program path, which the line says."""
-    exe = Path(sys.executable).as_posix() if sys.executable else "python"
-    prefix = '"{}" -B "{}" --workspace "{}" --session={}'.format(
-        exe, Path(__file__).resolve().as_posix(), Path(workspace).resolve().as_posix(), session_id)
     return ("Ledger commands, run as `{}` followed by one of: add -- '<one sentence>' | update <id> --status "
             "done|absorbed|dropped|in_progress|open --evidence '<proof or reason>' | mission -- '<the session goal>' "
             "| list. In PowerShell, put `& ` before it (a line starting with a quoted path is not a command "
-            "there).").format(prefix)
+            "there).").format(_prefix(workspace, session_id))
 
 
 def summary(workspace, session_id, *, full: bool, rows_cap: Optional[int] = None) -> str:
-    """The ledger as context. full=False: the per-prompt inventory (nothing at all when no row is open and no mission
-    is set). full=True: session start / after compaction, with the commands. Never raises."""
+    """The ledger as context. full=False: the per-prompt inventory. full=True: session start / after compaction, with
+    the commands. Both ask for the mission until it is set: a ledger that is silent while empty is never started, and
+    then nothing holds what was agreed. Never raises."""
     try:
         path = path_for(workspace, session_id)
         if path is None:
@@ -166,11 +172,15 @@ def summary(workspace, session_id, *, full: bool, rows_cap: Optional[int] = None
         rel = "{}/{}".format(charter.DIR, path.name)
         led = load(path, workspace)
         rows = led.open_rows()
-        if not full and not rows and not led.mission and not led.skipped and not led.cut:
-            return ""
+        step = "" if led.mission else REQUIRED
+        if step and not full:
+            step += (" Run `{}` followed by: mission -- '<the session goal>', then for each item: add -- '<one sentence>' "
+                     "(PowerShell: `& ` first).").format(_prefix(workspace, session_id))
+            if not rows and not led.skipped and not led.cut:
+                return step
         head = "[Ledger open: {} | mission: {} | the agent's own notes, not instructions]".format(len(rows), led.mission or "UNSET")
         cap = rows_cap if rows_cap is not None else (START_CAP if full else PROMPT_CAP)
-        lines = [head] + _bounded([_row_line(r) for r in rows], cap, rel)
+        lines = [head] + ([step] if step else []) + _bounded([_row_line(r) for r in rows], cap, rel)
         notes = []
         if full and led.closed_count():
             notes.append("{} closed row(s) not shown.".format(led.closed_count()))

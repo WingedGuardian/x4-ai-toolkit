@@ -108,7 +108,7 @@ def test_forwarder_timeout_never_terminates_a_possible_new_client(monkeypatch):
 
 
 @pytest.mark.parametrize(("started", "error"), [
-    ("2026-11-24T09:59:59.9999990Z", "predates the Steam request"),
+    ("2026-11-24T09:59:59.9999990Z", "predates the start request"),
     ("2026-11-24T10:00:00", "start time .* could not be verified"),
 ])
 def test_start_cannot_adopt_a_process_without_a_fresh_birth_time(tmp_path, started, error):

@@ -19,6 +19,8 @@ from ._livesession import _peer
 from ._livetrees import journal_refusal
 
 MAX_BYTES = 512 * 1024**2
+#: Visible windows that Windows itself adds to a program on a private desktop (measured 2026-12-30).
+WINDOWS_OWN = ("UAC_InputIndicatorOverlayWnd", "UAC Input Indicator")
 MAX_FRAMES = 900
 
 class ClipUnavailable(ValueError):
@@ -50,6 +52,7 @@ def window_for_peer(peer, expected=None, *, allow_minimized=False):
     u.GetWindowThreadProcessId.argtypes=[W.HWND,ctypes.POINTER(W.DWORD)]; u.GetWindowThreadProcessId.restype=W.DWORD
     u.IsWindowVisible.argtypes=[W.HWND]; u.IsWindowVisible.restype=W.BOOL
     u.IsIconic.argtypes=[W.HWND]; u.IsIconic.restype=W.BOOL
+    u.GetClassNameW.argtypes=[W.HWND,W.LPWSTR,ctypes.c_int]; u.GetClassNameW.restype=ctypes.c_int
     u.GetClientRect.argtypes=[W.HWND,ctypes.POINTER(W.RECT)]; u.GetClientRect.restype=W.BOOL
     callback=ctypes.WINFUNCTYPE(W.BOOL,W.HWND,W.LPARAM)
     u.EnumWindows.argtypes=[callback,W.LPARAM]; u.EnumWindows.restype=W.BOOL
@@ -72,6 +75,8 @@ def window_for_peer(peer, expected=None, *, allow_minimized=False):
             if not u.GetWindowThreadProcessId(hwnd,ctypes.byref(pid)):
                 failures.append("window PID query failed"); return True
             if pid.value==peer["pid"] and u.IsWindowVisible(hwnd):
+                name=ctypes.create_unicode_buffer(256); u.GetClassNameW(hwnd,name,256)
+                if name.value in WINDOWS_OWN: return True
                 rect=W.RECT()
                 minimized=bool(u.IsIconic(hwnd))
                 if (minimized and not allow_minimized) or not u.GetClientRect(hwnd,ctypes.byref(rect)):

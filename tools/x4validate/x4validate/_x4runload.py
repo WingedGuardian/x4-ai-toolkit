@@ -4,6 +4,7 @@ from __future__ import annotations
 import contextlib
 import json
 import re
+import xml.etree.ElementTree as ET
 from dataclasses import asdict
 from datetime import datetime, timezone
 from pathlib import Path
@@ -35,6 +36,29 @@ def _selected_input(folder, slot, inventory):
     if (got["size"], got["sha256"]) != (expected["size"], expected["sha256"]):
         raise SaveLoadUnavailable(f"{slot} changed after its save backup")
     return expected["sha256"]
+
+
+#: The helper files that can load a save at the start menu: the larger bundle, else the one the shipped helper has.
+BUNDLES = ("live_automation_bundle.lua", "live_startload_bundle.lua")
+
+
+def helper_bundle(game_root):
+    """The bundle file the installed helper LOADS, by its ui.xml: a file left over from another helper is not used."""
+    helper = game_root / "extensions/x4_toolkit_helper"
+    try:
+        files = [node.get("name", "") for node in ET.parse(helper / "ui.xml").iter("file")]
+    except OSError as exc:
+        raise SaveLoadUnavailable("the X4 toolkit helper is not installed in the game's extensions folder "
+                                  "(docs/x4live.md, Installing the helper)") from exc
+    except ET.ParseError as exc:
+        raise SaveLoadUnavailable(f"the installed helper's ui.xml cannot be read ({exc}): install the helper again") from exc
+    query = "ui/live_query.lua"         # it starts the bundle, so only one listed before it counts
+    loaded = files[:files.index(query)] if query in files else []
+    for name in BUNDLES:
+        if "ui/" + name in loaded:
+            return helper / "ui" / name
+    raise SaveLoadUnavailable("the installed helper is too old to load a save: install the one this toolkit ships "
+                              "(docs/x4live.md, Installing the helper)")
 
 
 #: Requests the start-menu wait may send. The helper's startup pipe stops for good at its 129th request
@@ -119,13 +143,13 @@ class SaveLoader:
             self.patch_notes = (patch_check or _x4runpatches.check)(selected[0], game_root)
         except _x4runpatches.PatchesRefused as exc:
             raise SaveLoadUnavailable(str(exc)) from exc
-        bundle = game_root / "extensions/x4_toolkit_helper/ui/live_automation_bundle.lua"
+        bundle = helper_bundle(game_root)
         try:
             with bundle.open("rb") as stream:
                 source = stream.read(16 * 1024 * 1024 + 1)
         except OSError as exc:
-            raise SaveLoadUnavailable("the installed helper has no startup save-load bundle; the helper this toolkit "
-                                      "ships does not include it (docs/x4run.md, Automatic save loading)") from exc
+            raise SaveLoadUnavailable(f"the installed helper names {bundle.name} but it cannot be read: {exc}; install "
+                                      "the helper again") from exc
         builds = re.findall(rb'^local BUILD = "([0-9a-f]{64})"\r?$', source, re.M)
         if len(source) > 16 * 1024 * 1024 or len(builds) != 1 or b"X4RUN_STARTMENU_LOAD_V1" not in source:
             raise SaveLoadUnavailable("the installed helper does not declare the startup save-load capability")
@@ -133,6 +157,9 @@ class SaveLoader:
         # --seta (L9194db): refused BEFORE launch unless the save holds SETA and the bundle names its revision.
         self.seta, self._seta = bool(seta), None
         if self.seta:
+            if bundle.name != BUNDLES[0]:
+                raise SaveLoadUnavailable("--seta needs the larger automation helper; the shipped helper only loads saves "
+                                          "(docs/x4live.md, The optional automation bundle)")
             try:
                 self.seta_count = _x4runseta.preflight(selected[0])
                 _build, self.seta_revision = _x4runseta.bundle_identity(source)
@@ -320,6 +347,7 @@ class SaveLoader:
         parent.mkdir(exist_ok=True)
         journal = _route(parent, directory=True) / state.run_id
         journal.mkdir()
+        self.pipe.pause = self.sleep
         self.pipe.wait_for_game(self._remaining(deadline))
 
         def decide(context):
@@ -342,8 +370,8 @@ class SaveLoader:
             if not isinstance(exc.__cause__, (TimeoutError, OSError)):
                 raise
             raise SaveLoadUnavailable("the helper never answered on the startup pipe: it is not running at the "
-                                      "main menu, or a dialog the game draws outside its UI scripts is holding "
-                                      "the menu") from exc
+                                      "main menu (Protected UI Mode in the game's Extensions options can stop it), or a "
+                                      "dialog the game draws outside its UI scripts is holding the menu") from exc
         expected = client.identity()["peer"]
         self._require_owned_peer(expected, state.process)
         self._wait_for_start_menu(client, journal, deadline)
@@ -358,6 +386,7 @@ class SaveLoader:
         # same process is the independent signal that a world was reached.
         try:
             with LivePipe(timeout=min(5.0, self._remaining(deadline))) as world:
+                world.pause = self.sleep
                 world.wait_for_game(self._remaining(deadline))
                 world_peer = ProfilePeer(world._h, self.image, self.profile_id)
                 if world_peer() != expected:

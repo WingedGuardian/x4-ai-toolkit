@@ -36,7 +36,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from threading import local
 
-from . import _harness, _paths, _x4runload, _x4runqueue, _x4runsaves, _x4testcontext
+from . import _harness, _paths, _x4rundesktop, _x4runload, _x4runqueue, _x4runsaves, _x4testcontext
 
 #: Flag every child process is started with. 0 where the platform has no such flag, so the
 #: module still imports on a non-Windows host (the logic is tested there through the fake).
@@ -266,6 +266,7 @@ class RunState:
     process: ProcessInfo | None
     started_at: str
     save_receipt: bool = False
+    private_desktop: str | None = None      # where its window is, when it was started out of the user's sight
 
 
 def require_approval(a: Approval | None) -> Approval:
@@ -367,9 +368,13 @@ def _state_from(data: object) -> RunState:
         raise ValueError("state.save_receipt is not a boolean")
     if save_receipt:
         _x4runsaves.receipt_path(Path(), run_id)
+    private_desktop = data.get("private_desktop")
+    if private_desktop is not None and not isinstance(private_desktop, str):
+        raise ValueError("state.private_desktop is not text")
     return RunState(run_id=run_id, approval=approval, phase=phase,
                     process=_process_from(data.get("process")),
-                    started_at=_str(data, "started_at", "state"), save_receipt=save_receipt)
+                    started_at=_str(data, "started_at", "state"), save_receipt=save_receipt,
+                    private_desktop=private_desktop)
 
 
 def _encode(state: RunState) -> bytes:
@@ -685,6 +690,12 @@ def _forward_steam(argv, *, timeout, **options):
         raise _SteamWaitError(str(exc)) from exc
 
 
+def _start_game(argv, *, timeout, **options):
+    """Start the game itself (on a private desktop) and do not wait for it: it is no forwarder that ends."""
+    subprocess.Popen(argv, stdin=subprocess.DEVNULL, **options)
+    return subprocess.CompletedProcess(argv, 0)
+
+
 def refuse_running_game(run, sleep) -> None:
     """Refuse a launch while an X4.exe runs, or while that cannot be told.
 
@@ -711,6 +722,8 @@ def start(game_root: Path, approval: Approval | None, store: StateStore, *,
           timeout_s: float = START_TIMEOUT_S, protect_saves: bool = False, profile_id: str | None = None,
           say=None, test_context=None) -> RunState:
     """Start X4 through Steam ONCE, wait for its process, record it. Never retries.
+
+    On a private desktop (`approval.desktop` "background") X4.exe is started directly instead: see `_x4rundesktop`.
 
     Order: approval (before any call at all) -> the launch argv (a game root too shallow to
     have a Steam root is refused here) -> one `X4.exe` read -> one `steam.exe` read (Steam must
@@ -743,7 +756,8 @@ def start(game_root: Path, approval: Approval | None, store: StateStore, *,
     # The launch argv is computed BEFORE any read or record, so a game root without a Steam
     # root above it is a clean refusal, not an IndexError after a record was written.
     try:
-        argv = [str(steam_exe(game_root)), "-applaunch", _paths.STEAM_APPID]
+        steam_path = str(steam_exe(game_root))
+        argv = [steam_path, "-applaunch", _paths.STEAM_APPID]
     except IndexError:
         raise before_launch(
             f"cannot find the Steam folder above the game root {str(game_root)!r} (the game "
@@ -754,6 +768,11 @@ def start(game_root: Path, approval: Approval | None, store: StateStore, *,
             raise before_launch("invalid startup profile identity")
         argv += ["-personalfolderid", profile_id]
     own_exe = Path(game_root) / _GAME_EXE
+    private = _x4rundesktop.here() if approval.desktop == _x4rundesktop.BACKGROUND else None
+    if approval.desktop == _x4rundesktop.BACKGROUND and not private:
+        raise before_launch("this process is not on a private desktop; nothing was started")
+    if private:     # Steam would open the game on its own desktop, the user's; the running client still serves it
+        argv = [str(own_exe), *_x4rundesktop.GAME_OPTIONS, *argv[3:]]
 
     refuse_running_game(run, sleep)
     # No X4.exe runs: a finished `x4run play` session's leftover record can go (user decision
@@ -773,12 +792,12 @@ def start(game_root: Path, approval: Approval | None, store: StateStore, *,
             "client. Refused: nothing was started and no run record was written.")
 
     try:
-        _launch_preflight(game_root, argv[0], steam, store.folder, run)
+        _launch_preflight(game_root, steam_path, steam, store.folder, run)
     except (OSError, ValueError, subprocess.TimeoutExpired) as exc:
         raise before_launch(f"{exc}. Refused: nothing was started and no run record was written.") from exc
 
     state = RunState(run_id=uuid.uuid4().hex, approval=approval, phase="starting", process=None,
-                     started_at=_utc_now().isoformat())
+                     started_at=_utc_now().isoformat(), private_desktop=private)
     if protect_saves:
         if store.read() is not None:
             raise UnfinishedRun(f"a run record already exists at {store.path}; use x4run stop or forget")
@@ -810,17 +829,27 @@ def start(game_root: Path, approval: Approval | None, store: StateStore, *,
         raise before_launch(f"X4 test context check failed: {exc}; nothing was started and "
                             f"{_clear_note(store, state.run_id)}.") from exc
 
+    # The user may have cancelled since the last `sleep`: the save backup alone can take a while.
+    cancelled = getattr(sleep, "cancelled_before_launch", None)
+    if cancelled is not None and cancelled():
+        raise before_launch(f"cancelled before the launch; nothing was started and {_clear_note(store, state.run_id)}.")
+
     # Steps below deliberately have no blanket cleanup handler: every path that started
     # NOTHING clears the record explicitly, and every other exit (KeyboardInterrupt included)
     # keeps it, since a game may be starting.
     launch_unknown = ""  # why the launch call's outcome is unknown, if it is
     requested_at = _utc_now()
-    forward = _forward_steam if run is subprocess.run else run
+    forward = run if run is not subprocess.run else _start_game if private else _forward_steam
+    options, asked = {}, "Steam was asked to start the game"
+    if private:     # Steamworks: with its app id named, a game does not restart itself through the Steam client
+        options = {"cwd": str(game_root), "env": {**os.environ, "SteamAppId": _paths.STEAM_APPID,  # env-ok: handed on
+                                                  "SteamGameId": _paths.STEAM_APPID}}
+        asked = "the game was started on a private desktop"
     try:
         # No captured pipes: a grandchild (Steam's helpers, the game) that inherited a pipe
         # would keep this call blocked until the timeout. Output goes nowhere.
         res = forward(argv, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                      timeout=LAUNCH_CALL_TIMEOUT_S, creationflags=NO_WINDOW)
+                      timeout=LAUNCH_CALL_TIMEOUT_S, creationflags=NO_WINDOW, **options)
         if res.returncode != 0:
             # UNKNOWN, not failed: what a non-zero exit of the forwarder means is unmeasured,
             # and Steam may still start the game. Poll exactly as after a timeout.
@@ -836,7 +865,7 @@ def start(game_root: Path, approval: Approval | None, store: StateStore, *,
         # The ONLY definite failure: steam.exe could not be started, so the call never ran
         # and nothing can have been started.
         raise before_launch(
-            f"the Steam launch call could not be made ({exc}); it is not retried. Nothing was "
+            f"the launch call could not be made ({exc}); it is not retried. Nothing was "
             f"started, no game was recorded and {_clear_note(store, state.run_id)}.") from exc
 
     # The poll gets its OWN full `timeout_s`, counted from when the launch call returned (or
@@ -859,20 +888,21 @@ def start(game_root: Path, approval: Approval | None, store: StateStore, *,
                 # The last word was a failed read: whether a game exists is UNKNOWN, so the
                 # record is KEPT (clearing it could orphan a running game).
                 raise after_launch(
-                    f"Steam was asked to start the game, but the last {_GAME_EXE} process read "
+                    f"{asked}, but the last {_GAME_EXE} process read "
                     f"failed ({failed_reads} read(s) failed in all) before the {timeout_s:g} s "
                     f"deadline: a game may be running unseen. The run record was KEPT (phase "
                     f"starting, no process). Check for an {_GAME_EXE} by hand"
                     + (f"; {launch_unknown}" if launch_unknown else "")
                     + ". The launch call was made once and is not retried.")
             note = (f" ({failed_reads} earlier process read(s) failed)" if failed_reads else "")
-            why = (f"{launch_unknown[0].upper()}{launch_unknown[1:]}, so Steam may still start "
+            why = (f"Check for an {_GAME_EXE} before starting again. " if private else
+                   f"{launch_unknown[0].upper()}{launch_unknown[1:]}, so Steam may still start "
                    f"the game: check for an {_GAME_EXE} before starting again. "
                    if launch_unknown else
                    f"Steam may still start the game late: check for an {_GAME_EXE} before "
                    f"starting again. ")
             raise after_launch(
-                f"Steam was asked to start the game but no {_GAME_EXE} appeared within "
+                f"{asked} but no {_GAME_EXE} appeared within "
                 f"{timeout_s:g} s{note}. {why}The launch call was made once and is not retried; "
                 f"the run record was KEPT with no process. {_NO_GAME_RECOVERY}")
 
@@ -899,7 +929,7 @@ def start(game_root: Path, approval: Approval | None, store: StateStore, *,
             f"The run record was kept with no process: {_NO_GAME_RECOVERY}") from exc
     if process_started < requested_at:
         raise after_launch(
-            f"the new {_GAME_EXE} predates the Steam request ({listed}); it was not recorded. "
+            f"the new {_GAME_EXE} predates the start request ({listed}); it was not recorded. "
             f"The run record was kept with no process: {_NO_GAME_RECOVERY}")
 
     state.process, state.phase = new[0], "running"
@@ -1117,6 +1147,7 @@ def _close_locked(state, store, run, sleep, clock, grace_s, kill_wait_s, hold_s)
             for line in outcome.details:
                 note(line)
             save_check = outcome.status
+            _x4runsaves.record_status(store.folder, state.run_id, save_check)
             remaining = rem()
             if save_check == "unknown":
                 note("the run record was kept so x4run stop can retry the save comparison")
@@ -1152,11 +1183,18 @@ def _close_locked(state, store, run, sleep, clock, grace_s, kill_wait_s, hold_s)
         sleep(POLL_INTERVAL_S)
 
     # --- 2. ask the window to close, then give it the grace period (plus any hold)
-    problem = _ask(run, _CLOSE_SCRIPT, rec)
+    problem = (_x4rundesktop.request_close(rec) if state.private_desktop
+               else _ask(run, _CLOSE_SCRIPT, rec))
     note(f"window-close request for pid {rec.pid} " + (f"failed: {problem}" if problem else "sent"))
     watch = ExitWatch(rec)
     terminate_problem = None
-    if _wait_for_exit(watch, read, sleep, clock, clock() + grace_s + hold_s):
+    asked = clock()
+    while not (ended := _wait_for_exit(watch, read, sleep, clock, asked + grace_s + hold_s)):
+        longer = getattr(sleep, "hold_s", 0.0)      # `x4run stop --hold` may reach a hidden run that is already closing
+        if longer <= hold_s:
+            break
+        hold_s = longer
+    if ended:
         note(f"the recorded process ended within the grace period ({grace_s + hold_s:g} s)")
         method = "window-close"
     else:
@@ -1383,6 +1421,27 @@ def run_cycle(game_root: Path, approval: Approval | None, store: StateStore, com
                                  test_context)
 
 
+def _run_command(run, command, sleep, timeout, **options):
+    """`subprocess.run`, but waiting in short steps through `sleep`, which is how a private run hears of a cancel."""
+    if run is not subprocess.run:
+        return run(command, timeout=timeout, **options)
+    sleep(0)
+    deadline = time.monotonic() + timeout
+    with subprocess.Popen(command, **options) as process:
+        try:
+            while True:
+                try:
+                    code = process.wait(timeout=max(0.0, min(0.5, deadline - time.monotonic())))
+                    return subprocess.CompletedProcess(command, code)
+                except subprocess.TimeoutExpired:
+                    sleep(0)
+                    if time.monotonic() >= deadline:
+                        raise subprocess.TimeoutExpired(command, timeout) from None
+        except BaseException:
+            process.kill()
+            raise
+
+
 def _run_cycle_locked(game_root, approval, store, command, ready_probe, run, sleep,
                       clock, ready_timeout_s, command_timeout_s, close_kw, protect_saves, world_loader,
                       test_context):
@@ -1432,8 +1491,8 @@ def _run_cycle_locked(game_root, approval, store, command, ready_probe, run, sle
             ready = _wait_ready(ready_probe, sleep, clock, ready_timeout_s, notes)
         if ready and opened:
             try:
-                res = run(command, stdin=subprocess.DEVNULL, stdout=out_fh, stderr=err_fh,
-                          timeout=command_timeout_s, creationflags=NO_WINDOW, shell=False)
+                res = _run_command(run, command, sleep, command_timeout_s, stdin=subprocess.DEVNULL, stdout=out_fh,
+                                   stderr=err_fh, creationflags=NO_WINDOW, shell=False)
                 rc = res.returncode
             except subprocess.TimeoutExpired:
                 notes.append(f"the command timed out after {command_timeout_s:g} s and was killed")
@@ -1461,7 +1520,8 @@ def _run_cycle_locked(game_root, approval, store, command, ready_probe, run, sle
             except BaseException as exc:  # an interrupt: re-raised after the close
                 pending = interrupted = exc
         try:
-            close_report = close(state, store, run=run, sleep=sleep, clock=clock, **close_kw)
+            hold_s = max(close_kw.get("hold_s", 0.0), getattr(sleep, "hold_s", 0.0))   # `x4run stop --hold` may ask for more
+            close_report = close(state, store, run=run, sleep=sleep, clock=clock, **{**close_kw, "hold_s": hold_s})
         except BaseException as close_exc:
             # The game was started and nothing is known to have closed it: say so on the error
             # the caller will see (the in-flight exception stays chained as its context).
