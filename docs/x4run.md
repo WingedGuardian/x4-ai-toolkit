@@ -289,8 +289,10 @@ What differs from `--desktop main`:
 * Messages of the run that would go to standard error arrive on standard output.
 * `x4run play` always uses the user's desktop.
 
-MEASURED 2026-12-30 on one PC (X4 9.00, windowed, one run): the save loaded, game time ran, stopped on pause and went on,
-screenshots showed the rendered cockpit, and the game closed on request with the saves unchanged.
+MEASURED 2026-12-30 on one PC (X4 9.00, windowed). One run loaded a save: game time ran, stopped on pause and went on,
+screenshots showed the rendered cockpit, and the game closed on request. It used an earlier version of this code. Three
+runs went to the start menu, the last with the current code: it stayed there for a minute, was photographed and then
+ended by `x4run stop` from another window, 14 seconds after the request. The saves were unchanged each time.
 
 ## Automatic save loading
 
