@@ -1,6 +1,6 @@
 # Development CI
 
-CI uses the [core-owned policy](https://github.com/WingedGuardian/modding-agent-harness/blob/43aa26ab84bd5eb0906ecfc6f097b29afa3a8575/CONTRIBUTING.md),
+CI uses the [core-owned policy](https://github.com/WingedGuardian/modding-agent-harness/blob/46c63a552311fe17a3a9eec888dfbbd505f7e2f7/CONTRIBUTING.md),
 pinned independently of the runtime harness revision.
 
 Develop in a draft PR. Draft updates run Python syntax, lock freshness, workflow
