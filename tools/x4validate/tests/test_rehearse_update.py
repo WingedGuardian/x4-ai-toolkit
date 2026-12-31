@@ -25,6 +25,7 @@ def _tree(root, version, heading):
     ("4.4.1", "## Unreleased", "4.4.2", 2),                 # between releases: the section becomes the release
     ("4.4.1", "## v4.4.1 - 2026-12-30", "4.4.2", 3),        # right after a release: a new heading above it
     ("4.4.10", "## v4.4.10 - 2027-01-01", "4.4.10", 2),     # a release commit already has its number
+    ("4.4.10", "## Unreleased", "4.4.10", 2),               # work that was added before that release came out
 ])
 def test_the_candidate_is_always_newer_than_the_release(tmp_path, tree, heading, version, headings):
     root = _tree(tmp_path, tree, heading)
@@ -33,7 +34,29 @@ def test_the_candidate_is_always_newer_than_the_release(tmp_path, tree, heading,
     assert all(line.format(version).strip() in (root / name).read_text(encoding="utf-8") for name, line in R.VERSION_FILES.items())
     found = [line for line in (root / "CHANGELOG.md").read_text(encoding="utf-8").splitlines() if line.startswith("## ")]
     assert len(found) == headings and found[0].startswith(f"## v{version} ")
-    assert (version == tree) == ((root / "CHANGELOG.md").read_bytes() == before)
+    assert heading.startswith(f"## v{version} ") == ((root / "CHANGELOG.md").read_bytes() == before)
+
+
+def _release(tag, digest="sha256:0", **kw):
+    return {"tag_name": tag, "draft": False, "prerelease": False,
+            "assets": [{"name": f"{R.NAME}-{tag}.zip", "digest": digest}], **kw}
+
+
+def test_the_newest_release_with_a_complete_zip_is_picked():
+    ready = [_release("v4.4.1"), _release("v4.4.10"), _release("v4.4.9")]
+    assert R.pick(ready)[0] == "v4.4.10"
+    not_yet = [_release("v5.0.0", assets=[]), _release("v5.0.1", digest=None), _release("v5.0.2", draft=True),
+               _release("v5.0.3", prerelease=True)]
+    assert R.pick(not_yet + ready)[0] == "v4.4.10"
+    with pytest.raises(RuntimeError, match="no published release"):
+        R.pick(not_yet)
+
+
+def test_a_step_that_hangs_ends_the_case_and_leaves_its_output(tmp_path):
+    with pytest.raises(R.Failed, match="step did not end within 3 s"):
+        R.run([sys.executable, "-c", "import time; print('here', flush=True); time.sleep(60)"], tmp_path,
+              tmp_path / "step.log", timeout=3)
+    assert "here" in (tmp_path / "step.log").read_text(encoding="utf-8")
 
 
 def test_a_version_that_is_stated_twice_or_not_at_all_stops_the_rehearsal(tmp_path):

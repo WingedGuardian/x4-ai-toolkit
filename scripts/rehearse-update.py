@@ -2,16 +2,20 @@
 
 The candidate is built from a commit with scripts/build-release.sh, in a throwaway clone. When that commit still carries
 the version of the published release, the clone alone gets the next patch number. The published release is looked up on
-GitHub, and its zip must have the hash GitHub states. Everything happens under --work, on an invented game folder.
+GitHub, and its zip must have the hash GitHub states. The installs and the invented game folder are under --work; outside
+it only uv's download cache is used, and the installer moves the Python environments it replaces to the Recycle Bin.
+
+Not covered: finding the game folder, setting X4_TOOLKIT (--no-env is used), and the updater's real download.
 
 Cases:
-  update-separate   the INSTALLED release updates itself to the candidate, then rolls back; every file is compared
+  update-separate   the INSTALLED release updates itself to the candidate, then rolls back; every file is compared with
+                    a fresh install of the candidate, and after the rollback with the state before
   update-in-place   the same, in a folder that also holds agent/, docs/ and .github/ of the old zip (issue #67)
   update-edited     the same, with a key and a hook of the user's own in .claude/settings.json
   hand-bash, hand-pwsh, hand-powershell
-                    the candidate's own installer over the release (custom paths, an environment file held open), and
-                    twice into a mod's folder that has its own README.md, LICENSE and .gitignore
-  clean             a first install under an empty home folder; every console tool and x4doctor start there
+                    the candidate's own installer over the release (custom paths, an environment file held open; every
+                    file compared with a fresh install), and twice into a mod's folder that has its own README.md, LICENSE and .gitignore
+  clean             a first install under an empty home folder; every console tool starts, x4doctor finds no fault
 
 usage: python scripts/rehearse-update.py --work DIR [--from vX.Y.Z] [--commit REF] [CASE ...]
 Exit: 0 every case passed, 1 a case failed, 2 the rehearsal could not be prepared.
@@ -71,13 +75,18 @@ def bash() -> str:
 
 
 def run(args, cwd, log, *, env=None, ok=True, timeout=900):
-    done = subprocess.run([a.as_posix() if isinstance(a, Path) else str(a) for a in args], cwd=cwd, env=env,
-                          capture_output=True, text=True, encoding="utf-8", errors="replace", stdin=subprocess.DEVNULL,
-                          timeout=timeout, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-    Path(log).write_text(done.stdout + done.stderr, encoding="utf-8")
+    errors = Path(log).with_suffix(".err.log")
+    with open(log, "wb") as out, open(errors, "wb") as err:     # files, so that a step that hangs leaves its output
+        try:
+            done = subprocess.run([a.as_posix() if isinstance(a, Path) else str(a) for a in args], cwd=cwd, env=env,
+                                  stdout=out, stderr=err, stdin=subprocess.DEVNULL, timeout=timeout,
+                                  creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        except subprocess.TimeoutExpired:
+            raise Failed(f"{Path(log).stem} did not end within {timeout} s") from None
+    done.stdout, done.stderr = (Path(p).read_bytes().decode("utf-8", "replace").replace("\r\n", "\n") for p in (log, errors))
     if ok and done.returncode:
         said = (done.stdout + done.stderr).replace("\\n", "\n")     # the updater reports the health check inside JSON
-        reasons = "\n".join(dict.fromkeys(line.strip() for line in said.splitlines() if line.strip().startswith("FAIL")))
+        reasons = "\n".join(dict.fromkeys(line.strip()[:400] for line in said.splitlines() if "FAIL" in line))
         raise Failed(f"{Path(log).stem} returned {done.returncode}:\n{reasons or said[-3500:]}")
     return done
 
@@ -87,20 +96,35 @@ def _get(url, accept="application/vnd.github+json") -> bytes:
     headers = {"Accept": accept, "User-Agent": "x4-toolkit-update-rehearsal"}
     if os.environ.get("GH_TOKEN") and url.startswith(API):
         headers["Authorization"] = "Bearer " + os.environ["GH_TOKEN"]
-    with urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=120) as answer:
-        return answer.read()
+    for wait in (5, 20, None):
+        try:
+            with urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=120) as answer:
+                return answer.read()
+        except OSError:                                     # URLError, HTTPError and timeouts are all OSError
+            if wait is None:
+                raise
+            time.sleep(wait)
 
 
 def published(work, tag) -> dict:
-    release = json.loads(_get(API + (f"releases/tags/{tag}" if tag else "releases/latest")))
-    tag = release["tag_name"]
-    asset = next(a for a in release["assets"] if a["name"] == f"{NAME}-{tag}.zip")
+    releases = [json.loads(_get(API + f"releases/tags/{tag}"))] if tag else json.loads(_get(API + "releases?per_page=30"))
+    tag, asset = pick(releases)
     path = work / asset["name"]
     if not path.is_file():
         path.write_bytes(_get(asset["browser_download_url"], "application/octet-stream"))
     if "sha256:" + sha(path) != asset["digest"]:
         raise RuntimeError(f"{path.name} does not have the hash GitHub states")
     return {"version": tag[1:], "commit": json.loads(_get(API + "commits/" + tag))["sha"], "zip": path}
+
+
+def pick(releases) -> tuple:
+    """The newest release users can get. One whose zip is still being uploaded is not that yet."""
+    ready = [(r["tag_name"], a) for r in releases if not r["draft"] and not r["prerelease"]
+             and re.fullmatch(r"v\d+\.\d+\.\d+", r["tag_name"])
+             for a in r["assets"] if a["name"] == f"{NAME}-{r['tag_name']}.zip" and a.get("digest")]
+    if not ready:
+        raise RuntimeError("GitHub lists no published release with a zip and its hash")
+    return max(ready, key=lambda found: _number(found[0][1:]))
 
 
 def _next_patch(version) -> str:
@@ -113,13 +137,12 @@ def _number(version) -> tuple:
 
 
 def set_version(clone, old) -> str:
-    """The candidate's version. A tree that is not newer than the release gets a new number and a dated heading."""
+    """The candidate's version. A tree that is not newer than the release gets a new number; build-release.sh wants a
+    dated heading for it on top of the changelog, which a tree between releases does not have."""
     project = clone / "tools/x4validate/pyproject.toml"
     now = tomllib.loads(project.read_text(encoding="utf-8"))["project"]["version"]
-    if _number(now) > _number(old):
-        return now
-    new = _next_patch(old)
-    for name, line in VERSION_FILES.items():
+    new = now if _number(now) > _number(old) else _next_patch(old)
+    for name, line in VERSION_FILES.items() if new != now else ():
         text = (clone / name).read_bytes().decode("utf-8").replace("\r\n", "\n")
         if text.count(line.format(now)) != 1:
             raise RuntimeError(f"{name} does not state version {now} exactly once")
@@ -128,6 +151,8 @@ def set_version(clone, old) -> str:
     text = changelog.read_bytes().decode("utf-8").replace("\r\n", "\n")
     heading = f"## v{new} \u2014 {time.strftime('%Y-%m-%d')}\n"
     first = re.search(r"^## .*\n", text, re.M)
+    if first[0].startswith(f"## v{new} "):
+        return new
     text = text[:first.start()] + heading + text[first.end() if first[0].strip() == "## Unreleased" else first.start():]
     changelog.write_bytes(text.encode("utf-8"))
     return new
@@ -137,7 +162,8 @@ def candidate(work, commit, old) -> dict:
     clone = work / "candidate"
 
     def git(*args):
-        return run(["git", *args], clone, work / f"git-{args[0]}.log").stdout.strip()
+        own = [f"-c{setting}" for setting in ("commit.gpgsign=false", "tag.gpgsign=false", f"core.hooksPath={work / 'none'}")]
+        return run(["git", *own, *args], clone, work / f"git-{args[0]}.log").stdout.strip()
     source = run(["git", "rev-parse", "--verify", commit + "^{commit}"], ROOT, work / "commit.log").stdout.strip()
     clone.mkdir()
     git("init", "-q")
@@ -176,17 +202,17 @@ class Case:
                     and k not in ("CLAUDE_PROJECT_DIR", "VIRTUAL_ENV", "UV_PROJECT_ENVIRONMENT", "XRCATTOOL", "GH_TOKEN")}
         self.env.update({
             "CLAUDE_CONFIG_DIR": str(self.dir / "claude"), "CODEX_HOME": str(self.dir / "codex"),
-            "TEMP": str(self.dir / "tmp"), "TMP": str(self.dir / "tmp"), "UV_FROZEN": "1", "PYTHONDONTWRITEBYTECODE": "1",
+            "TEMP": str(self.dir / "tmp"), "TMP": str(self.dir / "tmp"), "PYTHONDONTWRITEBYTECODE": "1",
             "MODDING_HARNESS_UPDATES_DIR": str(self.dir / "updates")})
 
     def run(self, label, args, cwd, **kw):
         print(f"  ..    {label}", flush=True)
         return run(args, cwd, self.dir / (label + ".log"), env=self.env, **kw)
 
-    def install(self, label, which, dest, *extra, shell="bash", ok=True):
+    def install(self, label, which, dest, *extra, shell="bash", ok=True, agents="all"):
         """The game and the profile are always named, so that no real folder of this machine can be found instead."""
         options = ["--method", "separate", "--toolkit", dest, "--game", self.game, "--profile", self.profile,
-                   "--agent", "claude,codex", "--no-env", "--yes", *extra]
+                   "--agent", agents, "--no-env", "--yes", *extra]
         if shell == "bash":
             command = [bash(), "./install.sh"]
         else:
@@ -194,6 +220,27 @@ class Case:
             options = [names.get(o, "-" + o[2:].capitalize()) if str(o).startswith("--") else o for o in options]
             command = [shell, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(self.source[which] / "install.ps1")]
         return self.run(label, [*command, *options], self.source[which], ok=ok)
+
+    def like_a_fresh_install(self, dest, agents="all", *, besides=()):
+        """No file missing, left over or old. The four that name the install's own folder are compared without it."""
+        fresh = self.dir.parent / ("fresh-" + agents.replace(",", "-"))
+        if not (fresh / "installed").is_dir():              # made once, by the first case that needs it
+            first = Case(self.dir.parent, fresh.name, self.old, self.new)
+            first.install("install", "new", fresh / "installed", "--reference", fresh / "reference",
+                          "--extensions", first.game / "extensions", agents=agents)
+
+        def content(root, name):
+            raw = (root / name).read_bytes()
+            for form in (root.as_posix(), str(root), str(root).replace("\\", "\\\\")):
+                raw = raw.replace(form.encode(), b"<install>")
+            return raw
+        want, have = tree(fresh / "installed"), tree(dest)
+        ours = {n for n in have if n not in besides and n.split("/")[0] not in besides}
+        need(not set(want) - set(have), "no file of the candidate is missing", sorted(set(want) - set(have))[:20])
+        need(not ours - set(want), "nothing of the old release is left over", sorted(ours - set(want))[:20])
+        old = [n for n in want if n in ours and n != "x4-paths.env" and want[n] != have[n]
+               and content(fresh / "installed", n) != content(dest, n)]
+        need(not old, f"all {len(want)} files are as in a fresh install", old[:20])
 
     def nothing_outside(self):
         need({p.name for p in self.game.rglob("*")} == {"01.cat", "extensions"} and not any(self.profile.iterdir()),
@@ -209,8 +256,9 @@ def tree(root) -> dict:
 def update(case, layout) -> None:
     """In a process of its own (see main): it imports the installed release's updater."""
     old, new, install = case.old, case.new, case.dir / "installed"
+    agents = "claude,codex" if layout == "edited" else "all"        # `all` is what the installer does by default
     case.install("install-release", "old", install, "--reference", case.dir / "reference",
-                 "--extensions", case.game / "extensions")
+                 "--extensions", case.game / "extensions", agents=agents)
     (install / "X4-NOTES.md").write_text("The user's own notes.\n", encoding="utf-8")
     extra = ("agent", "docs", ".github") if layout == "in-place" else ()
     for name in extra:
@@ -288,12 +336,7 @@ def update(case, layout) -> None:
         now = json.loads(settings.read_bytes())
         need(now.get("ownKey") == "kept" and now["hooks"]["PostToolUse"].count(own) == 1, "the user's own key and hook are kept")
 
-    def expected(name):
-        raw = (case.source["new"] / name).read_bytes()
-        return hashlib.sha256(raw.replace(token, filled) if name.startswith(".agents/") else raw).hexdigest()
-    wrong = [n for n, have in tree(install).items()
-             if n not in merged and (case.source["new"] / n).is_file() and have != expected(n)]
-    need({n.split("/")[0] for n in wrong} <= set(extra), "every updated file is the candidate's", wrong[:20])
+    case.like_a_fresh_install(install, agents, besides={"X4-NOTES.md", *extra, *proposed})
     spec = importlib.util.spec_from_file_location("candidate_layout", case.source["new"] / "tools/x4validate/tests/_layout.py")
     sys.modules.setdefault("pytest", type(sys)("pytest"))       # _layout imports it for its skips, unused here
     layout_of = importlib.util.module_from_spec(spec)
@@ -306,10 +349,8 @@ def update(case, layout) -> None:
     need(restored == before, f"the rollback restores all {len(before)} files",
          sorted(n for n in {*restored, *before} if restored.get(n) != before.get(n))[:20])
     need(not layout_of.left_behind(install), "the note is gone after the rollback")
-    case.env["X4_SETUP_KEEP_LOCAL"] = "1"
-    case.run("setup-after-rollback", [bash(), "./setup.sh"], install)
     x4_update.precheck(install, x4_update.policy(install))
-    print("  ok    the restored release passes its own check", flush=True)
+    print("  ok    the restored release passes its own check, with no further step", flush=True)
 
 
 def by_hand(case, shell) -> None:
@@ -342,9 +383,7 @@ def by_hand(case, shell) -> None:
          "it says that no file was copied, and none was")
     done = case.install("upgrade", "new", dest, "--over-existing", shell=shell)
     need(custom.items() <= config().items(), "the custom paths are kept", config())
-    compared = [n for n in top if (dest / n).is_file()]
-    stale = [n for n in compared if (dest / n).read_bytes() != (source / n).read_bytes()]
-    need(len(compared) > 12 and not stale, f"all {len(compared)} top-level toolkit files are the candidate's", stale)
+    case.like_a_fresh_install(dest)
     need("KEPT and the toolkit" not in done.stdout + done.stderr, "no toolkit file is taken for the user's own")
 
     mod = case.dir / "my-mod"
@@ -380,10 +419,13 @@ def clean(case) -> None:
         done = case.run(label, [dest / f"tools/x4validate/.venv/Scripts/{args[0]}.exe", *args[1:]], dest, ok=False, timeout=300)
         said = done.stdout + done.stderr
         need(said.strip() and "Traceback" not in said, f"{' '.join(args)} answers on an empty game (exit {done.returncode})", said[-900:])
-    for agent in ("claude", "codex"):
-        done = case.run("x4doctor-" + agent, [sys.executable, "-B", dest / "scripts/x4doctor.py", "--agent", agent], dest, ok=False)
-        said = done.stdout + done.stderr
-        need(said.strip() and "Traceback" not in said, f"x4doctor --agent {agent} answers (exit {done.returncode})", said[-900:])
+    done = case.run("x4doctor", [sys.executable, "-B", dest / "scripts/x4doctor.py", "--json"], dest, ok=False)
+    rows = {row["id"]: row for row in json.loads(done.stdout)["checks"]}
+    faults = [f"{r['id']}: {r['detail']}" for r in rows.values() if r["status"] == "FAIL"]
+    need(not faults, f"x4doctor finds no fault in {len(rows)} checks", faults)
+    proof = [i for i in rows if i in ("roots.agree", "x4lock", "claude.wiring", "codex.pretooluse") or i.startswith("guards.selftest")]
+    unproven = [f"{i}: {rows[i]['status']} {rows[i]['detail']}" for i in proof if rows[i]["status"] != "OK"]
+    need(len(proof) >= 5 and not unproven, f"the guards are proven to work ({', '.join(proof)})", unproven or proof)
 
 
 def main() -> int:
@@ -398,6 +440,10 @@ def main() -> int:
         ap.error(f"unknown case(s) {sorted(unknown)}; there are {', '.join(CASES)}")
     if os.name != "nt":
         print("REFUSING: this rehearsal needs Windows", file=sys.stderr)
+        return 2
+    if "WindowsApps" in sys.executable or "WindowsApps" in str(getattr(sys, "_base_executable", "")):
+        print("REFUSING: run this with a Python from python.org or uv. The Microsoft Store's Python cannot be started again "
+              "under an empty home folder, so the guards would go untested", file=sys.stderr)
         return 2
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     work = args.work.resolve()
@@ -416,7 +462,7 @@ def main() -> int:
         work.mkdir(parents=True)
         old = published(work, args.tag)
         new = candidate(work, args.commit, old["version"])
-    except (OSError, RuntimeError, Failed, StopIteration, ValueError):
+    except Exception:       # whatever it is, no case has run: exit 2, not "a case failed"
         traceback.print_exc()
         print("REFUSING: the rehearsal could not be prepared", file=sys.stderr)
         return 2

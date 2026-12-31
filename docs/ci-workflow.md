@@ -28,11 +28,13 @@ are preserved. CI does not certify the installed game-dependent gates.
 
 ## Update rehearsal
 
-`scripts/rehearse-update.py` does what users will do with the next release. The
+`scripts/rehearse-update.py` tries the next release the ways users get it. The
 published release updates itself to the commit under test and rolls back, the
 commit's installer runs over that release under bash, PowerShell 7 and Windows
-PowerShell 5.1, and a first install starts every console tool. It finds the
-published release on GitHub and checks its hash, so no version is written down.
+PowerShell 5.1, and a first install starts every console tool. Every updated
+file is compared with a fresh install. It finds the published release on GitHub
+and checks its hash, so no version is written down. Its docstring lists what it
+does not cover.
 
 Run one case locally with
 `python scripts/rehearse-update.py --work <new folder> update-separate`.
