@@ -96,7 +96,7 @@ class CancellableSleep:
 
     Before the launch it also gives up when the first copy is gone: nobody waits for that game any more. While the game
     is starting it waits until the game is recorded, because an interrupt there would leave it without an owner. Once
-    the close has begun it never interrupts."""
+    the close has begun it never interrupts, but a longer hold still counts: `close` looks at `hold_s` again."""
 
     def __init__(self, store, name, sleep):
         self._store, self._name, self._sleep = store, name, sleep
@@ -114,7 +114,8 @@ class CancellableSleep:
 
     def _cancel_asked(self) -> bool:
         try:
-            self.hold_s = float(_cancel_file(self._store.folder, self._name).read_text(encoding="ascii"))
+            asked = float(_cancel_file(self._store.folder, self._name).read_text(encoding="ascii"))
+            self.hold_s = max(self.hold_s, asked)       # a later request never shortens an earlier one
         except FileNotFoundError:
             return False  # silent-ok: no cancel was asked for
         except (OSError, ValueError):
@@ -132,6 +133,7 @@ class CancellableSleep:
 
     def _check(self) -> None:
         if self._raised:
+            self._cancel_asked()        # only for its hold
             return
         try:
             state = self._store.read()
@@ -139,7 +141,7 @@ class CancellableSleep:
             return  # silent-ok: asked again at the next sleep; the commands themselves report a bad record
         if state is not None and state.private_desktop == self._name:
             self._launched = True
-            wanted = state.phase == "running" and self._cancel_asked()
+            wanted = self._cancel_asked() and state.phase == "running"
         else:
             wanted = not self._launched and self.cancelled_before_launch()
         if wanted:
@@ -152,15 +154,15 @@ def _start(desktop, arguments, output):
     """The second copy, told by its environment which desktop it must be on."""
     wanted = {ENV: desktop.name, PARENT_ENV: str(os.getpid())}
     before = {key: os.environ.get(key) for key in wanted}  # env-ok: put back below
-    os.environ.update(wanted)
+    os.environ.update(wanted)  # env-ok: handed to the second copy
     try:
         return desktop.start([sys.executable, *SECOND_COPY, *arguments], os.getcwd(), output=output)[0]
     finally:
         for key, value in before.items():
             if value is None:
-                os.environ.pop(key, None)
+                os.environ.pop(key, None)  # env-ok: as it was before
             else:
-                os.environ[key] = value
+                os.environ[key] = value  # env-ok: as it was before
 
 
 _STILL_THERE = "a run may still be going out of sight: `x4run status` shows it and `x4run stop` closes its game"

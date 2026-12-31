@@ -233,6 +233,19 @@ def test_no_terminate_call_is_made_while_the_grace_period_runs(tmp_path):
     assert max(seen_reads_before_kill) >= 40
 
 
+def test_a_hold_asked_for_while_waiting_moves_the_terminate(tmp_path):
+    """`x4run stop --hold` reaches a hidden run that is already closing: its `sleep` then carries the longer hold."""
+    fake, store, state = _world(tmp_path, REC)
+    close_t, kill_t = _record_time(fake, "on_close"), _record_time(fake, "on_terminate")
+
+    def sleep(seconds):
+        fake.sleep(seconds)
+        if close_t and fake.now > close_t[0] + 10:
+            sleep.hold_s = 100.0
+    X.close(state, store, run=fake.run, sleep=sleep, clock=fake.clock, grace_s=20, kill_wait_s=4)
+    assert 120 <= kill_t[0] - close_t[0] < 140
+
+
 def test_hold_s_extends_the_grace_period(tmp_path):
     fake, store, state = _world(tmp_path, REC)
     close_t = _record_time(fake, "on_close")

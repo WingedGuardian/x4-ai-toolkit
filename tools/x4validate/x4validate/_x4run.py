@@ -1188,7 +1188,13 @@ def _close_locked(state, store, run, sleep, clock, grace_s, kill_wait_s, hold_s)
     note(f"window-close request for pid {rec.pid} " + (f"failed: {problem}" if problem else "sent"))
     watch = ExitWatch(rec)
     terminate_problem = None
-    if _wait_for_exit(watch, read, sleep, clock, clock() + grace_s + hold_s):
+    asked = clock()
+    while not (ended := _wait_for_exit(watch, read, sleep, clock, asked + grace_s + hold_s)):
+        longer = getattr(sleep, "hold_s", 0.0)      # `x4run stop --hold` may reach a hidden run that is already closing
+        if longer <= hold_s:
+            break
+        hold_s = longer
+    if ended:
         note(f"the recorded process ended within the grace period ({grace_s + hold_s:g} s)")
         method = "window-close"
     else:

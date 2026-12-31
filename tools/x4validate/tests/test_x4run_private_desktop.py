@@ -215,6 +215,22 @@ def test_a_cancel_after_the_close_does_not_interrupt_the_clean_up(tmp_path, monk
 
 
 @windows_only
+@pytest.mark.parametrize("first", [None, 600, 0])
+def test_a_hold_asked_for_during_the_close_still_counts(tmp_path, monkeypatch, first):
+    monkeypatch.setenv(D.PARENT_ENV, str(os.getpid()))
+    states = [_state("running", "X4Run_a")]
+    sleep = D.CancellableSleep(SimpleNamespace(folder=tmp_path, read=lambda: states[0]), "X4Run_a", lambda s: None)
+    if first is not None:
+        D.request_cancel(tmp_path, "X4Run_a", first)
+        with pytest.raises(KeyboardInterrupt):
+            sleep(1)
+    states[0] = _state("closing", "X4Run_a")
+    D.request_cancel(tmp_path, "X4Run_a", 300)
+    sleep(1)
+    assert sleep.hold_s == max(first or 0, 300)     # a later request never shortens an earlier one
+
+
+@windows_only
 def test_another_runs_record_does_not_hold_up_a_cancel_in_the_queue(tmp_path, monkeypatch):
     monkeypatch.setenv(D.PARENT_ENV, str(os.getpid()))
     store = SimpleNamespace(folder=tmp_path, read=lambda: _state("closing", "X4Run_other"))
@@ -489,6 +505,31 @@ def test_stop_passes_on_what_the_run_found_out_about_the_saves(commands, saves, 
     commands.on_wait = on_wait
     assert commands.go("stop", record=state) == (code, [])
     assert f"save comparison: {saves or 'unknown'}" in " ".join(commands.said)
+
+
+def test_a_save_result_that_was_cut_short_reads_as_unknown(tmp_path):
+    from x4validate import _x4runsaves
+    run_id = "1" * 32
+    path = _x4runsaves.receipt_path(tmp_path, run_id).with_suffix(".status")
+    path.parent.mkdir()
+    path.write_text("cha", encoding="ascii")
+    assert _x4runsaves.recorded_status(tmp_path, run_id) == "unknown"
+    _x4runsaves.record_status(tmp_path, run_id, "changed")
+    assert _x4runsaves.recorded_status(tmp_path, run_id) == "changed"
+    assert [p.name for p in path.parent.iterdir()] == [path.name]       # nothing half-written stays behind
+
+
+def test_a_save_result_that_cannot_be_written_whole_replaces_nothing(tmp_path, monkeypatch):
+    from x4validate import _x4runsaves
+    run_id = "1" * 32
+    _x4runsaves.receipt_path(tmp_path, run_id).parent.mkdir()
+
+    def short(self, text, **kw):
+        self.write_bytes(text[:3].encode())
+        raise OSError("disk full")
+    monkeypatch.setattr(_x4runsaves.Path, "write_text", short)
+    _x4runsaves.record_status(tmp_path, run_id, "changed")
+    assert not _x4runsaves.receipt_path(tmp_path, run_id).with_suffix(".status").exists()
 
 
 def test_stop_reads_the_record_again_when_the_run_died_while_starting(commands):
