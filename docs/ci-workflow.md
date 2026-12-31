@@ -9,8 +9,8 @@ blocked while full testing is deferred; green fast checks are not full
 qualification.
 
 Mark the PR ready to request the full jobs: `tests` on Windows and Linux, the
-cold-clone and cold-archive verifications, the installed-copy suite and the
-eight hook mutation shards. Further code updates
+cold-clone and cold-archive verifications, the installed-copy suite, the
+eight hook mutation shards and the update rehearsal. Further code updates
 require fresh qualification. Default-branch pushes and manual dispatch retain
 full testing. The historical `ci/**` push procedure is replaced by a draft/ready
 PR or manual dispatch; do not dispatch a duplicate of the same PR run.
@@ -18,13 +18,26 @@ PR or manual dispatch; do not dispatch a duplicate of the same PR run.
 Each repository has an independent full-run queue that retains started requests.
 X4 retains its Windows/Linux `tests` matrix and the four jobs split out of it,
 including every original check and platform refusal; the full gate requires all
-five. Fast draft checks remain independent of the full-run queue.
+five and the update rehearsal. Fast draft checks remain independent of the full-run queue.
 
 Retry failed jobs on the same revision while retaining original failures and
 passing legs. Reports bind the source head and tested merge candidate and show
 queue time separately from execution time. Missing or skipped required jobs
 cannot qualify a ready PR. Mutation gates, skip ceilings and failure thresholds
 are preserved. CI does not certify the installed game-dependent gates.
+
+## Update rehearsal
+
+`scripts/rehearse-update.py` does what users will do with the next release. The
+published release updates itself to the commit under test and rolls back, the
+commit's installer runs over that release under bash, PowerShell 7 and Windows
+PowerShell 5.1, and a first install starts every console tool. It finds the
+published release on GitHub and checks its hash, so no version is written down.
+
+Run one case locally with
+`python scripts/rehearse-update.py --work <new folder> update-separate`.
+`--from v4.3.2` starts from an older release: do that before a release for every
+version that many users still have.
 
 ## Maintainer pre-push checks
 
