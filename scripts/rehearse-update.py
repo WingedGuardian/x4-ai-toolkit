@@ -243,15 +243,16 @@ class Case:
         old = [n for n in want if n in ours and n not in lists and want[n] != have[n]
                and content(fresh / "installed", n) != content(dest, n)]
         need(not old, f"all {len(want)} files are as in a fresh install", old[:20])
-        self.healthy(dest)
+        self.healthy(dest, agents)
 
-    def healthy(self, dest) -> None:
+    def healthy(self, dest, agents="all") -> None:
         done = self.run("x4doctor", [sys.executable, "-B", dest / "scripts/x4doctor.py", "--json"], dest, ok=False)
         rows = {row["id"]: row for row in json.loads(done.stdout)["checks"]}
         faults = [f"{r['id']}: {r['detail']}" for r in rows.values() if r["status"] == "FAIL"]
         need(not faults, f"x4doctor finds no fault in {len(rows)} checks", faults)
         proof = [i for i in rows if i in ("roots.agree", "x4lock", "claude.wiring", "codex.pretooluse", "opencode.config")
                  or i.startswith("guards.selftest")]
+        proof = [i for i in proof if agents == "all" or rows[i]["target"] in ("all", *agents.split(","))]
         unproven = [f"{i}: {rows[i]['status']} {rows[i]['detail']}" for i in proof if rows[i]["status"] != "OK"]
         need(len(proof) >= 5 and not unproven, f"the guards are proven to work ({', '.join(proof)})", unproven or proof)
 
