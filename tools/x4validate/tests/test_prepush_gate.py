@@ -513,6 +513,7 @@ def test_a_record_is_written_only_after_every_step(recording, monkeypatch):
 _NAMED_NOT_READ = {
     "bin/unpack-reference.sh": "deny message text and comments",
     "bin/xrcat": "deny message text",
+    "docs/agent-mailbox.md": "comments in session-canary.sh and mailbox-wake.sh",
     "scripts/fuzz-guard.py": "comments (how a rule was found)",
     "scripts/x4refguard.py": "command strings the guard classifies; hook_facts matches the NAME",
     "tools/basex": "comment",

@@ -404,3 +404,48 @@ def test_msys_drive_path_is_the_windows_path(sandbox):
     msys = "/" + p[0].lower() + p[2:] + "/reference/libraries/wares.xml"
     patch = f"*** Begin Patch\n*** Update File: {msys}\n@@\n-ref\n+x\n*** End Patch"
     assert run(env, native("apply_patch_update", tk, command=patch))[0] == "deny"
+
+
+def test_unread_agent_mail_rides_an_allowed_call_and_never_a_refusal(sandbox):
+    """Codex gets no prompt hook from the toolkit (a new hook needs every user's approval in /hooks), so the shared
+    core's agent-mailbox line rides the answer to an allowed call; a refusal's text stays the rule's alone."""
+    import os
+    tmp, tk, env = sandbox
+    sys.path.insert(0, str(REPO / "tools"))
+    from modding_harness import mailbox
+    box = mailbox.Mailbox(tmp / "mailbox")
+    # This test process is an ancestor of the adapter, as codex.exe is in real use: the host-process match.
+    me = box.join("codex-x4", "codex", str(tk), host_process=mailbox.process_identity(os.getpid()))
+    other = box.join("claude-x4", "claude", str(tk))
+    env = dict(env, MODDING_HARNESS_MAILBOX_DIR=str(tmp / "mailbox"))
+    try:
+        assert run(env, native("bash_powershell", tmp, command="echo hello"), shell="bash") == ("allow", None)
+        other.send("codex-x4", "the catalog rebuild finished")
+        d, ctx = run(env, native("bash_powershell", tmp, command="echo hello"), shell="bash")
+        assert d == "advise" and "MAILBOX: 1 unread message for you (codex-x4) from claude-x4" in ctx, (d, ctx)
+        patch = "*** Begin Patch\n*** Add File: reference/libraries/new.xml\n+x\n*** End Patch"
+        d, reason = run(env, native("apply_patch_update", tk, command=patch))
+        assert d == "deny" and "MAILBOX" not in reason, (d, reason)
+    finally:
+        me.close()
+        other.close()
+
+
+def test_the_mail_note_comes_before_a_guard_s_own_advice(sandbox):
+    """Codex cuts an oversized context, so the note goes first and a long warning cannot push it out."""
+    import os
+    tmp, tk, env = sandbox
+    sys.path.insert(0, str(REPO / "tools"))
+    from modding_harness import mailbox
+    box = mailbox.Mailbox(tmp / "mailbox")
+    me = box.join("codex-x4", "codex", str(tk), host_process=mailbox.process_identity(os.getpid()))
+    other = box.join("claude-x4", "claude", str(tk))
+    env = dict(env, MODDING_HARNESS_MAILBOX_DIR=str(tmp / "mailbox"))
+    try:
+        other.send("codex-x4", "hi")
+        patch = "*** Begin Patch\n*** Update File: dev/mymod/content.xml\n@@\n-a\n+b\n*** End Patch"
+        d, ctx = run(env, native("apply_patch_update", tk, command=patch))
+        assert d == "advise" and ctx.startswith("MAILBOX: 1 unread") and len(ctx) > len(ctx.split("\n\n")[0]), ctx
+    finally:
+        me.close()
+        other.close()

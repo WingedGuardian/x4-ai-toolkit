@@ -1,6 +1,6 @@
 """Take a turn in the launch queue before x4run starts X4.
 
-The queue program ships with the toolkit (tools/shared_claims.py), so every machine has a queue and no launch skips
+The queue program ships with the toolkit (the shared core's shared_claims.py), so every machine has a queue and no launch skips
 it. A machine whose toolkits share one queue names it in a setting or a pin, and that one wins."""
 from __future__ import annotations
 
@@ -16,8 +16,9 @@ from ._livepersistence import _route
 PROVIDER_ENV = "X4RUN_SHARED_CLAIMS"
 OWNER_ENV = "X4RUN_SHARED_OWNER"
 SLOTS = ("active_shared_config_owner", "active_live_test_owner")
-#: The queue program of this toolkit, the same file the Skyrim toolkit ships.
-SHIPPED = Path(__file__).resolve().parents[2] / "shared_claims.py"
+#: The queue program of this toolkit: the shared core's, which the Skyrim toolkit runs too. tools/shared_claims.py is
+#: its entry point for people and other programs.
+SHIPPED = Path(__file__).resolve().parents[2] / "modding_harness" / "shared_claims.py"
 #: Its ledger when nothing else is named: one per user, beside the pin that would name another. The Skyrim toolkit
 #: from 4.7 on looks in the same place, so the two then share one queue without any setup.
 LEDGER_FILE = "shared-claims.json"

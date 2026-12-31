@@ -339,6 +339,13 @@ measured versus unmeasured.
 The `/name` form is Claude Code's. The same skills are installed for Codex and generic agents
 in `.agents/skills/` and for OpenCode in `.opencode/skills/`; ask for one by name.
 
+### Messages between agent sessions
+
+Claude Code and Codex sessions on the same computer can work together: "ask the Codex session which option it prefers".
+Setup adds the `agent-mailbox` MCP server for it. A message arrives by itself, also in an idle session, which acts on it
+and answers. It is never your approval for anything. How it arrives, limits and removal:
+[docs/agent-mailbox.md](docs/agent-mailbox.md).
+
 ### Safety, built in
 - **Command + file guards** (as Claude Code runs them; Codex and OpenCode reach the same guards
   through an adapter, see the agent table above) — block writes to `reference\` and direct `.cat`/`.dat` edits; confirm non-save profile changes. Recognized mutations of one or two saves first get permanent verified preservation; bulk save access needs bound human approval. A mod manifest is ADVISED rather than confirmed

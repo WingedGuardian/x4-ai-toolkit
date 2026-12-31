@@ -8,6 +8,9 @@ ROOT="${CLAUDE_PROJECT_DIR:-$(pwd)}"
 # tests and for a user who only wants the config; the installers do not pass it.
 _I_CONFIG_ONLY=0
 [ "${1:-}" = "--config-only" ] && _I_CONFIG_ONLY=1
+# --mailbox-only: register the agent mailbox (below) and stop. For tests, and to redo that one step.
+_I_MAILBOX_ONLY=0
+[ "${1:-}" = "--mailbox-only" ] && _I_MAILBOX_ONLY=1
 # --save-lock is refused with a note (section 6); --no-save-lock is accepted and does nothing.
 _I_SAVE_LOCK=""
 for _a in "$@"; do
@@ -50,6 +53,33 @@ _i_seed_config() {
     fi
   else warn "no x4-paths.env.example to copy"; fi
 }
+# Messages between agent sessions (docs/agent-mailbox.md): one MCP server from the shared core, added for the agent
+# folders this toolkit folder has. tools/agent-mailbox.py does the writing and refuses an entry it did not write;
+# `--unless-removed` keeps the server out for an agent the user removed it from. A refusal is a warning: the rest of
+# the toolkit works without the mailbox, so it must not turn setup into INCOMPLETE.
+_i_agent_mailbox() {
+  local hosts="" py="" c out rc
+  [ -d "$ROOT/.claude" ] && hosts="claude"
+  # Codex runs an MCP server's tools without asking, so it gets the server only beside the toolkit's Codex hooks.
+  [ -f "$ROOT/.codex/hooks.json" ] && hosts="${hosts:+$hosts,}codex"
+  if [ -z "$hosts" ]; then ok "agent mailbox: no Claude Code or Codex folder here, nothing to register"; return 0; fi
+  if [ ! -f "$ROOT/tools/agent-mailbox.py" ]; then warn "agent mailbox: tools/agent-mailbox.py is missing, not set up"; return 0; fi
+  # The hooks' own order (x4_resolve_python): X4_PYTHON alone when it is set, else the first of these on PATH.
+  if [ -n "${X4_PYTHON:-}" ]; then command -v "$X4_PYTHON" >/dev/null 2>&1 && py="$X4_PYTHON"
+  else for c in python python3 py; do command -v "$c" >/dev/null 2>&1 && { py="$c"; break; }; done; fi
+  if [ -z "$py" ]; then warn "agent mailbox: no Python to run tools/agent-mailbox.py, not set up"; return 0; fi
+  out="$("$py" -B "$ROOT/tools/agent-mailbox.py" setup --unless-removed --hosts "$hosts" 2>&1 </dev/null)"; rc=$?
+  [ -n "$out" ] && printf '%s\n' "$out" | sed 's/^/     /'
+  if [ "$rc" = 0 ]; then
+    ok "agent mailbox: sessions on this PC can message each other (take it out: python tools/agent-mailbox.py remove)"
+  else
+    warn "agent mailbox: not set up for every agent (exit $rc, above); see docs/agent-mailbox.md"
+  fi
+}
+if [ "$_I_MAILBOX_ONLY" = 1 ]; then
+  _i_agent_mailbox
+  exit 0
+fi
 if [ "$_I_CONFIG_ONLY" = 1 ]; then
   _i_seed_config
   [ -z "$MISSING" ] || { echo "setup --config-only FAILED:$MISSING"; exit 1; }
@@ -215,7 +245,12 @@ else
   echo "       export X4_NEXUS_KEY=\"<your-key>\"        (add to your shell rc, or to x4-paths.env)"
 fi
 
-# --- 6. Save locks: cannot be turned on in this version (user ruling 2026-11-04) ----
+# --- 6. Messages between agent sessions -------------------------------------
+echo
+echo "6) Messages between agent sessions (docs/agent-mailbox.md):"
+_i_agent_mailbox
+
+# --- 7. Save locks: cannot be turned on in this version (user ruling 2026-11-04) ----
 # A lock binds X4 too, and a player must be able to save over a save. Someone holding locks from a pre-release
 # build is told how to lift them.
 echo

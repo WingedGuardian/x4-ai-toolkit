@@ -333,7 +333,7 @@ GUARD_PATHS = (".claude/", ".codex/", ".opencode/", "agent/", "scripts/verify-ho
                "scripts/gitbash.py", "scripts/prepush-gate.py", "scripts/x4canary.py", "scripts/x4deploydrift.py",
                "scripts/x4lock.py", "scripts/x4conformance.py", "tools/modding_harness/",
                "tools/modding-harness.lock.json", "tools/x4_harness/", "tools/agent-harness.py",
-               "tools/x4validate/scripts/next-blind-spot-id.py")
+               "tools/agent-mailbox.py", "tools/x4validate/scripts/next-blind-spot-id.py")
 
 #: A change to one of these since a record means the suite runs on other packages: never reuse across it.
 DEPENDENCY_FILES = ("uv.lock", "pyproject.toml")

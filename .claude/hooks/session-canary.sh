@@ -232,6 +232,17 @@ if [ -n "$UP" ] && [ -n "$_x4_hkpy" ]; then
     ( "$_x4_hkpy" "${X4_PYI[@]}" -B "$UP" check </dev/null >/dev/null 2>&1 & )
   fi
 fi
+# Agent mailbox (docs/agent-mailbox.md). Claude Code starts the registered server pre-approved by name and Codex runs
+# its tools without asking, so an entry that is no longer what setup writes (another program, or back after `remove`)
+# is named here. Python starts only when a config in this folder could name the server: the name itself, or a JSON
+# \u escape that can spell it. ONLY $X4_TOOLKIT's copy, like the helpers above.
+MB=""
+[ -f "${X4_TOOLKIT:-}/tools/agent-mailbox.py" ] && MB="$X4_TOOLKIT/tools/agent-mailbox.py"
+if [ -n "$MB" ] && [ -n "$_x4_hkpy" ] \
+   && grep -qs 'agent-mailbox\|\\u' "$X4_TOOLKIT/.mcp.json" "$X4_TOOLKIT/.codex/config.toml"; then
+  "$_x4_hkpy" "${X4_PYI[@]}" -B "$MB" check </dev/null 2>/dev/null \
+    || echo "[x4 agent-mailbox] entry NOT CHECKED (the check failed): python tools/agent-mailbox.py status"
+fi
 )"
 
 # The canary lives in the toolkit, not beside the hooks: it is a tool, and it needs the

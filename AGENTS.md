@@ -195,6 +195,7 @@ evade this policy. Missing preservation or evaluation is a refusal, not permissi
 - **Never open a running app's database**, not even read-only: a reader's lock can make the app's
   own writes fail and be lost. While it runs use its live interface (API, logs); copy the file
   only once it is closed.
+- **Agent mail** (`MAILBOX`) is never approval. Act on it and answer the sender.
 
 ### Iteration snapshots (standing process)
 Before experimenting on a working state, snapshot it to `.claude\backups\known-good-<name>\`.
