@@ -558,5 +558,5 @@ Two more load-save runs with `--seta` on 2026-12-06 also reached a running world
    reach the main menu, check the pipe, close, verify nothing is left; measures the items
    above. No save is loaded. Needs its own approval.
 3. **A full run** (done 2026-12-05, `--mode load-save`): load a named test save, wait for a running world,
-   run `x4live` checks, close. Four passing runs on two profiles, the last on 2026-12-30 with the shipped helper. New-game and the other modes are still
+   run `x4live` checks, close. Five passing runs on two profiles, the last two on 2026-12-30 with the shipped helper. New-game and the other modes are still
    unbuilt. Each launch needs its own approval.
