@@ -353,7 +353,7 @@ def update(case, layout) -> None:
     # An update leaves the agent mailbox out, because a rollback could not remove it; a user then adds it like this.
     need(not (install / ".mcp.json").exists(), "the update registers no program that a rollback would leave behind")
     plain = tree(install)
-    case.run("mailbox-setup", [bash(), "setup.sh", "--mailbox-only"], install)
+    case.run("mailbox-setup", [bash(), "-c", "python tools/agent-mailbox.py setup"], install)     # what a session is told
     case.like_a_fresh_install(install, agents, besides={"X4-NOTES.md", *extra, *proposed})
     case.run("mailbox-remove", [sys.executable, "-B", "tools/agent-mailbox.py", "remove"], install)
     need(tree(install) == plain, "taking the mailbox out again restores every file")

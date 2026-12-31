@@ -874,7 +874,7 @@ def handle(event: str, raw: bytes) -> str:
     if verdict["decision"] in ("allow", "advise") and left > MAIL_NOTE_S:
         try:                                        # a slow mailbox must not run into the wrapper's kill, a refusal
             note = _bounded_call(lambda: mail_note(raw), MAIL_NOTE_S)
-        except TimeoutError:
+        except BaseException:                       # noqa: BLE001 -- information only: never turns into a refusal
             note = ""                               # silent-ok: the mail stays unread and shows with a later call
         if note:
             told = verdict.get("context") or verdict.get("reason")

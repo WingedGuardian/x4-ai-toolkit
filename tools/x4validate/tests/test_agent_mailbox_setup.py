@@ -30,6 +30,9 @@ class _ToolkitFolder(unittest.TestCase):
         self.addCleanup(self._tmp.cleanup)
         self.root = Path(self._tmp.name) / "toolkit"
         self.root.mkdir()
+        for mark in (".claude/settings.json", ".codex/hooks.json"):         # both agents are set up here
+            (self.root / mark).parent.mkdir()
+            (self.root / mark).write_text("{}", encoding="utf-8")
         self.tool = load(self.root)
         self.tool.server = lambda root=None, python=None: ("PY", ["-B", "srv.py", "serve", "--label", "x4",
                                                                     "--project", self.root.as_posix()])
@@ -55,6 +58,21 @@ class Registration(_ToolkitFolder):
         servers = json.loads((self.root / ".mcp.json").read_text(encoding="utf-8"))["mcpServers"]
         self.assertEqual(servers["agent-mailbox"]["args"][3:5], ["--label", "x4"])
         self.assertIn("[mcp_servers.agent-mailbox]", (self.root / ".codex/config.toml").read_text(encoding="utf-8"))
+
+    def test_setup_adds_only_the_agents_this_folder_is_set_up_for(self):
+        """Codex runs a server's tools without asking: it gets none where the toolkit's Codex hooks are missing."""
+        (self.root / ".codex/hooks.json").unlink()
+        self.assertEqual(self.run_tool("setup"), 0)
+        self.assertTrue((self.root / ".mcp.json").is_file())
+        self.assertFalse((self.root / ".codex/config.toml").exists())
+
+    def test_setup_in_a_folder_without_an_agent_says_so(self):
+        for mark in (".claude/settings.json", ".codex/hooks.json"):
+            (self.root / mark).unlink()
+            (self.root / mark).parent.rmdir()
+        self.assertEqual(self.run_tool("setup"), 1)
+        self.assertIn("nothing to do", self.out)
+        self.assertEqual(self.files(), {})
 
     def test_setup_twice_changes_nothing(self):
         self.run_tool("setup")
@@ -183,6 +201,14 @@ class SessionStartCheck(_ToolkitFolder):
         self.run_tool("setup")
         self.tool.server = lambda root=None, python=None: ("C:/another/python.exe", args)
         self.assertEqual(self.tool.drift(), "")
+
+    def test_status_agrees_with_the_session_start_about_another_python(self):
+        args = ["-B", "srv.py"]
+        self.tool.server = lambda root=None, python=None: (Path(sys.executable).as_posix(), args)
+        self.run_tool("setup")
+        self.tool.server = lambda root=None, python=None: ("C:/another/python.exe", args)
+        self.run_tool("status")
+        self.assertIn("claude: ok", self.out)
 
     def test_an_entry_whose_python_is_gone_is_named(self):
         self.tool.server = lambda root=None, python=None: ("C:/no such/python.exe", ["-B", "srv.py"])

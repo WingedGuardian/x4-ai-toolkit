@@ -92,13 +92,13 @@ finds: Claude Code where `.claude` exists, and Codex only where the toolkit's re
 place, because Codex runs an MCP server's tools without asking. To do it by hand:
 
 ```bash
-python tools/agent-mailbox.py setup      # add the server for Claude Code and Codex
+python tools/agent-mailbox.py setup      # add the server for the agents set up here
 python tools/agent-mailbox.py status     # is it registered; who has joined
 python tools/agent-mailbox.py remove     # take it out again; later setup runs leave it out
 ```
 
-**After an update** from a release without the mailbox, it is not added by itself: a rollback to that release could not
-take it out again. The next session start says that it is available; `python tools/agent-mailbox.py setup` adds it. Before
+**After "update the toolkit"** from a release without the mailbox, it is not added by itself: a rollback to that release
+could not take it out again. The next session start says that it is available; `python tools/agent-mailbox.py setup` adds it. Before
 you go back to version 4.4.1 or older yourself, run `python tools/agent-mailbox.py remove`.
 
 After `remove`, setup (and every toolkit update, which runs setup) leaves the server out for that agent until you
@@ -106,7 +106,7 @@ run `python tools/agent-mailbox.py setup` yourself. The entry starts the server 
 and resolves, otherwise with the Python that ran the tool.
 
 Each session start checks the `agent-mailbox` entry in this folder's `.mcp.json` and `.codex/config.toml`, whoever
-wrote it, against what setup would write, and says so when one differs or is back after `remove`: Claude Code and
+wrote it, against what setup writes, and says so when one differs or is back after `remove`: Claude Code and
 Codex run the program an entry names with the server's tools approved. A server of that name in your user-level
 settings is not checked: Claude Code's `~/.claude.json` (where a local entry for this folder overrides `.mcp.json`)
 and Codex's `~/.codex/config.toml`. If the session start says the entry could not be checked,

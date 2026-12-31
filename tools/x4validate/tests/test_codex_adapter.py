@@ -501,3 +501,9 @@ def test_mail_of_another_conversation_is_not_shown(sandbox):
     finally:
         me.close()
         other.close()
+
+
+def test_a_mail_note_that_fails_never_refuses_the_call(monkeypatch, sandbox):
+    def fails():
+        raise SystemExit(3)
+    assert _allowed_call(monkeypatch, sandbox, fails, "own advice")[1] == "own advice"

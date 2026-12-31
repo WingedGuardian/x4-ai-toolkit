@@ -252,7 +252,7 @@ echo "6) Messages between agent sessions:"
 if [ "${X4_SETUP_KEEP_LOCAL:-0}" = 1 ]; then
   # A guarded update. It can be rolled back to a release without the mailbox, which could not take the entries out
   # again: they would name a program that is gone. The session start says that it can be added.
-  ok "agent mailbox: an update changes nothing here (add it: python tools/agent-mailbox.py setup)"
+  ok "agent mailbox: an update changes nothing here (python tools/agent-mailbox.py status; add it: ... setup)"
 else
   _i_agent_mailbox
 fi

@@ -242,9 +242,11 @@ if [ -n "$MB" ] && [ -n "$_x4_hkpy" ] \
    && grep -qs 'agent-mailbox\|\\u' "$X4_TOOLKIT/.mcp.json" "$X4_TOOLKIT/.codex/config.toml"; then
   "$_x4_hkpy" "${X4_PYI[@]}" -B "$MB" check </dev/null 2>/dev/null \
     || echo "[x4 agent-mailbox] entry NOT CHECKED (the check failed): python tools/agent-mailbox.py status"
-elif [ -n "$MB" ] && [ -f "$X4_TOOLKIT/BUILD-INFO" ] && [ ! -d "$X4_TOOLKIT/.modding-agent-harness/agent-mailbox" ]; then
-  # An installed release that never had it: an update does not add it (setup.sh, section 6). Gone after setup or remove.
-  echo "[x4 agent-mailbox] available, not set up: agent sessions on this PC can message each other. Tell the user once. Add: python tools/agent-mailbox.py setup. Never offer it again: ... remove"
+elif [ -n "$MB" ] && [ "$HOOK_DIR/../../BUILD-INFO" -ef "$X4_TOOLKIT/BUILD-INFO" ] \
+     && [ ! -d "$X4_TOOLKIT/.modding-agent-harness/agent-mailbox" ]; then
+  # An installed release that never had it: a guarded update does not add it (setup.sh, section 6). Only in the
+  # toolkit's own folder, the one setup registers it for.
+  echo "[x4 agent-mailbox] available, not set up: agent sessions on this PC can message each other. Ask the user whether to add it (python tools/agent-mailbox.py setup) or not to be told again (python tools/agent-mailbox.py remove)."
 fi
 )"
 

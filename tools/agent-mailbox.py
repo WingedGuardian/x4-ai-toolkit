@@ -78,6 +78,20 @@ def _registered(host: str):
     return command, cmd_args
 
 
+def _check(host: str, command: str, cmd_args: list) -> str:
+    """mcp_registration.check, with the interpreter setup recorded while that one still exists."""
+    wrote = _registered(host)
+    if wrote and wrote[1] == cmd_args and Path(wrote[0]).is_file():
+        command = wrote[0]
+    return mcp_registration.check(ROOT, host, NAME, command, cmd_args, STATE)
+
+
+def _set_up_here(root: Path) -> list:
+    """The hosts this folder is set up for. Codex runs an MCP server's tools without asking, so it gets the server only
+    beside the toolkit's Codex hooks (setup.sh keeps the same rule)."""
+    return [host for host, mark in (("claude", ".claude"), ("codex", ".codex/hooks.json")) if (root / mark).exists()]
+
+
 def _hosts_with_an_entry(root: Path) -> list:
     """The hosts whose config in this folder names the server, whoever wrote it. .mcp.json is parsed, so a JSON
     escape such as `agent\\u002dmailbox` counts; a file that does not parse counts when its bytes could name the
@@ -115,9 +129,7 @@ def drift() -> str:
         command, cmd_args = server()
         bad = []
         for host in hosts:
-            wrote = _registered(host)
-            python = wrote[0] if wrote and wrote[1] == cmd_args and Path(wrote[0]).is_file() else command
-            state = mcp_registration.check(ROOT, host, NAME, python, cmd_args, STATE)
+            state = _check(host, command, cmd_args)
             if (STATE / REMOVED.format(host)).exists() and state != "missing":
                 bad.append(host + " back after remove")
             elif state in ("outdated", "different"):
@@ -139,7 +151,8 @@ def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("command", choices=("setup", "status", "remove", "check", "wake"))
     parser.add_argument("state", nargs="?", choices=("on", "off", "status"), help="for `wake`")
-    parser.add_argument("--hosts", default="claude,codex", help="comma-separated: claude, codex")
+    parser.add_argument("--hosts", default="", help="comma-separated: claude, codex (default: for setup the ones "
+                                                    "this folder is set up for, else both)")
     parser.add_argument("--unless-removed", action="store_true",
                         help="setup only: skip each host `remove` took the server out of (setup.sh uses this)")
     args = parser.parse_args(argv)
@@ -166,6 +179,11 @@ def main(argv=None) -> int:
             print("[x4 agent-mailbox] " + line)
         return 0
     hosts = [h.strip() for h in args.hosts.split(",") if h.strip()]
+    if not hosts:
+        hosts = _set_up_here(ROOT) if args.command == "setup" else ["claude", "codex"]
+        if not hosts:
+            print("nothing to do: neither Claude Code (.claude) nor the toolkit's Codex hooks are set up in this folder")
+            return 1
     if args.command == "setup" and args.unless_removed:
         left = [h for h in hosts if (STATE / REMOVED.format(h)).is_file()]
         for host in left:
@@ -190,7 +208,7 @@ def main(argv=None) -> int:
                                       time.strftime("%Y-%m-%d %H:%M"), host), encoding="utf-8")
                 print("{}: {}".format(host, "removed ({})".format(", ".join(changed)) if changed else "not set up"))
             else:
-                state = mcp_registration.check(ROOT, host, NAME, command, cmd_args, STATE)
+                state = _check(host, command, cmd_args)
                 print("{}: {}{}".format(host, state, " (removed by hand: setup.sh leaves it out)"
                                         if marker.is_file() else ""))
         except mcp_registration.Refused as exc:
