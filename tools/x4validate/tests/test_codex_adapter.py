@@ -412,16 +412,17 @@ def test_unread_agent_mail_rides_an_allowed_call_and_never_a_refusal(sandbox):
     import os
     tmp, tk, env = sandbox
     sys.path.insert(0, str(REPO / "tools"))
-    from modding_harness import mailbox
+    from modding_harness import mailbox, processes
     box = mailbox.Mailbox(tmp / "mailbox")
-    # This test process is an ancestor of the adapter, as codex.exe is in real use: the host-process match.
-    me = box.join("codex-x4", "codex", str(tk), host_process=mailbox.process_identity(os.getpid()))
+    # Found by the conversation id, which Codex names in every hook call.
+    me = box.join("codex-x4", "codex", str(tk), host_process=processes.process_identity(os.getpid()),
+                  session_id=native("bash_powershell", tk)["session_id"])
     other = box.join("claude-x4", "claude", str(tk))
     env = dict(env, MODDING_HARNESS_MAILBOX_DIR=str(tmp / "mailbox"))
     try:
-        assert run(env, native("bash_powershell", tmp, command="echo hello"), shell="bash") == ("allow", None)
+        assert run(env, native("bash_powershell", tk, command="echo hello"), shell="bash") == ("allow", None)
         other.send("codex-x4", "the catalog rebuild finished")
-        d, ctx = run(env, native("bash_powershell", tmp, command="echo hello"), shell="bash")
+        d, ctx = run(env, native("bash_powershell", tk, command="echo hello"), shell="bash")
         assert d == "advise" and "MAILBOX: 1 unread message for you (codex-x4) from claude-x4" in ctx, (d, ctx)
         patch = "*** Begin Patch\n*** Add File: reference/libraries/new.xml\n+x\n*** End Patch"
         d, reason = run(env, native("apply_patch_update", tk, command=patch))
@@ -436,9 +437,10 @@ def test_the_mail_note_comes_before_a_guard_s_own_advice(sandbox):
     import os
     tmp, tk, env = sandbox
     sys.path.insert(0, str(REPO / "tools"))
-    from modding_harness import mailbox
+    from modding_harness import mailbox, processes
     box = mailbox.Mailbox(tmp / "mailbox")
-    me = box.join("codex-x4", "codex", str(tk), host_process=mailbox.process_identity(os.getpid()))
+    me = box.join("codex-x4", "codex", str(tk), host_process=processes.process_identity(os.getpid()),
+                  session_id=native("bash_powershell", tk)["session_id"])
     other = box.join("claude-x4", "claude", str(tk))
     env = dict(env, MODDING_HARNESS_MAILBOX_DIR=str(tmp / "mailbox"))
     try:
