@@ -38,7 +38,7 @@ def test_full_platform_gates_and_original_check_order_are_retained():
     assert not uncapped, uncapped
     assert {(r["os"],r["experimental"]) for r in matrix["matrix"]["include"]} == {("windows-latest",False),("ubuntu-latest",False)}
     # 4.1 split four checks out of `tests` into their own jobs; the full gate depends on every one
-    full_jobs = ["tests", "cold-clone", "cold-archive", "installed-copy", "hook-mutation"]
+    full_jobs = ["tests", "cold-clone", "cold-archive", "installed-copy", "hook-mutation", "update-rehearsal"]
     assert set(jobs) == {*full_jobs, "full-required"}
     assert jobs["full-required"]["needs"] == full_jobs
     assert jobs["full-required"]["if"] == "${{ always() }}"
