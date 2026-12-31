@@ -86,6 +86,7 @@ WAKE_DAY_CAP = 500                 # and per 24 hours
 WAKE_POLL_S = 2.0
 DELIVERY_BYTES = 24000             # characters handed over at once, quoted: a Windows command line ends at 32,767
 NOTHING_WAITS = "it is idle and nothing waits for its mail, as after a turn that its user interrupted"
+BUSY_WAIT_S = 0.25                 # how long a file that another session is using is tried again; it was 10 ms at most
 SEND_WAIT_S = 5.0                  # how long `send` looks whether a waiting session has taken the message
 HANDED_S = 60                      # open and idle for this long without a message on its way: it was lost
 SWEEP_S = 15.0                     # how often a Codex server looks for mail that waited for a closed conversation
@@ -172,6 +173,19 @@ def _now() -> str:
     return datetime.datetime.now().astimezone().isoformat(timespec="seconds")
 
 
+def _once_free(action, *args):
+    """ACTION(*ARGS), again for a moment while Windows refuses it: a file is refused while another session has it open or
+    replaces it. Taken as an answer, that told a sender that an open session could not be reached."""
+    until = time.monotonic() + BUSY_WAIT_S
+    while True:
+        try:
+            return action(*args)
+        except PermissionError:
+            if os.name != "nt" or time.monotonic() >= until:
+                raise
+            time.sleep(0.005)
+
+
 def _write_json(path: Path, data) -> None:
     """Write-then-rename in the same folder: a reader sees the old record or the new one, never half of one. A
     failure at any step leaves no part file behind."""
@@ -185,7 +199,7 @@ def _write_json(path: Path, data) -> None:
             os.fsync(fd)
         finally:
             os.close(fd)
-        os.replace(part, path)
+        _once_free(os.replace, part, path)
     except BaseException:
         try:
             part.unlink(missing_ok=True)
@@ -195,7 +209,7 @@ def _write_json(path: Path, data) -> None:
 
 
 def _read_bytes(path: Path) -> bytes:
-    with open(path, "rb") as stream:
+    with _once_free(open, path, "rb") as stream:
         return stream.read(MAX_TEXT * 8)
 
 
