@@ -162,7 +162,7 @@ def candidate(work, commit, old) -> dict:
     clone = work / "candidate"
 
     def git(*args):
-        own = [f"-c{setting}" for setting in ("commit.gpgsign=false", "tag.gpgsign=false", f"core.hooksPath={work / 'none'}")]
+        own = ("-c", "commit.gpgsign=false", "-c", "tag.gpgsign=false", "-c", f"core.hooksPath={work / 'none'}")
         return run(["git", *own, *args], clone, work / f"git-{args[0]}.log").stdout.strip()
     source = run(["git", "rev-parse", "--verify", commit + "^{commit}"], ROOT, work / "commit.log").stdout.strip()
     clone.mkdir()
@@ -222,7 +222,8 @@ class Case:
         return self.run(label, [*command, *options], self.source[which], ok=ok)
 
     def like_a_fresh_install(self, dest, agents="all", *, besides=()):
-        """No file missing, left over or old. The four that name the install's own folder are compared without it."""
+        """No file missing, left over or old. A file that names the install's own folder is compared without it, and the
+        two that list this machine's folders are left to x4doctor."""
         fresh = self.dir.parent / ("fresh-" + agents.replace(",", "-"))
         if not (fresh / "installed").is_dir():              # made once, by the first case that needs it
             first = Case(self.dir.parent, fresh.name, self.old, self.new)
@@ -238,9 +239,21 @@ class Case:
         ours = {n for n in have if n not in besides and n.split("/")[0] not in besides}
         need(not set(want) - set(have), "no file of the candidate is missing", sorted(set(want) - set(have))[:20])
         need(not ours - set(want), "nothing of the old release is left over", sorted(ours - set(want))[:20])
-        old = [n for n in want if n in ours and n != "x4-paths.env" and want[n] != have[n]
+        lists = ("x4-paths.env", ".opencode/opencode.jsonc")
+        old = [n for n in want if n in ours and n not in lists and want[n] != have[n]
                and content(fresh / "installed", n) != content(dest, n)]
         need(not old, f"all {len(want)} files are as in a fresh install", old[:20])
+        self.healthy(dest)
+
+    def healthy(self, dest) -> None:
+        done = self.run("x4doctor", [sys.executable, "-B", dest / "scripts/x4doctor.py", "--json"], dest, ok=False)
+        rows = {row["id"]: row for row in json.loads(done.stdout)["checks"]}
+        faults = [f"{r['id']}: {r['detail']}" for r in rows.values() if r["status"] == "FAIL"]
+        need(not faults, f"x4doctor finds no fault in {len(rows)} checks", faults)
+        proof = [i for i in rows if i in ("roots.agree", "x4lock", "claude.wiring", "codex.pretooluse", "opencode.config")
+                 or i.startswith("guards.selftest")]
+        unproven = [f"{i}: {rows[i]['status']} {rows[i]['detail']}" for i in proof if rows[i]["status"] != "OK"]
+        need(len(proof) >= 5 and not unproven, f"the guards are proven to work ({', '.join(proof)})", unproven or proof)
 
     def nothing_outside(self):
         need({p.name for p in self.game.rglob("*")} == {"01.cat", "extensions"} and not any(self.profile.iterdir()),
@@ -419,13 +432,7 @@ def clean(case) -> None:
         done = case.run(label, [dest / f"tools/x4validate/.venv/Scripts/{args[0]}.exe", *args[1:]], dest, ok=False, timeout=300)
         said = done.stdout + done.stderr
         need(said.strip() and "Traceback" not in said, f"{' '.join(args)} answers on an empty game (exit {done.returncode})", said[-900:])
-    done = case.run("x4doctor", [sys.executable, "-B", dest / "scripts/x4doctor.py", "--json"], dest, ok=False)
-    rows = {row["id"]: row for row in json.loads(done.stdout)["checks"]}
-    faults = [f"{r['id']}: {r['detail']}" for r in rows.values() if r["status"] == "FAIL"]
-    need(not faults, f"x4doctor finds no fault in {len(rows)} checks", faults)
-    proof = [i for i in rows if i in ("roots.agree", "x4lock", "claude.wiring", "codex.pretooluse") or i.startswith("guards.selftest")]
-    unproven = [f"{i}: {rows[i]['status']} {rows[i]['detail']}" for i in proof if rows[i]["status"] != "OK"]
-    need(len(proof) >= 5 and not unproven, f"the guards are proven to work ({', '.join(proof)})", unproven or proof)
+    case.healthy(dest)
 
 
 def main() -> int:
