@@ -869,7 +869,9 @@ jobs:
           # 4.4.1: 574 read on run 52683746013 (3 Windows Recycle Bin tests), then 5 more that need Windows: 3 installer
           #   cases under Windows PowerShell 5.1, 2 archive tests. 574 + 5 = 579. Ceiling 579 + 3 = 582.
           #   READ on run 52422542539 (5fd38280): ubuntu 571, windows 95, both as derived.
-          X4_MAX_SKIPS: ${{ matrix.os == 'ubuntu-latest' && '582' || '98' }}
+          # x4run out of sight, DERIVED: ubuntu +24, windows 0. The `windows_only` cases of test_x4run_private_desktop
+          #   open real Windows desktops. 579 + 24 = 603. Ceiling 603 + 3 = 606.
+          X4_MAX_SKIPS: ${{ matrix.os == 'ubuntu-latest' && '606' || '98' }}
           # No .pyc from CI: a stale cache cannot then masquerade as the source.
           PYTHONDONTWRITEBYTECODE: '1'
         # --extra geometry (4.0.1): without it test_geometry*.py skip whole, and the x4similar
@@ -1060,6 +1062,7 @@ jobs:
     # (REPO-ONLY), test_save_store_busy 2 (Codex not installed). 1300 + 28 = 1328. Ceiling 1331.
     # 4.4.1: 1330 read on run 52683746013, plus the same 5 = 1335. Ceiling 1338.
     # READ on run 52422542539 (5fd38280): 1327, one under the derived count.
+    # x4run out of sight, DERIVED +24: the `windows_only` cases of test_x4run_private_desktop. 1335 + 24 = 1359. Ceiling 1362.
     runs-on: ubuntu-latest
     timeout-minutes: 120
     steps:
@@ -1144,7 +1147,7 @@ jobs:
           python3 .github/scripts/installed_suite_verdict.py \
             --junit "$RUNNER_TEMP/installed-suite.xml" \
             --root "$RUNNER_TEMP/installed-toolkit" \
-            --min-tests 15300 --min-passed 14000 --max-skips 1338
+            --min-tests 15300 --min-passed 14000 --max-skips 1362
 
   hook-mutation:
     name: hook mutation (${{ matrix.os }}, shard ${{ matrix.shard }}/8)
