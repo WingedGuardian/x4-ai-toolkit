@@ -23,6 +23,9 @@
 /x4-paths.env.*
 !/x4-paths.env.example
 /x4-housekeep.json
+# What tools/agent-mailbox.py registers: absolute paths of this machine.
+/.mcp.json
+/.codex/config.toml
 # A user's private instruction file for the agent (machine paths, personal rules): never committed.
 CLAUDE.local.md
 # The launcher the installer writes (bin/x4agent, .cmd, .ps1) bakes this machine's absolute install path: per-machine.

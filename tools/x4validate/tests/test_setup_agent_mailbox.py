@@ -124,15 +124,30 @@ def test_the_full_setup_run_reaches_the_mailbox_step():
     assert len(calls) == 2, calls                                     # the --mailbox-only branch and the full run
 
 
+def test_a_folder_name_the_console_cannot_show_stops_nothing(tmp_path):
+    """A console without Cyrillic letters: setup reaches Codex, and `remove` leaves its mark for later setup runs."""
+    root = _toolkit(tmp_path / "\u0418\u0433\u0440\u044b", codex_hooks=True)
+    env = dict(os.environ, PYTHONIOENCODING="cp1252", PYTHONUTF8="0", MODDING_HARNESS_MAILBOX_DIR=str(tmp_path / "mailbox"))
+    env.pop("X4_PYTHON", None)
+    for command in ("setup", "remove"):
+        r = subprocess.run([sys.executable, "-B", str(root / "tools" / "agent-mailbox.py"), command], env=env,
+                           capture_output=True, stdin=subprocess.DEVNULL, timeout=60)
+        assert r.returncode == 0, r.stderr
+        assert b"claude: " in r.stdout and b"codex: " in r.stdout, r.stdout
+        assert (MARK in (root / ".codex" / "config.toml").read_bytes() if command == "setup"
+                else not (root / ".codex" / "config.toml").exists())
+    marks = root / ".modding-agent-harness" / "agent-mailbox"
+    assert (marks / "REMOVED-claude").is_file() and (marks / "REMOVED-codex").is_file()
+
+
 def _session_start(root: Path, env: dict):
     return subprocess.run([_gitbash(), str(root / ".claude" / "hooks" / "session-canary.sh")],
                           input=json.dumps({"hook_event_name": "SessionStart", "cwd": str(root), "session_id": "s"}),
                           env=env, capture_output=True, text=True, encoding="utf-8", timeout=60)
 
 
-def test_session_start_names_a_changed_entry_and_says_nothing_about_a_clean_one(tmp_path):
-    """The hosts start the registered program with its tools approved, so the session start is where a changed
-    entry has to show. Codex's session start runs this same script."""
+def _session_toolkit(tmp_path):
+    """(folder, environment) of a toolkit folder whose session start can run."""
     from _layout import common_hook_dir
     from codex_testlib import make_sandbox
 
@@ -143,6 +158,13 @@ def test_session_start_names_a_changed_entry_and_says_nothing_about_a_clean_one(
     shutil.copytree(REPO / "tools" / "modding_harness", root / "tools" / "modding_harness",
                     ignore=shutil.ignore_patterns("__pycache__"), dirs_exist_ok=True)
     env.update(X4_PYTHON=sys.executable, X4_TOOLKIT=str(root), X4_HOUSEKEEP_SWEEP="off")
+    return root, env
+
+
+def test_session_start_names_a_changed_entry_and_says_nothing_about_a_clean_one(tmp_path):
+    """The hosts start the registered program with its tools approved, so the session start is where a changed
+    entry has to show. Codex's session start runs this same script."""
+    root, env = _session_toolkit(tmp_path)
     subprocess.run([sys.executable, "-B", str(root / "tools" / "agent-mailbox.py"), "setup", "--hosts", "claude"],
                    check=True, capture_output=True, stdin=subprocess.DEVNULL, timeout=60, env=env)
     clean = _session_start(root, env)
@@ -155,3 +177,16 @@ def test_session_start_names_a_changed_entry_and_says_nothing_about_a_clean_one(
     changed = _session_start(root, env)
     assert changed.returncode == 0, changed.stderr
     assert "[x4 agent-mailbox] agent-mailbox MCP entry is not what setup writes (claude" in changed.stdout, changed.stdout
+
+
+def test_session_start_offers_the_mailbox_to_an_installed_release_until_the_user_decided(tmp_path):
+    """An update does not add it (a rollback could not take it out), so this is how an updated install learns of it.
+    A checkout, which has no BUILD-INFO, is not told."""
+    root, env = _session_toolkit(tmp_path)
+    offer = "[x4 agent-mailbox] available, not set up"
+    assert offer not in _session_start(root, env).stdout
+    (root / "BUILD-INFO").write_text("version: 4.5.0\n", encoding="utf-8")
+    assert offer in _session_start(root, env).stdout
+    subprocess.run([sys.executable, "-B", str(root / "tools" / "agent-mailbox.py"), "remove"],
+                   check=True, capture_output=True, stdin=subprocess.DEVNULL, timeout=60, env=env)
+    assert offer not in _session_start(root, env).stdout

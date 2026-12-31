@@ -451,3 +451,53 @@ def test_the_mail_note_comes_before_a_guard_s_own_advice(sandbox):
     finally:
         me.close()
         other.close()
+
+
+def _allowed_call(monkeypatch, sandbox, note, context=None):
+    """The adapter's answer to an allowed call, with NOTE() standing in for the mailbox: (seconds, additional context)."""
+    import importlib.util
+    import time
+    _, tk, env = sandbox
+    spec = importlib.util.spec_from_file_location("codex_adapter_note", ADAPTER)
+    adapter = importlib.util.module_from_spec(spec)
+    monkeypatch.syspath_prepend(str(ADAPTER.parent))
+    spec.loader.exec_module(adapter)
+    for key, value in env.items():
+        monkeypatch.setenv(key, value)
+    monkeypatch.chdir(tk)
+    monkeypatch.setattr(adapter, "mail_note", lambda raw: note())
+    monkeypatch.setattr(adapter, "pre_tool_use", lambda *a: {"decision": "advise" if context else "allow", "inert": False,
+                                                             "context": context, "reason": None})
+    start = time.monotonic()
+    out = adapter.handle("pre_tool_use", json.dumps(native("bash_powershell", tk, command="echo hello")).encode())
+    said = json.loads(out)["hookSpecificOutput"].get("additionalContext", "") if out.strip() else ""
+    return time.monotonic() - start, said, adapter
+
+
+def test_a_slow_mailbox_does_not_hold_an_allowed_call(monkeypatch, sandbox):
+    import time
+    took, said, adapter = _allowed_call(monkeypatch, sandbox, lambda: time.sleep(6) or "MAILBOX: late", "own advice")
+    assert took < adapter.MAIL_NOTE_S + 2 and said == "own advice", (took, said)
+
+
+def test_the_mail_note_and_an_overlong_advice_stay_within_the_limit(monkeypatch, sandbox):
+    _, said, adapter = _allowed_call(monkeypatch, sandbox, lambda: "MAILBOX: 1 unread", "x" * 20000)
+    assert said.startswith("MAILBOX: 1 unread") and len(said) <= adapter.max_chars(), len(said)
+
+
+def test_mail_of_another_conversation_is_not_shown(sandbox):
+    import os
+    tmp, tk, env = sandbox
+    sys.path.insert(0, str(REPO / "tools"))
+    from modding_harness import mailbox, processes
+    box = mailbox.Mailbox(tmp / "mailbox")
+    me = box.join("codex-x4", "codex", str(tk), host_process=processes.process_identity(os.getpid()),
+                  session_id="another conversation")
+    other = box.join("claude-x4", "claude", str(tk))
+    try:
+        other.send("codex-x4", "not yours")
+        assert run(dict(env, MODDING_HARNESS_MAILBOX_DIR=str(tmp / "mailbox")),
+                   native("bash_powershell", tk, command="echo hello"), shell="bash") == ("allow", None)
+    finally:
+        me.close()
+        other.close()

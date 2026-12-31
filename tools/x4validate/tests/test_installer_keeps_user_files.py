@@ -109,7 +109,8 @@ def test_a_kept_gitignore_comes_with_the_lines_that_keep_private_files_out_of_gi
     subprocess.run([*git, "init", "-q"], check=True)
     (repo / ".gitignore").write_text(OWN[".gitignore"] + "\n".join(lines) + "\n", encoding="utf-8")
     private = ["x4-paths.env", "x4-paths.env.bak-1", ".claude/x4-paths.env", ".claude/settings.local.json",
-               ".claude/backups/a.xml", "reference/libraries/wares.xml", "CLAUDE.local.md"]
+               ".claude/backups/a.xml", "reference/libraries/wares.xml", ".mcp.json", ".codex/config.toml",
+               "CLAUDE.local.md"]
     public = ["x4-paths.env.example", ".claude/settings.local.json.example", "content.xml", "extensions/x/content.xml",
               ".claude/skills/a/reference/b.md"]
     ignored = subprocess.run([*git, "check-ignore", "--no-index", "--", *private, *public],

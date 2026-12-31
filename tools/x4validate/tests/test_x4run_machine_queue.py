@@ -102,6 +102,20 @@ def test_the_environment_may_name_the_shipped_queue(tmp_path, monkeypatch):
     assert queue.configured_provider(tmp_path) == expected and expected[1] is not None
 
 
+def test_the_entry_point_is_the_shipped_queue_wherever_it_is_named(tmp_path, monkeypatch):
+    """People and settings name tools/shared_claims.py; as a foreign program it would need a ledger that exists."""
+    _pin(monkeypatch, tmp_path, None)
+    real = queue._provider
+    monkeypatch.setattr(queue, "_provider", lambda path: real(queue.SHIPPED))      # its game check is stubbed there
+    monkeypatch.setenv(queue.PROVIDER_ENV, str(queue.ENTRY))
+    with _turn(tmp_path / "by environment"):
+        pass
+    monkeypatch.delenv(queue.PROVIDER_ENV)
+    _setting(tmp_path / "by setting", queue.ENTRY, tmp_path / "new" / "claims.json")
+    with _turn(tmp_path / "by setting"):
+        assert (tmp_path / "new" / "claims.json").is_file()
+
+
 @pytest.mark.parametrize("content", [b"", b"{not json", b"[]"])
 def test_a_damaged_ledger_refuses_and_names_the_file(tmp_path, monkeypatch, content):
     _pin(monkeypatch, tmp_path, None)

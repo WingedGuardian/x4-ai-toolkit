@@ -48,6 +48,7 @@ NAME = "agent-mailbox"
 LABEL = "x4"
 STATE = ROOT / ".modding-agent-harness" / "agent-mailbox"
 REMOVED = "REMOVED-{}"
+WROTE = "setup-{}.txt"          # the command line setup registered, one part per line
 
 
 def hooks_python(environ=None) -> str:
@@ -65,6 +66,16 @@ def server(root: Path = None, python: str = None):
     root = Path(root or ROOT)
     script = (root / "tools" / "modding_harness" / "mailbox.py").as_posix()
     return (python or hooks_python(), ["-B", script, "serve", "--label", LABEL, "--project", root.as_posix()])
+
+
+def _registered(host: str):
+    """(command, args) of the entry `setup` last wrote for HOST, None when it recorded none. The interpreter is
+    whichever Python ran setup, and the session start may find another first on PATH: that is no change of the entry."""
+    try:
+        command, *cmd_args = (STATE / WROTE.format(host)).read_text(encoding="utf-8").splitlines()
+    except (OSError, ValueError):
+        return None
+    return command, cmd_args
 
 
 def _hosts_with_an_entry(root: Path) -> list:
@@ -104,7 +115,9 @@ def drift() -> str:
         command, cmd_args = server()
         bad = []
         for host in hosts:
-            state = mcp_registration.check(ROOT, host, NAME, command, cmd_args, STATE)
+            wrote = _registered(host)
+            python = wrote[0] if wrote and wrote[1] == cmd_args and Path(wrote[0]).is_file() else command
+            state = mcp_registration.check(ROOT, host, NAME, python, cmd_args, STATE)
             if (STATE / REMOVED.format(host)).exists() and state != "missing":
                 bad.append(host + " back after remove")
             elif state in ("outdated", "different"):
@@ -114,7 +127,7 @@ def drift() -> str:
     if not bad:
         return ""
     return ("agent-mailbox MCP entry is not what setup writes ({}); its program runs with its tools approved. "
-            "python tools/agent-mailbox.py status".format(", ".join(bad)))
+            "python tools/agent-mailbox.py status; `... setup` rewrites the toolkit's own entry".format(", ".join(bad)))
 
 
 def at_a_terminal() -> bool:
@@ -130,6 +143,8 @@ def main(argv=None) -> int:
     parser.add_argument("--unless-removed", action="store_true",
                         help="setup only: skip each host `remove` took the server out of (setup.sh uses this)")
     args = parser.parse_args(argv)
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(errors="backslashreplace")   # a folder name the console cannot show must not stop setup
     if (args.command == "wake") != (args.state is not None):
         parser.error("`wake` takes on, off or status; the other commands take no state")
     if args.command == "wake":
@@ -163,15 +178,17 @@ def main(argv=None) -> int:
         try:
             if args.command == "setup":
                 changed = mcp_registration.add(ROOT, host, NAME, command, cmd_args, STATE)
-                print("{}: {}".format(host, "added ({})".format(", ".join(changed)) if changed else "already set up"))
                 marker.unlink(missing_ok=True)
+                STATE.mkdir(parents=True, exist_ok=True)
+                (STATE / WROTE.format(host)).write_bytes("\n".join([command, *cmd_args]).encode("utf-8"))
+                print("{}: {}".format(host, "added ({})".format(", ".join(changed)) if changed else "already set up"))
             elif args.command == "remove":
                 changed = mcp_registration.remove(ROOT, host, NAME, command, cmd_args, STATE)
-                print("{}: {}".format(host, "removed ({})".format(", ".join(changed)) if changed else "not set up"))
                 STATE.mkdir(parents=True, exist_ok=True)
                 marker.write_text("removed {} by tools/agent-mailbox.py remove; setup.sh leaves the server out for {} "
                                   "until `python tools/agent-mailbox.py setup` is run\n".format(
                                       time.strftime("%Y-%m-%d %H:%M"), host), encoding="utf-8")
+                print("{}: {}".format(host, "removed ({})".format(", ".join(changed)) if changed else "not set up"))
             else:
                 state = mcp_registration.check(ROOT, host, NAME, command, cmd_args, STATE)
                 print("{}: {}{}".format(host, state, " (removed by hand: setup.sh leaves it out)"

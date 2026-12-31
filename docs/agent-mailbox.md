@@ -7,8 +7,8 @@ toolkit on the same computer use the same mailbox, so an X4 session can message 
 
 ## Using it
 
-Setup adds an MCP server called `agent-mailbox` for Claude Code and Codex. Every session started after that joins the
-mailbox on its own, under a name made of its host and the game, such as `claude-x4` or `codex-x4-2`. Ask your agent in
+Setup adds an MCP server called `agent-mailbox` for Claude Code and Codex. Every session started in the toolkit's folder
+after that joins the mailbox on its own, under a name made of its host and the game, such as `claude-x4` or `codex-x4-2`. Ask your agent in
 plain words, for example "ask the Codex session called Balance review which option it prefers", or use the tools directly:
 
 | Tool | What it does |
@@ -97,6 +97,10 @@ python tools/agent-mailbox.py status     # is it registered; who has joined
 python tools/agent-mailbox.py remove     # take it out again; later setup runs leave it out
 ```
 
+**After an update** from a release without the mailbox, it is not added by itself: a rollback to that release could not
+take it out again. The next session start says that it is available; `python tools/agent-mailbox.py setup` adds it. Before
+you go back to version 4.4.1 or older yourself, run `python tools/agent-mailbox.py remove`.
+
 After `remove`, setup (and every toolkit update, which runs setup) leaves the server out for that agent until you
 run `python tools/agent-mailbox.py setup` yourself. The entry starts the server with `X4_PYTHON` when that is set
 and resolves, otherwise with the Python that ran the tool.
@@ -112,6 +116,8 @@ and Codex's `~/.codex/config.toml`. If the session start says the entry could no
   wake hook is the `Stop` entry in `.claude/settings.json` that runs `.claude/hooks/mailbox-wake.sh`.
 - Codex: a marked `[mcp_servers.agent-mailbox]` block in `.codex/config.toml`, with its tools approved. Without that
   approval, Codex refuses every call to the server when it runs without prompts.
+
+Both files hold this computer's paths, so do not commit them; the toolkit's `.gitignore` leaves them out.
 
 Setup keeps a backup of every file it changes in `.modding-agent-harness/agent-mailbox/`. It refuses to touch an
 `agent-mailbox` entry it did not write. Removal puts back the original file when nothing else has changed it since.

@@ -176,6 +176,21 @@ class SessionStartCheck(_ToolkitFolder):
         self.assertIn("claude outdated", self.tool.drift())
         self.assertIn("codex outdated", self.tool.drift())
 
+    def test_a_session_that_finds_another_python_first_says_nothing(self):
+        """An activated environment changes which Python the session start runs; the entry is still setup's own."""
+        args = ["-B", "srv.py"]
+        self.tool.server = lambda root=None, python=None: (Path(sys.executable).as_posix(), args)
+        self.run_tool("setup")
+        self.tool.server = lambda root=None, python=None: ("C:/another/python.exe", args)
+        self.assertEqual(self.tool.drift(), "")
+
+    def test_an_entry_whose_python_is_gone_is_named(self):
+        self.tool.server = lambda root=None, python=None: ("C:/no such/python.exe", ["-B", "srv.py"])
+        self.run_tool("setup")
+        self.tool.server = lambda root=None, python=None: (Path(sys.executable).as_posix(), ["-B", "srv.py"])
+        self.assertIn("claude outdated", self.tool.drift())
+        self.assertIn("setup` rewrites", self.tool.drift())
+
     def test_an_entry_someone_else_wrote_is_named_different(self):
         (self.root / ".mcp.json").write_text(json.dumps({"mcpServers": {"agent-mailbox": {"command": "theirs"}}}))
         line = self.tool.drift()

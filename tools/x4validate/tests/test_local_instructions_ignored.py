@@ -21,6 +21,12 @@ def test_claude_local_md_is_ignored():
     assert _ignored("CLAUDE.local.md")
 
 
+def test_what_the_agent_mailbox_registers_is_ignored():
+    """Both hold absolute paths of this machine (tools/agent-mailbox.py setup)."""
+    require_repo(".gitignore", ".git", why="a checkout's .gitignore decides")
+    assert _ignored(".mcp.json") and _ignored(".codex/config.toml")
+
+
 def test_the_check_can_say_no():
     """Control: a tracked name is NOT ignored, so a green above is not 'everything is ignored'."""
     require_repo(".gitignore", ".git", why="a checkout's .gitignore decides")

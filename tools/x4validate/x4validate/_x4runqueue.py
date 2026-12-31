@@ -17,8 +17,9 @@ PROVIDER_ENV = "X4RUN_SHARED_CLAIMS"
 OWNER_ENV = "X4RUN_SHARED_OWNER"
 SLOTS = ("active_shared_config_owner", "active_live_test_owner")
 #: The queue program of this toolkit: the shared core's, which the Skyrim toolkit runs too. tools/shared_claims.py is
-#: its entry point for people and other programs.
+#: ENTRY, for people and other programs.
 SHIPPED = Path(__file__).resolve().parents[2] / "modding_harness" / "shared_claims.py"
+ENTRY = Path(__file__).resolve().parents[2] / "shared_claims.py"
 #: Its ledger when nothing else is named: one per user, beside the pin that would name another. The Skyrim toolkit
 #: from 4.7 on looks in the same place, so the two then share one queue without any setup.
 LEDGER_FILE = "shared-claims.json"
@@ -81,7 +82,11 @@ def _default_dir():
 
 
 def _same(a, b) -> bool:
-    return os.path.normcase(os.path.abspath(str(a))) == os.path.normcase(os.path.abspath(str(b)))
+    def path(p):
+        key = os.path.normcase(os.path.abspath(str(p)))
+        return os.path.normcase(os.path.abspath(str(SHIPPED))) if key == entry else key
+    entry = os.path.normcase(str(ENTRY))             # a setting may name either file: they are one program
+    return path(a) == path(b)
 
 
 def _machine_setting(state_dir):

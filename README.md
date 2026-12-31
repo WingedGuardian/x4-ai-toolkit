@@ -344,7 +344,7 @@ in `.agents/skills/` and for OpenCode in `.opencode/skills/`; ask for one by nam
 Claude Code and Codex sessions on the same computer can work together: "ask the Codex session which option it prefers".
 Setup adds the `agent-mailbox` MCP server for it. A message arrives by itself, also in an idle session, which acts on it
 and answers. It is never your approval for anything. How it arrives, limits and removal:
-[docs/agent-mailbox.md](docs/agent-mailbox.md).
+[docs/agent-mailbox.md](https://github.com/WingedGuardian/x4-ai-toolkit/blob/master/docs/agent-mailbox.md).
 
 ### Safety, built in
 - **Command + file guards** (as Claude Code runs them; Codex and OpenCode reach the same guards

@@ -57,6 +57,7 @@ _i_seed_config() {
 # folders this toolkit folder has. tools/agent-mailbox.py does the writing and refuses an entry it did not write;
 # `--unless-removed` keeps the server out for an agent the user removed it from. A refusal is a warning: the rest of
 # the toolkit works without the mailbox, so it must not turn setup into INCOMPLETE.
+_I_MAILBOX_DOC="https://github.com/WingedGuardian/x4-ai-toolkit/blob/master/docs/agent-mailbox.md"   # docs/ is not installed
 _i_agent_mailbox() {
   local hosts="" py="" c out rc
   [ -d "$ROOT/.claude" ] && hosts="claude"
@@ -73,7 +74,7 @@ _i_agent_mailbox() {
   if [ "$rc" = 0 ]; then
     ok "agent mailbox: sessions on this PC can message each other (take it out: python tools/agent-mailbox.py remove)"
   else
-    warn "agent mailbox: not set up for every agent (exit $rc, above); see docs/agent-mailbox.md"
+    warn "agent mailbox: not set up for every agent (exit $rc, above); see $_I_MAILBOX_DOC"
   fi
 }
 if [ "$_I_MAILBOX_ONLY" = 1 ]; then
@@ -247,8 +248,14 @@ fi
 
 # --- 6. Messages between agent sessions -------------------------------------
 echo
-echo "6) Messages between agent sessions (docs/agent-mailbox.md):"
-_i_agent_mailbox
+echo "6) Messages between agent sessions:"
+if [ "${X4_SETUP_KEEP_LOCAL:-0}" = 1 ]; then
+  # A guarded update. It can be rolled back to a release without the mailbox, which could not take the entries out
+  # again: they would name a program that is gone. The session start says that it can be added.
+  ok "agent mailbox: an update changes nothing here (add it: python tools/agent-mailbox.py setup)"
+else
+  _i_agent_mailbox
+fi
 
 # --- 7. Save locks: cannot be turned on in this version (user ruling 2026-11-04) ----
 # A lock binds X4 too, and a player must be able to save over a save. Someone holding locks from a pre-release

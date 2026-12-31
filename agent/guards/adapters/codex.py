@@ -796,6 +796,10 @@ def _fail(event: str, cause: str) -> str:
     return render(name, {"decision": "advise", "context": f"X4 HOOK DID NOT RUN ({cause})."})
 
 
+#: Seconds an allowed call may wait for the mail note.
+MAIL_NOTE_S = 2.0
+
+
 def _mail_waiting() -> bool:
     """Whether any inbox on this machine holds unread mail: one folder listing (the shared core keeps `pending/<name>`
     while it does), so a call without mail does not pay for loading the core. The folder is mailbox.home()'s."""
@@ -866,11 +870,16 @@ def handle(event: str, raw: bytes) -> str:
     if budget_s() < 1:
         return render(event, aggregate([inert("the adapter's time budget (X4_CODEX_BUDGET_S) is under one second")]))
     verdict = pre_tool_use(payload, shell, deadline)
-    if verdict["decision"] in ("allow", "advise") and time.monotonic() < deadline:   # never past the call's budget
-        note = mail_note(raw)
+    left = deadline - time.monotonic()
+    if verdict["decision"] in ("allow", "advise") and left > MAIL_NOTE_S:
+        try:                                        # a slow mailbox must not run into the wrapper's kill, a refusal
+            note = _bounded_call(lambda: mail_note(raw), MAIL_NOTE_S)
+        except TimeoutError:
+            note = ""                               # silent-ok: the mail stays unread and shows with a later call
         if note:
             told = verdict.get("context") or verdict.get("reason")
-            verdict = dict(verdict, decision="advise", context=note + "\n\n" + told if told else note)   # first: kept
+            verdict = dict(verdict, decision="advise",
+                           context=bounded(note + "\n\n" + told if told else note, []))    # first: an overlong text loses its end
     return render(event, verdict)
 
 
