@@ -1215,6 +1215,13 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: python -B scripts/rehearse-update.py --work "$RUNNER_TEMP/rehearsal"
 
+      - name: Keep the output of every step when a case failed
+        if: ${{ failure() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: update-rehearsal-logs
+          path: ${{ runner.temp }}/rehearsal/**/*.log
+
   full-required:
     name: Full qualification required
     needs: [tests, cold-clone, cold-archive, installed-copy, hook-mutation, update-rehearsal]

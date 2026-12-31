@@ -76,7 +76,9 @@ def run(args, cwd, log, *, env=None, ok=True, timeout=900):
                           timeout=timeout, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     Path(log).write_text(done.stdout + done.stderr, encoding="utf-8")
     if ok and done.returncode:
-        raise Failed(f"{Path(log).stem} returned {done.returncode}:\n{(done.stdout + done.stderr)[-3500:]}")
+        said = (done.stdout + done.stderr).replace("\\n", "\n")     # the updater reports the health check inside JSON
+        reasons = "\n".join(dict.fromkeys(line.strip() for line in said.splitlines() if line.strip().startswith("FAIL")))
+        raise Failed(f"{Path(log).stem} returned {done.returncode}:\n{reasons or said[-3500:]}")
     return done
 
 

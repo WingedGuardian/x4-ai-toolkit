@@ -54,6 +54,12 @@ def test_a_command_that_fails_ends_the_case_and_leaves_its_output(tmp_path):
     assert "why" in (tmp_path / "step.log").read_text(encoding="utf-8")
 
 
+def test_a_refused_update_names_the_health_check_that_failed(tmp_path):
+    report = "x" * 5000 + chr(92) + "n   FAIL  claude.wiring  no guard" + chr(92) + "n" + "y" * 5000
+    with pytest.raises(R.Failed, match=r"FAIL  claude.wiring  no guard$"):
+        R.run([sys.executable, "-c", f"print({report!r}); raise SystemExit(1)"], tmp_path, tmp_path / "apply.log")
+
+
 def test_an_unknown_case_is_refused(tmp_path):
     done = subprocess.run([sys.executable, "-B", str(SCRIPT), "--work", str(tmp_path / "w"), "update-seperate"],
                           capture_output=True, text=True, stdin=subprocess.DEVNULL)
