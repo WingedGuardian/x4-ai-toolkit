@@ -2153,9 +2153,41 @@ def check_references(mod_dir: Path, config: _merge.Config, report: Report) -> No
             _sev_cache[vpath] = _ref_severity(vpath, config)
         return _sev_cache[vpath]
 
+    # `ware.<id>` inside MD/aiscript EXPRESSIONS (see
+    # `_refs.md_ware_lookups`). `config` here is the RUNTIME tree (validate() passes
+    # `for_runtime()`): a script runs after every extension has loaded, so a ware a LATER
+    # mod defines is real for it. Tier B: a lookup that still dangles is an ERROR (an
+    # inactive nested patch stays INFO, via `_ref_severity`). Tier A sees base+DLC and
+    # this mod only, so a ware another mod defines would read as missing: WARN, naming
+    # the mode that can answer -- never a gate on a question Tier A cannot answer.
+    md_scripts = md_checked = md_tolerant = md_dynamic = 0
+
+    def _md_sev_for(vpath: str) -> tuple[str, str]:
+        if config.overlays:
+            return _sev_for(vpath)
+        return "warn", (" [Tier A sees base+DLC and this mod only: a ware another mod "
+                        "defines reads as missing here -- rerun with --tier b]")
+
     for vpath, root in iter_mod_xml_roots(mod_dir):
         if vpath.lower() == MANIFEST:
             continue
+        if _refs.is_script_vpath(vpath):
+            md_scripts += 1
+            for lk in _refs.md_ware_lookups(root):
+                if lk.dynamic:
+                    md_dynamic += 1
+                    continue
+                if lk.tolerant:
+                    md_tolerant += 1
+                    continue
+                md_checked += 1
+                if lk.ware not in ware_def_set:
+                    sev, why = _md_sev_for(vpath)
+                    if (vpath.lower(), lk.op) in report.guarded_off:
+                        sev, why = "info", _guarded_off_why(config)
+                    report.add(sev, "ref",
+                               f"script ware lookup does not resolve: ware.{lk.ware}{why}",
+                               vpath, lk.line)
         # INFO, never a gate: an author may reference deprecated content on purpose,
         # and this DOES resolve -- it is reachable in the tree and simply not
         # purchasable. Reported so "resolves" stops being read as "usable".
@@ -2199,6 +2231,10 @@ def check_references(mod_dir: Path, config: _merge.Config, report: Report) -> No
         + (" (+ corpus scan)" if entity_defs.corpus_scanned else "")
         + f"; scanned {diff_files} diff + {full_files} full file(s)"
         + (f"; skipped {len(expressions)} script expression(s) in @ware" if expressions else "")
+        + (f"; script ware lookups: {md_checked} checked in {md_scripts} md/aiscript file(s)"
+           + (f", NOT judged: {md_tolerant} null-tolerant @ware.x" if md_tolerant else "")
+           + (f", {md_dynamic} dynamic ware.{{...}}" if md_dynamic else "")
+           if md_scripts else "")
         + f"; {len(dead_macros)} macro(s) have only deprecated suppliers"
         + f", {unobtainable} reference(s) to them here")
 
