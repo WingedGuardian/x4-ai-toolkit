@@ -367,9 +367,10 @@ def overlay_root(odir: Path, vpath: str,
                  skipped: list[str] | None = None) -> etree._Element | None:
     """Resolve *vpath* within an overlay dir to a parsed root, or None if absent.
 
-    Loose files take priority over the mod's packed catalog (they do in the engine
-    too, and during development you edit loose). Falls back to reading the member
-    from the mod's ext_*/subst_* catalogs so packed mods (e.g. VRO) are visible.
+    The mod's packed catalog takes priority over a loose file at the same path, as in
+    the engine (MEASURED 2026-12-24, see `_cat.read_owned`; until then this had it the
+    other way round). Editing a loose file whose path the mod's .cat also holds therefore
+    changes nothing, here and in the game: repack, or patch it from another mod.
 
     A MALFORMED overlay file is recorded in *skipped* and treated as absent — it must
     be neither a crash nor a silent pass. Before 2026-07-26 the XMLSyntaxError escaped
@@ -381,6 +382,10 @@ def overlay_root(odir: Path, vpath: str,
     """
     loose = odir / vpath
     try:
+        if vpath.replace("\\", "/").strip("/").lower() != _cat.MANIFEST:
+            data = _cat.read_path(odir, vpath)
+            if data is not None:
+                return parse_bytes(data)
         if _loose_case_sensitive():
             # Linux parity (issue #6). The engine reads virtual paths case-insensitively;
             # `is_file()` here does not, so a loose `md/CaseProbe.xml` asked for as
@@ -397,9 +402,6 @@ def overlay_root(odir: Path, vpath: str,
                 loose = odir / spellings[0]
         if loose.is_file():
             return parse_file(loose)
-        data = _cat.read_path(odir, vpath)
-        if data is not None:
-            return parse_bytes(data)
     except etree.XMLSyntaxError as exc:
         # NO CHANNEL, NO SWALLOW — the SAME rule the OSError/ValueError branch below
         # states and obeys, which this branch did not. It returned None whether or

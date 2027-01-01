@@ -676,13 +676,21 @@ def validate_mod(mod_dir: Path, config: _merge.Config | None = None):
     lib = config.reference / "libraries"
     findings: list[XsdFinding] = []
     checked = skipped = 0
-    seen: set[str] = set()
+    prefixes = tuple(f"{s}/" for s in SCRIPT_DIRS)
+    # A path the mod's catalog also holds is validated from there (below): the engine uses
+    # the catalog's copy (`_cat.read_owned`). Depth matches the loose `glob("*.xml")` --
+    # direct children only -- so the two halves check the same population.
+    members = {v: m for v, m in sorted(_cat.mod_vfs(mod_dir, packed_only=True).items())  # packed-ok: loose glob below
+               if v.lower().endswith(".xml") and v.lower().startswith(prefixes)
+               and v.count("/") == 1}
+    held = {v.lower() for v in members}
     for sub in SCRIPT_DIRS:
         d = mod_dir / sub
         if not d.is_dir():
             continue
         for f in sorted(d.glob("*.xml")):
-            seen.add(f.relative_to(mod_dir).as_posix().lower())
+            if f.relative_to(mod_dir).as_posix().lower() in held:
+                continue
             fnds, reason = validate_file(f, lib)
             if reason:
                 skipped += 1
@@ -690,16 +698,7 @@ def validate_mod(mod_dir: Path, config: _merge.Config | None = None):
                 checked += 1
             findings.extend(fnds)
 
-    # Catalog members under md/ or aiscripts/. Loose wins (engine ordering, and
-    # the same contract `_scan` documents). Depth matches the loose `glob("*.xml")`
-    # above — direct children only — so the two halves check the same population.
-    prefixes = tuple(f"{s}/" for s in SCRIPT_DIRS)
-    for vpath, member in sorted(_cat.mod_vfs(mod_dir, packed_only=True).items()):  # packed-ok: loose glob above, `seen` shadows
-        low = vpath.lower()
-        if not low.endswith(".xml") or low in seen or not low.startswith(prefixes):
-            continue
-        if low.count("/") != 1:
-            continue
+    for vpath, member in members.items():
         try:
             data = _cat.read_member(member)
         except OSError as exc:

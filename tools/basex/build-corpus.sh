@@ -127,6 +127,7 @@ SET CREATEFILTER *.xml
 ADD TO /base $REFERENCE
 ADD TO /base/extensions $STAGE_WIN/base_extensions
 ADD TO /mods $EXTENSIONS
+$(cat "$HERE/stage-delete-loose.txt")
 ADD TO /mods $STAGE_WIN/mods
 OPTIMIZE ALL
 INFO DB

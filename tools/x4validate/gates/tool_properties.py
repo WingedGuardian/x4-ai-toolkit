@@ -264,11 +264,8 @@ def _is_full_file(mod: Path, vpath: str) -> bool:
 
     Read independently of x4compat (fresh parse / raw catalog read).
     """
-    p = mod / vpath
     try:
-        if p.is_file():
-            return etree.parse(str(p)).getroot().tag != "diff"
-        data = _cat.read_path(mod, vpath)
+        data = _cat.read_owned(mod, vpath)
         if data is None:
             return False
         return etree.fromstring(data).tag != "diff"
@@ -285,14 +282,10 @@ def _union_file_keys(mod: Path, vpath: str) -> set[str]:
     x4compat: `page <id> t <id>` for a t-file (entries merge per (page, t)), and
     `<tag>#<id or name>` of the root's children for index/ -- the identity x4compat's
     `_child_keys` gives a union child. Raises on a file it cannot read."""
-    p = mod / vpath
-    if p.is_file():
-        root = etree.parse(str(p)).getroot()
-    else:
-        data = _cat.read_path(mod, vpath)
-        if data is None:
-            raise OSError(f"{vpath} not found in {mod.name}")
-        root = etree.fromstring(data)
+    data = _cat.read_owned(mod, vpath)
+    if data is None:
+        raise OSError(f"{vpath} not found in {mod.name}")
+    root = etree.fromstring(data)
     keys: set[str] = set()
     if vpath.lower().startswith("t/"):
         for page in root.iter("page"):
@@ -530,15 +523,10 @@ def _cues_in(source: str, vfile: str) -> set[tuple[str | None, int]] | None:
     """{(name, line)} of the cues in the file an index row cites, loose or packed.
     None = the file could not be read or parsed."""
     base = _xref_source_root(source)
-    data = None
-    pth = base / vfile
-    if pth.is_file():
-        try:
-            data = pth.read_bytes()
-        except OSError:
-            pass  # silent-ok: falls through to the packed read, then to None
-    if data is None and source != "base":
-        data = _cat.read_path(base, vfile)
+    try:
+        data = _cat.read_owned(base, vfile)
+    except OSError:
+        return None  # silent-ok: both callers count None as unreadable and print it
     if data is None:
         return None
     try:

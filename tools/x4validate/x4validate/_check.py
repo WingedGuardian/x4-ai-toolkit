@@ -50,7 +50,7 @@ def t_file_rels(src: Path) -> list[str]:
             if T_FILE_RE.search("/" + rel):
                 rels.add(rel)
     try:
-        packed = _cat.mod_vfs(src, packed_only=True)  # packed-ok: loose half handled above
+        packed = _cat.mod_vfs(src, packed_only=True)  # packed-ok: loose half handled above (names only)
     except OSError:
         packed = {}
     for v in packed:
@@ -104,12 +104,8 @@ def _source_text_defs(src: Path, report: Report | None = None) -> set[tuple[str,
     """(page,t) definitions from every t-file under ONE source root, loose or packed."""
     defs: set[tuple[str, str]] = set()
     for rel in t_file_rels(src):
-        f = src / rel
         try:
-            if f.is_file():
-                defs |= _refs.text_defs(_merge.parse_file(f))
-                continue
-            data = _cat.read_path(src, rel)  # packed: ext_01.cat/.dat
+            data = _cat.read_owned(src, rel)  # the catalog wins, as in the engine
             if data is not None:
                 defs |= _refs.text_defs(_merge.parse_bytes(data))
         except (etree.XMLSyntaxError, OSError) as exc:
@@ -882,7 +878,7 @@ def iter_diff_files(mod_dir: Path):
 def iter_mod_xml_roots(mod_dir: Path, predicate=None):
     """Yield (virtual_path, root) for every XML file owned by a mod.
 
-    Thin wrapper over `_scan.iter_mod_xml` — loose wins over packed, matching
+    Thin wrapper over `_scan.iter_mod_xml` — the catalog wins over loose, matching
     the engine. Files that will not parse are skipped here and reported ONCE by
     `check_readability`, rather than at each of this function's eight call sites.
     """
@@ -925,6 +921,13 @@ def check_readability(mod_dir: Path, config: _merge.Config, report: Report) -> N
     unreadable: list[_scan.Unreadable] = []
     for _ in _scan.iter_mod_xml(mod_dir, unreadable=unreadable):
         pass
+    for vpath in _scan.overridden_loose(mod_dir):
+        # The checks below read the catalog's copy, so an edit to the loose one would be
+        # validated by nobody and used by nobody. Say so, or an OK here misleads.
+        report.add("warn", "parse",
+                   "this loose file differs from the copy in the mod's own catalog, and the "
+                   "engine uses the catalog's: the loose file has no effect (repack the "
+                   "catalog, or remove the path from it)", vpath)
     for u in unreadable:
         if u.folder:
             # A folder that could not be LISTED: nothing in it was examined, and no file

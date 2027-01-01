@@ -253,10 +253,10 @@ MUTANTS = [
            "a nested patch the engine never opens (the owner ships a <diff>) is "
            "blamed on a misspelt path"),
 
-    # --- _scan.py: loose THEN packed (F1, written 7 times) ---------------------
+    # --- _scan.py: packed AND loose (F1, written 7 times) ---------------------
     Mutant("_scan.py", "packed half of iter_mod_xml never entered",
-           '    for vpath, member in sorted(_cat.mod_vfs(mod_dir, packed_only=True).items()):\n        if not vpath.lower().endswith(".xml") or vpath.lower() in yielded:\n            continue\n        if predicate is not None and not predicate(vpath):\n            continue\n        try:\n            root = _merge.parse_bytes(_cat.read_member(member))',
-           '    for vpath, member in []:  # mutant: packed half never entered\n        if not vpath.lower().endswith(".xml") or vpath.lower() in yielded:\n            continue\n        if predicate is not None and not predicate(vpath):\n            continue\n        try:\n            root = _merge.parse_bytes(_cat.read_member(member))',
+           '    for vpath, member in _packed_members(mod_dir, (".xml",)).items():\n        if predicate is not None and not predicate(vpath):\n            continue\n        # Claim the vpath BEFORE reading: a member that cannot be read or parsed still\n        # hides its loose twin in the engine, so falling through would model the wrong file.\n        yielded.add(vpath.lower())\n        try:\n            root = _merge.parse_bytes(_cat.read_member(member))',
+           '    for vpath, member in []:  # mutant: packed half never entered\n        if predicate is not None and not predicate(vpath):\n            continue\n        # Claim the vpath BEFORE reading: a member that cannot be read or parsed still\n        # hides its loose twin in the engine, so falling through would model the wrong file.\n        yielded.add(vpath.lower())\n        try:\n            root = _merge.parse_bytes(_cat.read_member(member))',
            "62% of mod XML invisible; a negative becomes a confident false absence"),
 
     # --- _livedump.py: the four outcomes must never collapse -------------------

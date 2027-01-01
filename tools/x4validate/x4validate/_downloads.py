@@ -315,7 +315,7 @@ def _version_catalog_lists_icons(root: Path) -> bool:
 
 
 def _layer_ops(root: Path, unread: list[str], label: str) -> tuple[set[str], set[str]]:
-    """Every icon operation one mod or DLC root makes, loose then packed."""
+    """Every icon operation one mod or DLC root makes, packed and loose."""
     pick = _scan.all_of(_scan.under("libraries/"), lambda v: v.lower() == ICON_LIST)
     added: set[str] = set()
     removed: set[str] = set()

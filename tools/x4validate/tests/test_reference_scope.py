@@ -353,16 +353,16 @@ def test_byte_reader_sees_packed_members(tmp_path):
     assert b"packed_only_macro" in got["assets/units/thing_macro.xml"]
 
 
-def test_loose_shadows_packed_in_the_byte_reader(tmp_path):
-    """Same rule the engine uses, and the same rule `iter_mod_xml` follows: a
-    loose file wins over its packed twin. Diverging here would make the two
+def test_packed_shadows_loose_in_the_byte_reader(tmp_path):
+    """Same rule the engine uses, and the same rule `iter_mod_xml` follows: the
+    catalog's copy wins over its loose twin. Diverging here would make the two
     readers disagree about the same mod — the two-doors shape."""
     mod = tmp_path / "shadowmod"
     _write_cat(mod, "ext_01.cat", [("libraries/x.xml", b"<packed/>")])
     (mod / "libraries").mkdir(parents=True, exist_ok=True)
     (mod / "libraries" / "x.xml").write_bytes(b"<loose/>")
     got = dict(_scan.iter_mod_xml_bytes(mod))
-    assert got["libraries/x.xml"] == b"<loose/>"
+    assert got["libraries/x.xml"] == b"<packed/>"
 
 
 def test_corpus_search_resolves_a_name_defined_only_in_a_packed_mod(tmp_path):

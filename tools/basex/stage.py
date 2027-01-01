@@ -110,7 +110,10 @@ class SourceCoverage:
     root: str            # BaseX path root this lands under ("/mods", "/base/extensions")
     packed_total: int = 0
     staged: int = 0
-    loose_shadowed: int = 0          # packed member overridden by a loose file (correct)
+    loose_shadowed: int = 0          # packed member byte-identical to a loose file (not staged: indexed already)
+    #: Loose files whose packed twin DIFFERS, as spelled on disk. The engine uses the
+    #: catalog's copy, so that one is staged and build-corpus.sh deletes the loose document.
+    loose_replaced: list[str] = field(default_factory=list)
     failures: list[str] = field(default_factory=list)
     #: Staged but malformed — BaseX will silently drop these, so record them HERE
     #: while we still hold the bytes. Staging is deleted after the build, and a
@@ -149,12 +152,22 @@ def stage_source(src_dir: Path, out_root: Path, name: str, root_label: str) -> S
 
     dest_base = out_root / name
     for vpath, member in sorted(vfs.items()):
-        # Loose files win over catalog members, matching the engine and
-        # _merge.overlay_root. The loose copy is already indexed from its real
-        # location, so staging the packed one would double-count it.
-        if (src_dir / vpath).is_file():
-            cov.loose_shadowed += 1
-            continue
+        # The catalog wins over a loose file, matching the engine and `_cat.read_owned`
+        # (MEASURED 2026-12-24; this said the opposite until then). The loose copy is
+        # already indexed from its real location: identical bytes need no second document,
+        # and a differing one is replaced by the packed copy.
+        loose = src_dir / vpath
+        if loose.is_file():
+            try:
+                same = (vpath.lower() == _cat.MANIFEST
+                        or loose.read_bytes() == _cat.read_member(member))
+            except Exception as exc:              # noqa: BLE001
+                cov.failures.append(f"{vpath}: could not compare with its loose copy "
+                                    f"({type(exc).__name__}: {exc})")
+                continue
+            if same:
+                cov.loose_shadowed += 1
+                continue
         target = _safe_target(dest_base, vpath)
         if target is None:
             cov.failures.append(f"{vpath}: path escapes the staging root, refused")
@@ -170,6 +183,8 @@ def stage_source(src_dir: Path, out_root: Path, name: str, root_label: str) -> S
         except OSError as exc:
             cov.failures.append(f"{vpath}: write failed ({exc})")
             continue
+        if root_label == "/mods" and loose.is_file():
+            cov.loose_replaced.append(loose.resolve().relative_to(src_dir.resolve()).as_posix())
         try:
             etree.fromstring(data)
         except etree.XMLSyntaxError as exc:
@@ -249,6 +264,9 @@ def main(argv=None) -> int:
 
     staged = sum(c.staged for c in coverage)
     shadowed = sum(c.loose_shadowed for c in coverage)
+    # Every one comes from a mod: a mini-DLC is staged under /base from the game folder, and
+    # its loose files are not indexed there, so there would be nothing to delete.
+    replaced = [f"mods/{c.name}/{r}" for c in coverage if c.root == "/mods" for r in c.loose_replaced]
     failures = [f"{c.name}/{f}" for c in coverage for f in c.failures]
     unparseable = [f"{c.name}/{u}" for c in coverage for u in c.unparseable]
 
@@ -258,9 +276,12 @@ def main(argv=None) -> int:
         "totals": {
             "sources_with_packed_xml": len(coverage),
             "documents_staged": staged,
-            "documents_staged_mods": sum(c.staged for c in coverage if c.root == "/mods"),
+            # NET additions: a staged copy that replaces a loose document adds none, so
+            # `loose on disk + staged` stays the denominator coverage.py checks.
+            "documents_staged_mods": sum(c.staged - len(c.loose_replaced) for c in coverage if c.root == "/mods"),
             "documents_staged_base": sum(c.staged for c in coverage if c.root != "/mods"),
             "loose_shadowed": shadowed,
+            "loose_replaced": len(replaced),
             "extraction_failures": len(failures),
             "unparseable_staged": len(unparseable),
         },
@@ -272,7 +293,14 @@ def main(argv=None) -> int:
     manifest_path.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
 
     print(f"staged {staged} packed XML documents from {len(coverage)} source(s)")
-    print(f"  {shadowed} packed members shadowed by a loose file (correctly not staged)")
+    print(f"  {shadowed} packed members identical to a loose file (not staged twice)")
+    # build-corpus.sh runs this between the loose and the staged ADD. Beside the manifest, not
+    # in the staging dir: its disposal refuses any file it does not know.
+    (manifest_path.parent / "stage-delete-loose.txt").write_text("".join(f"DELETE {r}\n" for r in replaced), encoding="utf-8", newline="\n")
+    if replaced:
+        print(f"  {len(replaced)} loose file(s) replaced by the catalog's differing copy, which the engine uses:")
+        for r in replaced:
+            print(f"     {r}")
     if unparseable:
         print(f"  {len(unparseable)} staged document(s) are MALFORMED — BaseX drops these "
               "SILENTLY,\n     so they are recorded in the manifest to explain the deficit:")

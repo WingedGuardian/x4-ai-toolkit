@@ -186,8 +186,8 @@ def mod_vfs(mod_dir: Path, xml_only: bool = True,
     ⚠ **This reads CATALOGS ONLY.** For a loose (unpacked) mod it returns ``{}``,
     which is the correct answer to "what is in this mod's archives" and the WRONG
     answer to "what XML does this mod own". Use `_scan.iter_mod_xml` /
-    `iter_mod_xml_bytes` for the latter — they enumerate loose THEN packed with the
-    engine's loose-shadows-packed rule.
+    `iter_mod_xml_bytes` for the latter — they enumerate packed AND loose with the
+    engine's catalog-wins rule (`read_owned` is the single-file form).
 
     MEASURED 2026-08-13, the sixth instance of this defect shape: an ad-hoc corpus
     scan built on `mod_vfs` alone read **2,681** XML files across 115 mods and
@@ -296,8 +296,7 @@ def read_path(mod_dir: Path, vpath: str, verify: bool = True) -> bytes | None:
     vpath = vpath.replace("\\", "/").lstrip("/")
     xml_only = vpath.lower().endswith(_XML_SUFFIXES)
     # packed-ok: this function IS the catalogs reader — its docstring says so, and every
-    # caller pairs it with the loose half first (`_merge.overlay_root` checks
-    # `loose.is_file()` and only then falls through to here). MEASURED 2026-08-22: without
+    # caller that wants the loose half too asks `read_owned` / `_merge.overlay_root`. MEASURED 2026-08-22: without
     # this acknowledgement the warning fired ~15 times on an ordinary `x4validate` run,
     # once per loose mod, at a call site where it can never be right. A check that floods
     # is worse than no check — it trains you to skim past the run it IS right about.
@@ -306,6 +305,33 @@ def read_path(mod_dir: Path, vpath: str, verify: bool = True) -> bytes | None:
     vfs = mod_vfs(mod_dir, packed_only=True) if xml_only else mod_vfs(mod_dir, xml_only=False, packed_only=True)
     member = _get_ci(vfs, vpath, _folded_vfs(str(mod_dir), xml_only))
     return None if member is None else read_member(member, verify=verify)
+
+
+#: Read before any catalog, so its loose copy is the one that counts.
+MANIFEST = "content.xml"
+
+
+def read_owned(root: Path, vpath: str) -> bytes | None:
+    """The bytes the ENGINE uses for *vpath* of one mod (or DLC, or the reference tree),
+    packed or loose, or None if the mod does not own it.
+
+    THE rule for a path that exists both ways: **the catalog wins over the loose file.**
+    MEASURED in game 2026-12-24: ghost_explorationfleet ships `build=1.0` in ext_01.cat and
+    `build=1.01` loose at the same paths; 7 debug logs hold 365 lines of 1.0 and none of
+    1.01. (READ, not measured: `-prefersinglefiles` on X4's command line reverses it.) This
+    toolkit assumed the opposite until then, in seven places; ask here instead.
+
+    The one exception is the mod's own `content.xml`, which is read before the catalogs.
+    A packed member that cannot be read RAISES; it never falls through to the loose copy,
+    which would model a file the game does not use.
+    """
+    vpath = vpath.replace("\\", "/").lstrip("/")
+    if vpath.lower() != MANIFEST or not (root / vpath).is_file():
+        data = read_path(root, vpath)
+        if data is not None:
+            return data
+    loose = root / vpath
+    return loose.read_bytes() if loose.is_file() else None
 
 
 def is_packed(mod_dir: Path) -> bool:
