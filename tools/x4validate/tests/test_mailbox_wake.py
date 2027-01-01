@@ -18,7 +18,10 @@ from pathlib import Path
 import pytest
 
 REPO = Path(__file__).resolve().parents[3]
-HOOKS = REPO / "agent" / "guards" / "claude-hooks"
+# An installed copy has no agent/ source: there the installed hook and settings are tested.
+SOURCE = REPO / "agent"
+HOOKS = SOURCE / "guards" / "claude-hooks" if SOURCE.is_dir() else REPO / ".claude" / "hooks"
+SETTINGS = (SOURCE / "targets" / "claude" if SOURCE.is_dir() else REPO / ".claude") / "settings.json"
 WRAPPER = HOOKS / "mailbox-wake.sh"
 BASH = shutil.which("bash")
 pytestmark = pytest.mark.skipif(BASH is None, reason="no bash to run the hook wrapper")
@@ -51,7 +54,7 @@ def _store(tmp_path: Path, sessions=True) -> Path:
 
 
 def _command() -> str:
-    source = json.loads((REPO / "agent" / "targets" / "claude" / "settings.json").read_text(encoding="utf-8"))
+    source = json.loads(SETTINGS.read_text(encoding="utf-8"))
     return next(h["command"] for group in source["hooks"]["Stop"] for h in group["hooks"] if "mailbox-wake.sh" in h["command"])
 
 
@@ -303,7 +306,7 @@ def test_the_wrapper_is_a_valid_lf_script():
 def test_the_hook_is_registered_to_run_in_the_background_for_longer_than_a_waiter_lives():
     sys.path.insert(0, str(REPO / "tools"))
     from modding_harness import mailbox
-    for source in (REPO / "agent" / "targets" / "claude" / "settings.json", REPO / ".claude" / "settings.json"):
+    for source in (SETTINGS, REPO / ".claude" / "settings.json"):
         stop = json.loads(source.read_text(encoding="utf-8"))["hooks"]["Stop"]
         entries = [h for group in stop for h in group["hooks"] if "mailbox-wake.sh" in h["command"]]
         assert len(entries) == 1, source
