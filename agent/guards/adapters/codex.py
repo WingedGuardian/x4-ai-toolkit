@@ -796,6 +796,45 @@ def _fail(event: str, cause: str) -> str:
     return render(name, {"decision": "advise", "context": f"X4 HOOK DID NOT RUN ({cause})."})
 
 
+#: Seconds an allowed call may wait for the mail note.
+MAIL_NOTE_S = 2.0
+
+
+def _mail_waiting() -> bool:
+    """Whether any inbox on this machine holds unread mail: one folder listing (the shared core keeps `pending/<name>`
+    while it does), so a call without mail does not pay for loading the core. The folder is mailbox.home()'s."""
+    base = os.environ.get("MODDING_HARNESS_MAILBOX_DIR")
+    if not base:
+        home = os.path.expanduser("~")
+        data = (os.environ.get("LOCALAPPDATA") or os.path.join(home, "AppData", "Local")) if os.name == "nt" else \
+            (os.environ.get("XDG_DATA_HOME") or os.path.join(home, ".local", "share"))
+        base = os.path.join(data, "modding-agent-harness", "mailbox")
+    try:
+        with os.scandir(os.path.join(base, "pending")) as entries:
+            return any(True for _ in entries)
+    except OSError:
+        return False
+
+
+def mail_note(raw: bytes) -> str:
+    """The shared core's agent-mailbox line for this Codex session, or "" (no unread mail for it, or anything going
+    wrong). The core hands Codex its mail directly; this names what it could not hand over. The toolkit gives Codex no
+    per-prompt hook (a new hook needs every user's approval in /hooks), so the line
+    rides the answer to an ALLOWED call (MEASURED, codex-cli 0.179.0: Codex then calls the agent-mailbox `read` tool).
+    Computed after the verdict; it never changes a refusal. One folder listing when no inbox has mail; then the core
+    matches this hook's ancestor processes against each server's host (codex.exe)."""
+    try:
+        if not _mail_waiting():
+            return ""
+        for _where, get in _detached_roots():
+            root = get()
+            if root is not None and (Path(root) / "tools" / "modding_harness" / "mailbox.py").is_file():
+                return save_policy.core(root, "mailbox").notice_from_hook(raw)
+    except Exception:                         # noqa: BLE001 -- information only: never fail or change the call
+        pass
+    return ""
+
+
 def handle(event: str, raw: bytes) -> str:
     if event not in EVENTS:
         return _fail("pre_tool_use", f"unknown hook event argument {event!r}")
@@ -830,7 +869,18 @@ def handle(event: str, raw: bytes) -> str:
         return _fail(event, f"X4_CODEX_SHELL={shell!r} is not bash or powershell")
     if budget_s() < 1:
         return render(event, aggregate([inert("the adapter's time budget (X4_CODEX_BUDGET_S) is under one second")]))
-    return render(event, pre_tool_use(payload, shell, deadline))
+    verdict = pre_tool_use(payload, shell, deadline)
+    left = deadline - time.monotonic()
+    if verdict["decision"] in ("allow", "advise") and left > MAIL_NOTE_S:
+        try:                                        # a slow mailbox must not run into the wrapper's kill, a refusal
+            note = _bounded_call(lambda: mail_note(raw), MAIL_NOTE_S)
+        except BaseException:                       # noqa: BLE001 -- information only: never turns into a refusal
+            note = ""                               # silent-ok: the mail stays unread and shows with a later call
+        if note:
+            told = verdict.get("context") or verdict.get("reason")
+            verdict = dict(verdict, decision="advise",
+                           context=bounded(note + "\n\n" + told if told else note, []))    # first: an overlong text loses its end
+    return render(event, verdict)
 
 
 def main(argv=None) -> int:

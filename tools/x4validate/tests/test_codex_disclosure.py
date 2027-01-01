@@ -219,3 +219,32 @@ def test_every_prompt_asks_for_the_goal_until_it_is_set_and_shows_the_open_rows(
     r = subprocess.run([sys.executable, "-B", str(hook), "prompt"], timeout=60, capture_output=True, env=env,
                        input=event)
     assert "the goal" in r.stdout.decode("utf-8") and b"has no mission" not in r.stdout, r.stderr
+
+
+def test_the_prompt_hook_names_unread_agent_mail(tmp_path):
+    """The shared core adds its MAILBOX line to what the prompt hook prints (tools/modding_harness/mailbox.py)."""
+    import json
+    import os
+    import subprocess
+    import sys
+    sys.path.insert(0, str(REPO / "tools"))
+    from modding_harness import mailbox
+    project = _hook_only_tree(tmp_path)
+    env = dict(os.environ, X4_TOOLKIT=str(REPO), MODDING_HARNESS_MAILBOX_DIR=str(tmp_path / "mailbox"))
+    env.pop("PYTHONPATH", None)
+    hook = project / ".claude" / "hooks" / "charter.py" if (project / ".claude").is_dir() else \
+        project / ".codex" / "hooks" / "charter.py"
+    event = json.dumps({"session_id": "gr3", "prompt": "first"}).encode()
+    run = lambda: subprocess.run([sys.executable, "-B", str(hook), "prompt"], timeout=60, capture_output=True,
+                                 env=env, input=event)
+    assert run().returncode == 0 and b"MAILBOX" not in run().stdout
+    box = mailbox.Mailbox(tmp_path / "mailbox")
+    me = box.join("claude-x4", "claude", str(project), session_id="gr3")
+    other = box.join("codex-x4", "codex", str(project))
+    try:
+        other.send("claude-x4", "the catalog rebuild finished")
+        out = run().stdout.decode("utf-8")
+        assert "MAILBOX: 1 unread message for you (claude-x4) from codex-x4" in out, out
+    finally:
+        me.close()
+        other.close()

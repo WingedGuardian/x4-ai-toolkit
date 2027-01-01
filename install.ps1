@@ -877,7 +877,8 @@ function Show-HHashCaveat {
 $X4OwnScripts = @('setup.sh','install.sh','install.ps1')
 #: The mirror of install.sh's X4_PRIVATE_IGNORES, which says why these.
 $X4PrivateIgnores = @('/x4-paths.env*','!/x4-paths.env.example','.claude/x4-paths.env*','.claude/settings.local.json*',
-                      '!.claude/settings.local.json.example','.claude/backups/','/reference/','CLAUDE.local.md')
+                      '!.claude/settings.local.json.example','.claude/backups/','/reference/','/.mcp.json','/.codex/config.toml',
+                      'CLAUDE.local.md')
 function Save-UserTopFiles($dest) {   # BEFORE the first precheck that reads $X4Items
   $rest = @(); $kept = @(); $mine = @()
   $inToolkit = (Test-Path -LiteralPath (Join-Path $dest 'tools\x4validate') -PathType Container) -or
