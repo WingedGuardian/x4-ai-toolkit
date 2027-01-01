@@ -13,7 +13,8 @@ from typing import NamedTuple
 from lxml import etree
 
 from . import (_cat, _compat, _debuglog, _effective, _exprlint, _loadorder, _merge,
-               _manifestcheck, _migration, _refs, _registry, _resolve, _scan, _xref, _xsd, _modfiles)
+               _manifestcheck, _migration, _refs, _registry, _resolve, _scan, _xref, _xsd, _modfiles,
+               _siblings)
 
 # A ship variant macro file: <base>_<a|b|c|...>_macro.xml
 VARIANT_RE = re.compile(r"^(?P<base>.+)_(?P<v>[a-z0-9])_macro\.xml$")
@@ -50,7 +51,7 @@ def t_file_rels(src: Path) -> list[str]:
             if T_FILE_RE.search("/" + rel):
                 rels.add(rel)
     try:
-        packed = _cat.mod_vfs(src, packed_only=True)  # packed-ok: loose half handled above
+        packed = _cat.mod_vfs(src, packed_only=True)  # packed-ok: loose half handled above (names only)
     except OSError:
         packed = {}
     for v in packed:
@@ -104,12 +105,8 @@ def _source_text_defs(src: Path, report: Report | None = None) -> set[tuple[str,
     """(page,t) definitions from every t-file under ONE source root, loose or packed."""
     defs: set[tuple[str, str]] = set()
     for rel in t_file_rels(src):
-        f = src / rel
         try:
-            if f.is_file():
-                defs |= _refs.text_defs(_merge.parse_file(f))
-                continue
-            data = _cat.read_path(src, rel)  # packed: ext_01.cat/.dat
+            data = _cat.read_owned(src, rel)  # the catalog wins, as in the engine
             if data is not None:
                 defs |= _refs.text_defs(_merge.parse_bytes(data))
         except (etree.XMLSyntaxError, OSError) as exc:
@@ -882,7 +879,7 @@ def iter_diff_files(mod_dir: Path):
 def iter_mod_xml_roots(mod_dir: Path, predicate=None):
     """Yield (virtual_path, root) for every XML file owned by a mod.
 
-    Thin wrapper over `_scan.iter_mod_xml` — loose wins over packed, matching
+    Thin wrapper over `_scan.iter_mod_xml` — the catalog wins over loose, matching
     the engine. Files that will not parse are skipped here and reported ONCE by
     `check_readability`, rather than at each of this function's eight call sites.
     """
@@ -895,6 +892,10 @@ def iter_mod_xml_roots(mod_dir: Path, predicate=None):
 #: (all in VRO's tmp/, backup/ and md_debug/), so without this split the check
 #: would be 83% noise.
 SCRATCH_DIRS = frozenset({"tmp", "backup", "backups", "old", "unused", "md_debug", ".git"})
+
+
+OVERRIDDEN_LOOSE = ("this loose file differs from the copy in the mod's own catalog, and the engine uses the "
+                    "catalog's: the loose file has no effect (repack the catalog, or remove the path from it)")
 
 
 def check_readability(mod_dir: Path, config: _merge.Config, report: Report) -> None:
@@ -925,6 +926,10 @@ def check_readability(mod_dir: Path, config: _merge.Config, report: Report) -> N
     unreadable: list[_scan.Unreadable] = []
     for _ in _scan.iter_mod_xml(mod_dir, unreadable=unreadable):
         pass
+    # The checks below read the catalog's copy, so an edit to the loose one would be
+    # validated by nobody and used by nobody. Say so, or an OK here misleads.
+    for vpath in _scan.overridden_loose(mod_dir):
+        report.add("warn", "parse", OVERRIDDEN_LOOSE, vpath)
     for u in unreadable:
         if u.folder:
             # A folder that could not be LISTED: nothing in it was examined, and no file
@@ -946,7 +951,8 @@ def check_readability(mod_dir: Path, config: _merge.Config, report: Report) -> N
                        u.vpath)
 
 
-def _check_ops(diff_root, tree, vpath: str, report: Report) -> None:
+def _check_ops(diff_root, tree, vpath: str, report: Report,
+               config: _merge.Config | None = None) -> None:
     """Report every diff op the ENGINE would not apply, deriving from `apply_diff`.
 
     **One implementation.** This used to re-evaluate each op's `sel=` itself, in
@@ -986,9 +992,25 @@ def _check_ops(diff_root, tree, vpath: str, report: Report) -> None:
                     degraded=True)
         return
 
+    # A document the game ships in several files (`_siblings`): asked only when an op
+    # found nothing here, so every other file costs nothing.
+    sibling = {}
+    if config is not None and any(a.skipped_if or a.detail == "sel matched nothing"
+                                  for a in applied):
+        sibling = _siblings.applied_in_sibling(diff_root, vpath, config)
+
     for i, (op, a) in enumerate(zip(ops, applied)):
         if a.ok and not a.skipped_if:
             continue
+        if i in sibling and (a.skipped_if or a.detail == "sel matched nothing"):
+            other, verdict = sibling[i]
+            if not verdict.ambiguous:
+                report.add("info", "sel",
+                           f"<{op.tag}> applies to a node of {other}, which the engine "
+                           f"reads together with this file (MEASURED 2026-12-21): {a.sel}",
+                           vpath, a.line, sel=a.sel)
+                continue
+            a = verdict  # several matches there: the engine skips the op
         cond = op.get("if")
         if a.skipped_if:
             # A guarded op whose guard is false is a DESIGNED no-op — the idiom for
@@ -1671,7 +1693,7 @@ def _sel_check_file(vpath: str, diff_root, config: _merge.Config, report: Report
         return False
     if _index_load_verdict(vpath, merged, mod_dir, config, report):
         return False
-    _check_ops(diff_root, merged.tree, vpath, report)
+    _check_ops(diff_root, merged.tree, vpath, report, config)
     return True
 
 
@@ -1966,6 +1988,8 @@ def check_sel_resolution_one(file_path: Path, mod_dir: Path,
                     "path (vpath) is unknown and its selectors were not resolved",
                     degraded=True)
         return
+    if vpath.lower() in {v.lower() for v in _scan.overridden_loose(mod_dir)}:
+        report.add("warn", "parse", OVERRIDDEN_LOOSE, vpath)
     check_nested_diff(vpath, root, report)
     if root.tag != "diff":
         # NOT a silent return. This function only knows how to check a <diff>, and
@@ -2132,9 +2156,41 @@ def check_references(mod_dir: Path, config: _merge.Config, report: Report) -> No
             _sev_cache[vpath] = _ref_severity(vpath, config)
         return _sev_cache[vpath]
 
+    # `ware.<id>` inside MD/aiscript EXPRESSIONS (see
+    # `_refs.md_ware_lookups`). `config` here is the RUNTIME tree (validate() passes
+    # `for_runtime()`): a script runs after every extension has loaded, so a ware a LATER
+    # mod defines is real for it. Tier B: a lookup that still dangles is an ERROR (an
+    # inactive nested patch stays INFO, via `_ref_severity`). Tier A sees base+DLC and
+    # this mod only, so a ware another mod defines would read as missing: WARN, naming
+    # the mode that can answer -- never a gate on a question Tier A cannot answer.
+    md_scripts = md_checked = md_tolerant = md_dynamic = 0
+
+    def _md_sev_for(vpath: str) -> tuple[str, str]:
+        if config.overlays:
+            return _sev_for(vpath)
+        return "warn", (" [Tier A sees base+DLC and this mod only: a ware another mod "
+                        "defines reads as missing here -- rerun with --tier b]")
+
     for vpath, root in iter_mod_xml_roots(mod_dir):
         if vpath.lower() == MANIFEST:
             continue
+        if _refs.is_script_vpath(vpath):
+            md_scripts += 1
+            for lk in _refs.md_ware_lookups(root):
+                if lk.dynamic:
+                    md_dynamic += 1
+                    continue
+                if lk.tolerant:
+                    md_tolerant += 1
+                    continue
+                md_checked += 1
+                if lk.ware not in ware_def_set:
+                    sev, why = _md_sev_for(vpath)
+                    if (vpath.lower(), lk.op) in report.guarded_off:
+                        sev, why = "info", _guarded_off_why(config)
+                    report.add(sev, "ref",
+                               f"script ware lookup does not resolve: ware.{lk.ware}{why}",
+                               vpath, lk.line)
         # INFO, never a gate: an author may reference deprecated content on purpose,
         # and this DOES resolve -- it is reachable in the tree and simply not
         # purchasable. Reported so "resolves" stops being read as "usable".
@@ -2178,6 +2234,10 @@ def check_references(mod_dir: Path, config: _merge.Config, report: Report) -> No
         + (" (+ corpus scan)" if entity_defs.corpus_scanned else "")
         + f"; scanned {diff_files} diff + {full_files} full file(s)"
         + (f"; skipped {len(expressions)} script expression(s) in @ware" if expressions else "")
+        + (f"; script ware lookups: {md_checked} checked in {md_scripts} md/aiscript file(s)"
+           + (f", NOT judged: {md_tolerant} that allow a missing ware (@ware.x, ware.x?)" if md_tolerant else "")
+           + (f", {md_dynamic} dynamic ware.{{...}}" if md_dynamic else "")
+           if md_scripts else "")
         + f"; {len(dead_macros)} macro(s) have only deprecated suppliers"
         + f", {unobtainable} reference(s) to them here")
 

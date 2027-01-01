@@ -59,8 +59,8 @@ v1.3 adds **loader-sanity checks** learned from live debug logs: literal-newline
 TextDB warnings in `t/` files, invalid `identification/@makerrace` values checked
 against the effective `libraries/races.xml` race list, and non-identical engine
 connection tag sets on a single component. These checks run against loose XML and
-packed catalog XML through the shared CAT/DAT reader, with loose files overriding
-packed members. Connection validation also uses this packed-aware XML iterator.
+packed catalog XML through the shared CAT/DAT reader, where a packed
+member wins over a loose file at the same path, as in the game. Connection validation also uses this packed-aware XML iterator.
 
 v2.01 adds **effective-schema validation for data files** (`--update`). 42 vanilla files
 under `libraries/` declare a schema in `xsi:noNamespaceSchemaLocation`, and mods ship them

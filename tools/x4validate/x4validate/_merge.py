@@ -298,6 +298,8 @@ class AppliedOp:
     #: `<replace sel="//ware[@id='ore']/@price_average">` to the ware `ore`, which no
     #: amount of reading the op PAYLOAD can do -- there is no <ware> element in it.
     target_keys: tuple = ()
+    #: Refused because this model does not know what the game does, not because the game does nothing.
+    unmodelled: bool = False
 
 
 @dataclass
@@ -317,6 +319,8 @@ class MergeResult:
     # Without this channel a malformed overlay is indistinguishable from an absent
     # one, and the resulting tree looks complete when it is not.
     skipped: list[str] = field(default_factory=list)
+    #: Ops of a file that WAS read which this model refuses, because nobody knows what the game does with them.
+    unmodelled_ops: list[str] = field(default_factory=list)
     # Merge steps whose ENGINE behaviour is UNMEASURED (issue #17): a complete
     # (non-diff) file that met an existing document and was modelled as a
     # replacement (or, at a nested path, as a keyed union). The tree is the model's
@@ -367,9 +371,10 @@ def overlay_root(odir: Path, vpath: str,
                  skipped: list[str] | None = None) -> etree._Element | None:
     """Resolve *vpath* within an overlay dir to a parsed root, or None if absent.
 
-    Loose files take priority over the mod's packed catalog (they do in the engine
-    too, and during development you edit loose). Falls back to reading the member
-    from the mod's ext_*/subst_* catalogs so packed mods (e.g. VRO) are visible.
+    The mod's packed catalog takes priority over a loose file at the same path, as in
+    the engine (MEASURED 2026-12-24, see `_cat.read_owned`; until then this had it the
+    other way round). Editing a loose file whose path the mod's .cat also holds therefore
+    changes nothing, here and in the game: repack, or patch it from another mod.
 
     A MALFORMED overlay file is recorded in *skipped* and treated as absent — it must
     be neither a crash nor a silent pass. Before 2026-07-26 the XMLSyntaxError escaped
@@ -381,6 +386,10 @@ def overlay_root(odir: Path, vpath: str,
     """
     loose = odir / vpath
     try:
+        if vpath.replace("\\", "/").strip("/").lower() != _cat.MANIFEST:
+            data = _cat.read_path(odir, vpath)
+            if data is not None:
+                return parse_bytes(data)
         if _loose_case_sensitive():
             # Linux parity (issue #6). The engine reads virtual paths case-insensitively;
             # `is_file()` here does not, so a loose `md/CaseProbe.xml` asked for as
@@ -397,9 +406,6 @@ def overlay_root(odir: Path, vpath: str,
                 loose = odir / spellings[0]
         if loose.is_file():
             return parse_file(loose)
-        data = _cat.read_path(odir, vpath)
-        if data is not None:
-            return parse_bytes(data)
     except etree.XMLSyntaxError as exc:
         # NO CHANNEL, NO SWALLOW — the SAME rule the OSError/ValueError branch below
         # states and obeys, which this branch did not. It returned None whether or
@@ -610,16 +616,23 @@ def apply_diff(tree: etree._Element, diff_root: etree._Element,
         # A TEXT NODE target (`.../text()`). lxml returns it as a smart string that is
         # neither an element nor an attribute, and every helper below assumed one or the
         # other -- replace raised AttributeError, remove and add raised TypeError, as a
-        # raw traceback at rc 1 (AUDIT-2026-09-24 MG-1). RFC 5261 allows text targets, but
-        # how X4 applies them is unmeasured (0 of ~7.1k installed selectors use one), so
-        # this REFUSES with a reason rather than guessing a result. Comments and
-        # processing instructions are elements to lxml and are handled as before.
+        # raw traceback at rc 1 (AUDIT-2026-09-24 MG-1). One form is applied: <replace> with a
+        # text, on the text of an element that holds nothing else. Four installed mods of a
+        # reporter use it (#89) and the game logs no error for it, while it logs a selector that
+        # finds nothing; that it sets the element's text is READ (X4Kit's notes on X4 9.00).
+        # Anything else on a text node is REFUSED with a reason rather than guessed. Comments
+        # and processing instructions are elements to lxml and are handled as before.
         tgt = targets[0]
         if not isinstance(tgt, etree._Element) and not _is_attr(tgt):
+            owner = tgt.getparent()
+            if (op.tag == "replace" and tgt.is_text and not len(owner)
+                    and not any(isinstance(c.tag, str) for c in op)):
+                targets = [owner]
+        if not isinstance(targets[0], etree._Element) and not _is_attr(targets[0]):
             applied.append(AppliedOp(
                 op.tag, sel, line, False,
-                "sel selects a text node (text()); how the engine applies a patch to a "
-                "text node is not modelled, so the result is not predicted", silent))
+                "sel selects a text node (text()); how the engine applies this patch to a "
+                "text node is not modelled, so the result is not predicted", silent, unmodelled=True))
             continue
 
         # An <add type=...> we do not implement must not be reported as applied.
@@ -629,7 +642,7 @@ def apply_diff(tree: etree._Element, diff_root: etree._Element,
         if op.tag == "add" and typ and not typ.startswith("@"):
             applied.append(AppliedOp(op.tag, sel, line, False,
                                      f"unsupported add type={typ!r} — only RFC 5261 "
-                                     "type=\"@attr\" is modelled", silent))
+                                     "type=\"@attr\" is modelled", silent, unmodelled=True))
             continue
 
         # BEFORE the helpers run, because `_do_remove` detaches its target and a
@@ -1985,12 +1998,15 @@ def build_language(config: Config | None = None, extra_overlays: list[Path] | No
     game_dirs = {d.resolve() for d in dlc_layers}
     sources: list[str] = ["synthetic:language"]
     skipped: list[str] = []
+    refused: list[str] = []
     tree = etree.Element("language")
 
     def apply(root: etree._Element, where: str, source: str) -> str | None:
         nonlocal tree
         if root.tag == "diff":
-            apply_diff(tree, root, recorder=recorder, source=source)
+            # Only what WE do not model is named: a selector that finds nothing changes nothing in the game either.
+            refused.extend(f"{source}/{where}:{a.line}: {a.sel!r} was not applied: {a.detail}"
+                           for a in apply_diff(tree, root, recorder=recorder, source=source) if a.unmodelled)
             return "diff"
         if root.tag == "language":
             _union_text(tree, root, recorder=recorder, source=source)
@@ -2045,5 +2061,5 @@ def build_language(config: Config | None = None, extra_overlays: list[Path] | No
                 if owner.lower() != odir.name.lower():
                     nested(odir, owner, v)
 
-    return MergeResult(tree=tree, sources=sources, base_found=True, base_from_game=True,
+    return MergeResult(tree=tree, unmodelled_ops=refused, sources=sources, base_found=True, base_from_game=True,
                        skipped=skipped)

@@ -22,15 +22,17 @@ fires at *zero*, so five good diffs plus one malformed printed nothing at all.
 
 Ordering contract
 -----------------
-Loose files win over packed catalog members, matching the engine and
-`_merge.overlay_root`. A loose file that will not parse still shadows its packed
-twin — it is recorded as unreadable rather than silently falling through to the
-packed copy, because the engine would not fall through either.
+A packed catalog member wins over a loose file at the same path, matching the engine and
+`_merge.overlay_root` (MEASURED 2026-12-24, see `_cat.read_owned`; this module said the
+opposite until then). A member that will not parse still hides its loose twin — it is
+recorded as unreadable rather than silently falling through to the loose copy.
+`overridden_loose` lists the loose files this leaves without effect.
 """
 
 from __future__ import annotations
 
 import fnmatch
+import hashlib
 import os
 from dataclasses import dataclass
 from pathlib import Path
@@ -208,12 +210,51 @@ def _scan_roots(mod_dir: Path, predicate: Predicate | None,
     return [c for c in children if c.name.lower() in heads and c.is_dir()]
 
 
+def _packed_members(mod_dir: Path, suffixes: tuple[str, ...],
+                    xml_only: bool = True) -> dict[str, _cat.CatMember]:
+    """The mod's catalog members ending in *suffixes*, without its root `content.xml`:
+    the manifest is read before any catalog, so there the loose copy counts."""
+    vfs = (_cat.mod_vfs(mod_dir, packed_only=True) if xml_only
+           else _cat.mod_vfs(mod_dir, xml_only=False, packed_only=True))
+    return {v: m for v, m in sorted(vfs.items())
+            if v.lower().endswith(suffixes) and v.lower() != _cat.MANIFEST}
+
+
+#: Never game content, so a stale loose twin of one is not worth a warning.
+_DOC_SUFFIXES = (".md", ".txt", ".pdf", ".bak")
+
+
+def overridden_loose(mod_dir: Path) -> list[str]:
+    """Loose files of *mod_dir* with NO effect: its catalog holds the same path with other
+    bytes, and the engine uses the catalog's (`_cat.read_owned`). Sorted vpaths. Compares
+    size, then the MD5 the catalog index states; no member is extracted. Documents are left out
+    (`_DOC_SUFFIXES`, and names without an extension): the game reads neither copy.
+
+    MEASURED for `ext_NN.cat`; that a `subst_NN.cat` wins the same way is assumed."""
+    out = []
+    for vpath, member in sorted(_cat.mod_vfs(mod_dir, xml_only=False, packed_only=True).items()):
+        low = vpath.lower()
+        if low == _cat.MANIFEST or low.endswith(_DOC_SUFFIXES) or "." not in low.rsplit("/", 1)[-1]:
+            continue
+        loose = mod_dir / vpath
+        try:
+            if not loose.is_file():
+                continue
+            same = (loose.stat().st_size == member.size
+                    and hashlib.md5(loose.read_bytes()).hexdigest() == member.md5.lower())
+        except OSError:
+            same = False    # not comparable, and not used by the engine either way
+        if not same:
+            out.append(vpath)
+    return out
+
+
 def iter_mod_xml(
     mod_dir: Path,
     predicate: Predicate | None = None,
     unreadable: list[Unreadable] | None = None,
 ) -> Iterator[tuple[str, etree._Element]]:
-    """Yield ``(vpath, root)`` for every XML a mod owns, loose then packed.
+    """Yield ``(vpath, root)`` for every XML a mod owns, packed then loose.
 
     A file that will not parse is APPENDED TO *unreadable*, never dropped
     silently. Pass ``unreadable=None`` only where the caller genuinely has no way
@@ -221,38 +262,38 @@ def iter_mod_xml(
     """
     yielded: set[str] = set()
 
+    for vpath, member in _packed_members(mod_dir, (".xml",)).items():
+        if predicate is not None and not predicate(vpath):
+            continue
+        # Claim the vpath BEFORE reading: a member that cannot be read or parsed still
+        # hides its loose twin in the engine, so falling through would model the wrong file.
+        yielded.add(vpath.lower())
+        try:
+            root = _merge.parse_bytes(_cat.read_member(member))
+        except (etree.XMLSyntaxError, OSError, ValueError) as exc:
+            if unreadable is not None:
+                unreadable.append(Unreadable(vpath, str(exc), packed=True,
+                                             unread=not isinstance(exc, etree.XMLSyntaxError)))
+            continue
+        yield vpath, root
+
     # None: the mod folder could not be listed (recorded by _scan_roots). Only the LOOSE
-    # walk is skipped; the catalogs below are still read.
+    # walk is skipped; the catalogs above were read.
     roots = _scan_roots(mod_dir, predicate, unreadable) or []
     loose = sorted(p for root in roots for p in _walk_xml(root, mod_dir, unreadable))
     for path in loose:
         if not path.is_file():
             continue
         vpath = path.relative_to(mod_dir).as_posix()
+        if vpath.lower() in yielded:
+            continue    # the catalog's copy is the one the engine uses
         if predicate is not None and not predicate(vpath):
             continue
-        # Claim the vpath BEFORE parsing: a malformed loose file shadows its
-        # packed twin in the engine too, so silently using the packed copy would
-        # model the wrong file.
-        yielded.add(vpath.lower())
         try:
             root = _merge.parse_file(path)
         except (etree.XMLSyntaxError, OSError) as exc:
             if unreadable is not None:
                 unreadable.append(Unreadable(vpath, str(exc), unread=isinstance(exc, OSError)))
-            continue
-        yield vpath, root
-
-    for vpath, member in sorted(_cat.mod_vfs(mod_dir, packed_only=True).items()):
-        if not vpath.lower().endswith(".xml") or vpath.lower() in yielded:
-            continue
-        if predicate is not None and not predicate(vpath):
-            continue
-        try:
-            root = _merge.parse_bytes(_cat.read_member(member))
-        except (etree.XMLSyntaxError, OSError, ValueError) as exc:
-            if unreadable is not None:
-                unreadable.append(Unreadable(vpath, str(exc), packed=True, unread=not isinstance(exc, etree.XMLSyntaxError)))
             continue
         yield vpath, root
 
@@ -262,9 +303,9 @@ def iter_mod_xml_bytes(
     predicate: Predicate | None = None,
     unreadable: list[Unreadable] | None = None,
 ) -> Iterator[tuple[str, bytes]]:
-    """Yield ``(vpath, raw_bytes)`` for every XML a mod owns, loose then packed.
+    """Yield ``(vpath, raw_bytes)`` for every XML a mod owns, packed then loose.
 
-    Same enumeration and same loose-shadows-packed rule as `iter_mod_xml`, minus
+    Same enumeration and same catalog-wins rule as `iter_mod_xml`, minus
     the parse. For callers that want to CHEAPLY REJECT most files and parse only
     the survivors — a byte test is roughly 3.5x cheaper than building the tree
     (MEASURED over the reference tree: 8.9s parsing everything vs 2.5s reading
@@ -279,35 +320,37 @@ def iter_mod_xml_bytes(
     losing the channel it already reported.
     """
     yielded: set[str] = set()
-    # None: the mod folder could not be listed (recorded by _scan_roots). Only the LOOSE
-    # walk is skipped; the catalogs below are still read.
-    roots = _scan_roots(mod_dir, predicate, unreadable) or []
-    loose = sorted(p for root in roots for p in _walk_xml(root, mod_dir, unreadable))
-    for path in loose:
-        if not path.is_file():
-            continue
-        vpath = path.relative_to(mod_dir).as_posix()
+    for vpath, member in _packed_members(mod_dir, (".xml",)).items():
         if predicate is not None and not predicate(vpath):
             continue
+        # Claim the vpath BEFORE reading: a member that cannot be read or parsed still
+        # hides its loose twin in the engine, so falling through would model the wrong file.
         yielded.add(vpath.lower())
-        try:
-            yield vpath, path.read_bytes()
-        except OSError as exc:
-            if unreadable is not None:
-                unreadable.append(Unreadable(vpath, str(exc)))
-            continue  # silent-ok: see docstring — check_readability reports it.
-
-    for vpath, member in sorted(_cat.mod_vfs(mod_dir, packed_only=True).items()):
-        if not vpath.lower().endswith(".xml") or vpath.lower() in yielded:
-            continue
-        if predicate is not None and not predicate(vpath):
-            continue
         try:
             yield vpath, _cat.read_member(member)
         except (OSError, ValueError) as exc:
             if unreadable is not None:
                 unreadable.append(Unreadable(vpath, str(exc), packed=True))
             continue  # silent-ok: as above.
+
+    # None: the mod folder could not be listed (recorded by _scan_roots). Only the LOOSE
+    # walk is skipped; the catalogs above were read.
+    roots = _scan_roots(mod_dir, predicate, unreadable) or []
+    loose = sorted(p for root in roots for p in _walk_xml(root, mod_dir, unreadable))
+    for path in loose:
+        if not path.is_file():
+            continue
+        vpath = path.relative_to(mod_dir).as_posix()
+        if vpath.lower() in yielded:
+            continue    # the catalog's copy is the one the engine uses
+        if predicate is not None and not predicate(vpath):
+            continue
+        try:
+            yield vpath, path.read_bytes()
+        except OSError as exc:
+            if unreadable is not None:
+                unreadable.append(Unreadable(vpath, str(exc)))
+            continue  # silent-ok: see docstring — check_readability reports it.
 
 
 def iter_mod_text(
@@ -321,7 +364,7 @@ def iter_mod_text(
     source lines rather than parsed structure — and the only option for ``.lua``,
     which is not XML and so can never arrive through `iter_mod_xml`.
 
-    Same ordering contract: loose wins over packed, matching the engine.
+    Same contract: the catalog wins over a loose file, matching the engine.
 
     Measured reason this exists: `_migration.scan_mod` walked `mod_dir.rglob`
     alone, so on a PACKED mod it scanned nothing and reported a clean 9.0 port.
@@ -332,25 +375,11 @@ def iter_mod_text(
     lowered = tuple(s.lower() for s in suffixes)
     yielded: set[str] = set()
 
-    for path in sorted(mod_dir.rglob("*")):
-        if not path.is_file() or not path.name.lower().endswith(lowered):
-            continue
-        vpath = path.relative_to(mod_dir).as_posix()
-        # Claim before reading, for the same reason iter_mod_xml does: a loose
-        # file shadows its packed twin even when it cannot be read.
-        yielded.add(vpath.lower())
-        try:
-            text = path.read_text(encoding="utf-8", errors="replace")
-        except OSError as exc:
-            if unreadable is not None:
-                unreadable.append(Unreadable(vpath, str(exc)))
-            continue
-        yield vpath, text, False
-
     # xml_only=False: .lua members are exactly what the default index drops.
-    for vpath, member in sorted(_cat.mod_vfs(mod_dir, xml_only=False, packed_only=True).items()):
-        if not vpath.lower().endswith(lowered) or vpath.lower() in yielded:
-            continue
+    for vpath, member in _packed_members(mod_dir, lowered, xml_only=False).items():
+        # Claim the vpath BEFORE reading: a member that cannot be read or parsed still
+        # hides its loose twin in the engine, so falling through would model the wrong file.
+        yielded.add(vpath.lower())
         try:
             text = _cat.read_member(member).decode("utf-8", errors="replace")
         except (OSError, ValueError) as exc:
@@ -358,6 +387,20 @@ def iter_mod_text(
                 unreadable.append(Unreadable(vpath, str(exc), packed=True))
             continue
         yield vpath, text, True
+
+    for path in sorted(mod_dir.rglob("*")):
+        if not path.is_file() or not path.name.lower().endswith(lowered):
+            continue
+        vpath = path.relative_to(mod_dir).as_posix()
+        if vpath.lower() in yielded:
+            continue    # the catalog's copy is the one the engine uses
+        try:
+            text = path.read_text(encoding="utf-8", errors="replace")
+        except OSError as exc:
+            if unreadable is not None:
+                unreadable.append(Unreadable(vpath, str(exc)))
+            continue
+        yield vpath, text, False
 
 
 def count_line(shown: int, total: int, noun: str, flag: str = "--limit") -> str:
@@ -409,15 +452,16 @@ def mod_xml_inventory(mod_dir: Path, predicate: Predicate | None = None) -> Cove
     enumeration here would be the very defect this module was created to end (see
     the module docstring — six hand-rolled copies, and the seventh appeared anyway
     in a throwaway script). The loose/packed split is DERIVED from the yielded
-    vpaths, because loose-shadows-packed means a vpath that exists on disk is the
-    one the walk yielded.
+    vpaths, because the catalog wins: a vpath a catalog holds is the one the walk
+    yielded, whether or not a loose twin exists.
     """
+    held = {v.lower() for v in _packed_members(mod_dir, (".xml",))}
     loose = packed = 0
     for vpath, _raw in iter_mod_xml_bytes(mod_dir, predicate):
-        if (mod_dir / vpath).is_file():
-            loose += 1
-        else:
+        if vpath.lower() in held:
             packed += 1
+        else:
+            loose += 1
     return Coverage(mod_dir.name, loose, packed)
 
 

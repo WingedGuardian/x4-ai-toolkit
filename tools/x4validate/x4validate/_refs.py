@@ -218,6 +218,94 @@ def find_dangling(
     return out
 
 
+# --- Ware lookups inside MD / aiscript expressions ----------------------------
+#
+# `find_dangling` reads only @ware ATTRIBUTES and skips every expression-shaped value
+# (`is_script_expression`), so a lookup written INSIDE an expression -- the ordinary MD
+# form, `<add_blueprints wares="[ware.a, ware.b]"/>`, `exact="ware.energycells"` -- was
+# never checked at all, and the validator printed `0 error(s)` for a misspelt id. The
+# engine logs a lookup that finds nothing as `Property lookup failed: <keyword>.<name>`
+# (MEASURED for `roomtype.bar3`; not yet seen in a log for `ware.`).
+#
+# The keyword is clean: vanilla libraries/scriptproperties.xml:2927 defines
+# `<keyword name="ware">` as an import of `/wares/ware/@id` and NOTHING else, so every
+# `ware.<name>` is a ware id, or the dynamic `ware.{expr}` form.
+#
+# Left boundary: not preceded by a word char, `.`, `$` or `@`. That excludes properties
+# (`$offer.ware.name`, `event.param.ware`), variables (`$ware`), `warebasket.` (another
+# keyword: the char after `ware` is not `.`), and splits off the null-tolerant `@ware.x`,
+# whose author asked for "null if absent" -- not judged, but COUNTED by the caller.
+MD_WARE_LOOKUP = re.compile(r"(?<![\w.$@])(@?)ware\.(\{|[A-Za-z_][A-Za-z0-9_]*(?![A-Za-z0-9_]))(\?(?!\?))?")
+
+#: Diff-operation attributes that hold an XPath, not a script expression
+#: (same set as `_exprlint._SKIP_ATTRS`).
+_MD_SKIP_ATTRS = frozenset({"sel", "if"})
+
+#: A quoted string inside an expression (`'removed %s (ware.scrap)'.[$w]`) is text, and so is a `comment` attribute.
+#: Vanilla writes ware names in both.
+_MD_STRING = re.compile(r"'(?:\\.|[^'\\])*'")
+
+
+@dataclass
+class MdWareLookup:
+    ware: str        # the id, or "{" for a dynamic lookup
+    line: int
+    tolerant: bool   # written as `@ware.x` or asked with `ware.x?`
+    dynamic: bool    # written as `ware.{...}`
+    op: int | None = None  # position among a diff's ops (the key of `Report.guarded_off`)
+
+
+def is_script_vpath(vpath: str) -> bool:
+    """True for an md/ or aiscripts/ file, direct or behind `extensions/<owner>/`."""
+    parts = vpath.replace("\\", "/").lower().split("/")
+    if len(parts) > 2 and parts[0] == "extensions":
+        parts = parts[2:]
+    return len(parts) > 1 and parts[0] in ("md", "aiscripts")
+
+
+def md_ware_lookups(root: etree._Element | None) -> list[MdWareLookup]:
+    """Every `ware.<id>` lookup in the attribute VALUES of an MD/aiscript document.
+
+    Attributes only: MD expressions live in attributes, and comments are not attributes,
+    so a commented-out id is never read. Diff-op `sel`/`if` are XPath, skipped.
+    Deliberately UNFILTERED for tolerant/dynamic forms -- the caller counts what it skips.
+    """
+    out: list[MdWareLookup] = []
+    if root is None:
+        return out
+
+    def scan(value: str, line: int, op: int | None) -> None:
+        for m in MD_WARE_LOOKUP.finditer(_MD_STRING.sub("''", value)):
+            wid = m.group(2)
+            out.append(MdWareLookup(wid, line, tolerant=bool(m.group(1) or m.group(3)),
+                                    dynamic=(wid == "{"), op=op))
+
+    def walk(top, op: int | None) -> None:
+        for el in top.iter():
+            if not isinstance(el.tag, str):
+                continue
+            for name, value in el.attrib.items():
+                if name in _MD_SKIP_ATTRS or name == "comment" or "ware." not in value:
+                    continue
+                scan(value, el.sourceline or 0, op)
+
+    if root.tag != "diff":
+        walk(root, None)
+        return out
+    for i, op in enumerate(o for o in root if isinstance(o.tag, str)):
+        walk(op, i)
+        # A diff can also set an ATTRIBUTE through op text (RFC 5261):
+        #   <replace sel="//cue[@name='X']/actions/set_value/@exact">ware.foo</replace>
+        #   <add sel="//cue[@name='X']/actions/set_value" type="@exact">ware.foo</add>
+        # That value is an expression too, but it is element text, not an attribute.
+        if not (op.text and "ware." in op.text):
+            continue
+        if ((op.tag == "replace" and re.search(r"/@[\w:-]+\s*$", op.get("sel") or ""))
+                or (op.tag == "add" and (op.get("type") or "").startswith("@"))):
+            scan(op.text, op.sourceline or 0, i)
+    return out
+
+
 # --- Completeness (vanilla-analogue footprint diff) ---------------------------
 
 

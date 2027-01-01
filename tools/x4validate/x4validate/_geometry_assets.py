@@ -233,6 +233,19 @@ class World:
         return stamps
 
     def _raw(self, root, path):
+        # The catalog wins over a loose file at the same path (`_cat.read_owned`).
+        member = self._catalog(root).get(path.lower())
+        for catalog, members in self.unqualified_catalogs[root]:
+            if path.lower() in members:
+                raise GeometryError(f"matching/unknown-version catalog requires qualification: {root.name}/{catalog}: {path}")
+        if member is not None:
+            if member.size > MAX_BYTES:
+                raise GeometryError("packed asset byte budget exceeded")
+            data = _cat.read_member(member)
+            self.io["storage_reads"] += 1
+            self.io["storage_bytes"] += len(data)
+            return data, dict(owner=root.name, path=member.path, binary_root=str(root),
+                                                 storage=member.cat_path.name)
         # Resolve each segment case-insensitively, detecting ambiguity on POSIX.
         p = root
         for segment in path.split("/"):
@@ -256,19 +269,7 @@ class World:
             self.io["storage_reads"] += 1
             self.io["storage_bytes"] += len(data)
             return data, dict(owner=root.name, path=path, storage="loose", binary_root=str(root))
-        member = self._catalog(root).get(path.lower())
-        for catalog, members in self.unqualified_catalogs[root]:
-            if path.lower() in members:
-                raise GeometryError(f"matching/unknown-version catalog requires qualification: {root.name}/{catalog}: {path}")
-        if member is None:
-            return None
-        if member.size > MAX_BYTES:
-            raise GeometryError("packed asset byte budget exceeded")
-        data = _cat.read_member(member)
-        self.io["storage_reads"] += 1
-        self.io["storage_bytes"] += len(data)
-        return data, dict(owner=root.name, path=member.path, binary_root=str(root),
-                                             storage=member.cat_path.name)
+        return None
 
     def binary_choices(self, value):
         """Ordered exact VFS candidates, shared by reads and refusal diagnostics."""

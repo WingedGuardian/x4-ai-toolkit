@@ -139,14 +139,14 @@ def test_merge_reads_packed_overlay(tmp_path):
     assert res.tree.xpath("//ware[@id='ore']/price/@average") == ["777"]
 
 
-def test_loose_overrides_packed_in_same_mod(tmp_path):
+def test_packed_overrides_loose_in_same_mod(tmp_path):
     mod = tmp_path / "mymod"
     _write_cat(mod, "ext_01.cat", [("md/x.xml", b"<packed/>")])
     loose = mod / "md" / "x.xml"
     loose.parent.mkdir(parents=True, exist_ok=True)
     loose.write_text("<loose/>")
     root = _merge.overlay_root(mod, "md/x.xml")
-    assert root.tag == "loose"
+    assert root.tag == "packed"     # MEASURED in game 2026-12-24
 
 
 def test_read_path_reads_non_xml_members(tmp_path):

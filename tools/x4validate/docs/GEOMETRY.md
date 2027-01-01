@@ -85,7 +85,7 @@ an experimental score is not a probability or a mod-removal recommendation.
 ## Extraction contract and limits
 
 XML uses the toolkit's effective merge. Binary reads resolve explicit namespaces,
-nested overrides, case-insensitive paths, loose-over-packed precedence, later
+nested overrides, case-insensitive paths, packed-over-loose precedence, later
 catalogs, and configured base archive ranges. They never use basename fallback.
 Configured DLC reference folders may contain XML only; binary lookup also checks
 the matching installed DLC folder/catalogs, after the reference copy and before

@@ -793,6 +793,11 @@ def _cmd_coverage(con, args) -> int:
                 print(f"        - {str(item).split(': ', 1)[0]}")
             if len(items) > 10:
                 print(f"        ... and {len(items) - 10} more")
+    if int(meta.get("refused_ops") or 0):
+        print(f"  refused patches : {meta['refused_ops']} text patch(es) NOT applied (what the game does with them is not "
+              "known); the text is stored unchanged")
+        for item in _json.loads(meta.get("refused_op_samples") or "[]"):
+            print(f"        - {item}")
     if "truncated_props" in meta:
         truncated = int(meta["truncated_props"] or 0)
         print(f"  truncated props : {truncated}"

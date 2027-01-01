@@ -55,31 +55,18 @@ UNREADABLE: list[str] = []
 
 
 def mod_docs(mod: Path):
-    """(vpath, bytes) for every XML the mod ships, packed or loose.
-
-    Packed first, then the loose `iglob` below — the reverse of `_scan`'s order,
-    and without `_scan`'s `yielded` shadowing set, so a vpath shipped BOTH ways is
-    yielded twice and the packed copy is audited even though the engine ignores it
-    (loose shadows packed). MEASURED 2026-08-13 over 123 installed mods: exactly
-    **1 mod, 1 file** does that (`rook`, `t/0001.xml`), so the divergence is real
-    and negligible. Recorded rather than fixed; revisit if that count grows.
-    """
+    """(vpath, bytes) for every XML the mod ships, each path ONCE and in the copy the engine
+    uses (the catalog's, where a loose twin exists: `_cat.read_owned`)."""
+    from x4validate import _scan
+    bad: list = []
     try:
-        for vp, mem in _cat.mod_vfs(mod, packed_only=True).items():  # packed-ok: loose iglob below
-            try:
-                yield vp, _cat.read_member(mem, verify=False)
-            except Exception as exc:                    # a reader failure is itself a finding
-                UNREADABLE.append(f"{mod.name}/{vp}: {exc!r}")
+        yield from _scan.iter_mod_xml_bytes(mod, unreadable=bad)
     except Exception as exc:
         # NOT `pass`: an unreadable archive means NONE of this mod's ops were
         # audited. Swallowing that turns "I could not check this mod" into
         # "this mod is clean" — the exact failure this gate exists to catch.
         UNREADABLE.append(f"{mod.name}: catalog unreadable ({exc!r})")
-    for p in glob.iglob(str(mod / "**" / "*.xml"), recursive=True):
-        try:
-            yield os.path.relpath(p, mod).replace("\\", "/"), open(p, "rb").read()
-        except Exception as exc:
-            UNREADABLE.append(f"{mod.name}/{p}: {exc!r}")
+    UNREADABLE.extend(f"{mod.name}/{u}" for u in bad)
 
 
 def cross_mod_base(vpath: str, mods_by_name: dict) -> etree._Element | None:
@@ -96,18 +83,10 @@ def cross_mod_base(vpath: str, mods_by_name: dict) -> etree._Element | None:
     if owner is None:
         return None
     rel = "/".join(parts[2:])
-    data = None
-    loose = owner / rel
-    if loose.is_file():
-        try:
-            data = loose.read_bytes()
-        except OSError:
-            return None  # silent-ok: counted by the caller as "no base doc anywhere"
-    else:
-        try:
-            data = _cat.read_path(owner, rel, verify=False)
-        except Exception:
-            return None  # silent-ok: counted as "no base doc anywhere"
+    try:
+        data = _cat.read_owned(owner, rel)
+    except Exception:
+        return None  # silent-ok: counted by the caller as "no base doc anywhere"
     if not data:
         return None
     try:

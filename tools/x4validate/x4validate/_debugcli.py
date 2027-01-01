@@ -511,7 +511,7 @@ def main(argv: list[str] | None = None) -> int:
 
     p = argparse.ArgumentParser(
         prog="x4debug",
-        description="Triage the engine's debug.txt, and compare it to what we predicted.")
+        description="Triage the engine's debug.txt, compare it to what we predicted, and read crash dumps.")
     p.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     sub = p.add_subparsers(dest="cmd", required=True)
 
@@ -532,7 +532,14 @@ def main(argv: list[str] | None = None) -> int:
     pb.add_argument("log", nargs="?", help="debug.txt (default: $X4_DEBUGLOG / $X4_PROFILE)")
     pb.add_argument("--dest", help="archive dir (default: dev\\_reports\\debug)")
 
+    px = sub.add_parser("crash", help="read X4's crash dumps: where the game stopped, and which mods had DLLs loaded")
+    px.add_argument("dump", nargs="*", help="dump file(s) (default: the newest X4_*.dmp in the game folder)")
+    px.add_argument("--all", action="store_true", help="every dump in the game folder, oldest first")
+
     args = p.parse_args(argv)
+
+    if args.cmd == "crash":
+        return _crash_cmd(args)
 
     log = _resolve_log(getattr(args, "log", None))
     if log is None:
@@ -586,6 +593,20 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     return _crosscheck_cmd(args, log)
+
+
+def _crash_cmd(args) -> int:
+    from . import _crash
+
+    found = _crash.find(_paths.game_root())
+    paths = [Path(d) for d in args.dump] or (found if args.all else found[-1:])
+    if not paths:
+        print("x4debug: no X4_*.dmp in the game folder ($X4_GAME), and none was named. That is not proof that nothing "
+              "crashed: X4 does not always write one, and it may have been deleted.", file=sys.stderr)
+        return 2
+    lines, code = _crash.report(paths, found)
+    print("\n".join(lines))
+    return code
 
 
 def _crosscheck_cmd(args, log: Path) -> int:

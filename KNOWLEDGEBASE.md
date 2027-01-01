@@ -265,7 +265,7 @@ effective-tree diffing, or semantic comparison (survey 2026-07-05: closest is x4
 - **`_cat.py`** — our own CAT/DAT reader (format independently verified; byte-identical to
   meethune/x4cat on real OVERHAUL data). Reads `ext_*` AND `subst_*` catalogs, MD5-verified, XML/XSD
   members only, **case-insensitive vpath lookup** (OVERHAUL ships `t/0001-L007.xml`, others `l007`).
-  Wired into `_merge.build_effective` via `overlay_root()` (loose-over-packed) so packed mods
+  Wired into `_merge.build_effective` via `overlay_root()` (the catalog over a loose twin) so packed mods
   (OVERHAUL, 217 MB / 1,613 XML members) are finally visible to ALL our tooling.
 - **`x4compat check <mod>`** (`_compat.py`) — collision classes: **HARD** (≥2 mods replace/remove
   the same resolved node → later load-order wins, earlier silently dead), **UNION-KEY** (≥2 mods
@@ -599,7 +599,7 @@ When remote-controlling X4 via **RustDesk** (or similar remote desktop software)
 
 ### Loose Files vs CAT/DAT
 - During development, loose files in an extension folder load identically to packed CAT/DAT
-- The game reads loose files and CAT/DAT — loose files take priority if both exist
+- The game reads loose files and CAT/DAT. When one mod ships a path BOTH ways, its CATALOG wins and the loose file has no effect (MEASURED 2026-12-24, issue #79; `_cat.read_owned`). The mod's own `content.xml` is read loose
 - Always develop with loose files; only pack for distribution
 
 ---

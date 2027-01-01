@@ -437,7 +437,7 @@ memory or from another session -- a remembered id was stale within a day here.
 | F332 | A delete INSIDE the game install (extensions/ and deployed mods included) only ADVISED where the workspace rule says deleting inside an X4 directory asks | **POLICY DRIFT (read)** · PRE-ARC (bd45eef, 2026-10-02) | test-hooks: 3 rows red at ba370f9 (advise, want ask); audit0924: 4 rows red; replay 2026-10-27: 53 of 53,662 game-root commands advise -> ask, 110 stay advise, 0 other facts changed | CHANGED 2026-10-26, NARROWED 2026-10-27 (user) - rm_deployed_mod asks once per command naming every mod; other game-install deletes advise; install/extensions wholesale and reference/ stay deny |
 | F333 | Three deployed-mod delete shapes the shell guard does not read: a python `shutil.rmtree` literal, a path through a junction to `extensions/`, and a root held in an unknown variable | **OPEN LIMIT (measured)** · PRE-ARC | release review of the 4.0.1 deployed-mod rule (2026-10-27): each allowed at a1d876a, ba370f9 and the merged head alike, in sandbox roots | open; see entry · NOTE 2026-11-11: shape (b), a path through a junction to `extensions/`, is read since F360 (4.1.1): MEASURED, the deployed-mod ask fact fires through such a junction at v4.1.1 and now (facts() only). |
 | F334 | `x4housekeep report` crashed on a name Windows lists but cannot reach (trailing `.`/space), and its scratchpad size row could never pass a junction | **DEFECT (measured)** · PRE-ARC | real report: FileNotFoundError on 2 such names; after the fix the row reads `>= 3.16 GiB` with 2 names and 6 links named; delete/move paths already failed closed (4 sites read) | FIXED 2026-10-31 - report rows give a lower bound naming what was not counted; delete paths unchanged |
-| F335 | A diff op whose `sel` ends in `/text()` is not applied by `_merge`, and nothing reports it | **OPEN LIMIT (measured)** · PRE-ARC | toy t-file: `replace .../t[@id='4']/text()` leaves the old text, node replace applies; corpus x4raw 2026-11-01: 0 of 22,457 `@sel` contain `text()` (two query shapes) | open; no installed mod uses it; see entry |
+| F335 | A diff op whose `sel` ends in `/text()` is not applied by `_merge`, and nothing reports it | **CLOSED for `<replace>` (4.5)**, rest open · PRE-ARC | toy t-file: `replace .../t[@id='4']/text()` left the old text, node replace applies; corpus x4raw 2026-11-01: 0 of 22,457 `@sel` contain `text()` (two query shapes) | `<remove>` and `<add>` on `text()` stay refused, and named; see entry |
 | F336 | The BaseX builders swallow a refused `DROP DB` (`>/dev/null 2>&1 \|\| true`), so a reader holding the DB turns into a confusing receipt refusal | ✅ **SUPERSEDED 2026-11-07 (F361)**, was OPEN LIMIT (measured) · PRE-ARC | M2 2026-11-01, private DBPATH: with a reader attached `DROP DB` rc 1 "opened by another process", reader unaffected (3\|3); control without reader: DROP + ALTER rc 0 | SUPERSEDED 2026-11-07 by F361: the builders no longer DROP; its ALTER claim is corrected there |
 | F337 | OpenCode runs no session-start canary, so the KB note, housekeep sweep and x4fresh auto-rebuild never start there | **OPEN LIMIT (read)** · PRE-ARC | `opencode_plugin.mjs:427-439` session path renders preferences only (`opencode.py:234`); Claude and Codex both run session-canary.sh | open; see entry |
 | F338 | `x4effective dump --annotate` reports who WON each node, and keeps no attribute history inside a replaced subtree | **SCOPE LIMIT (read)** · IN-ARC | `_provenance.Recorder.elem_replaced` drops the old subtree's attribute records (by design); after a whole-file replace (`full_override`) no node has a record, so none is annotated and the header names the replacing origin instead. Real-data run 2026-11-01 on `aiscripts/order.fight.escort.xml` (base + 5 mods): 109 annotated nodes, all attributed to a mod and op line | documented in `--help`; not fixed |
@@ -896,7 +896,7 @@ reference tree (8.9s → 2.5s), and `vro` end-to-end **26.6s → 16.3s** with by
 (14 errors, 3 info). Affordable per-name because the tier is rarely reached: 7 distinct references
 across 114 mods, at most 2 for any one mod, and answers are cached both ways.
 
-`_scan.iter_mod_xml_bytes` shares `iter_mod_xml`'s enumeration and its loose-shadows-packed rule, so
+`_scan.iter_mod_xml_bytes` shares `iter_mod_xml`'s enumeration and its rule for a path that exists both ways (the catalog wins since 4.5, #79), so
 the speedup cannot reintroduce the packed-mod blindness that this register exists to track.
 
 ## F15 — `TEXT_FILES` was a hardcoded two-entry list · **DEFECT** · confidence 97%
@@ -1585,8 +1585,8 @@ seventh."* It guaranteed correctly.
 Two candidate fixes were killed by checking before building:
 
 1. **"Build a shared packed+loose helper."** It already exists and is correct:
-   `_scan.iter_mod_xml` / `iter_mod_xml_bytes`, loose THEN packed with the engine's
-   loose-shadows-packed rule. `tests/test_dlc_enumeration.py` says so outright. The failure was
+   `_scan.iter_mod_xml` / `iter_mod_xml_bytes`, packed and loose with the engine's
+   rule for a path that exists both ways (the catalog wins since 4.5, #79). `tests/test_dlc_enumeration.py` says so outright. The failure was
    **not routing to it**, not a missing abstraction.
 2. **"AST-guard the package."** It would **not** have caught this: the bug lived in a throwaway
    script, which no linter sees. The existing `# silent-ok:` guard walks the package only.
@@ -12033,6 +12033,13 @@ Population: x4raw 2026-11-01 (stale by one mod, whose new file has no `text()`):
 attributes contain `text()`**, by an `ends-with` query over replace/add/remove and a `contains` query
 over every `@sel` (control non-zero). No installed mod is affected today. Open: either apply `text()`
 targets in `_merge` or report them as unapplied, after measuring what the engine does with one.
+
+**CLOSED for `<replace>` 2027-01-01 (#89, toolkit 4.5).** "No installed mod uses it" held for this modlist only: a
+reporter's 225 active mods hold 25 such ops, all `<replace>` in t-files, in four mods, and 9 names stayed vanilla in the
+text table. The game opened those files and logged no error for them, while it logs a selector that finds nothing. Now
+applied: `<replace>` with a text, on the text of an element that holds no other element. That it sets the element's text
+is READ (X4Kit's notes on X4.exe 9.00), not seen on screen. `<remove>`, `<add>` and mixed content stay refused, and the
+text table names them. MEASURED 2027-01-01 on this modlist: 0 of 23,852 ops select a text node.
 
 ## F336 - the BaseX builders hide a refused `DROP DB` · ✅ **SUPERSEDED 2026-11-07 (F361)**, was OPEN LIMIT (measured) · PRE-ARC · confidence 90%
 

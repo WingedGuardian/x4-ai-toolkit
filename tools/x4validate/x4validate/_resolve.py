@@ -121,15 +121,12 @@ class _Roots:
 
 
 def _read_source(root: Path, rel: str) -> etree._Element | None:
-    """Parse *rel* under *root*, LOOSE first then inside the root's .cat catalogs.
+    """Parse *rel* under *root*, from its .cat catalogs or else loose (`_cat.read_owned`).
 
     A packed mod has no loose XML at all, so a `.is_file()`-only read returns
     None for every file it owns — indistinguishable from "this mod has no index".
     """
-    f = root / rel
-    if f.is_file():
-        return _merge.parse_file(f)
-    data = _cat.read_path(root, rel)
+    data = _cat.read_owned(root, rel)
     return _merge.parse_bytes(data) if data is not None else None
 
 
@@ -282,7 +279,9 @@ def _with_merged(name: str, root: Path, value: str, ordered: list[Path],
     if rkey not in cache:
         p = resolve_path(root, value)
         try:
-            raw = p.read_bytes() if p.is_file() else _cat.read_path(root, rel)
+            raw = _cat.read_path(root, rel)     # the catalog wins over a loose copy
+            if raw is None and p.is_file():
+                raw = p.read_bytes()
         except (OSError, ValueError) as exc:
             cache[rkey] = exc
         else:
@@ -438,11 +437,11 @@ def _registered_bytes(root: Path, value: str) -> tuple[bytes | None, bool]:
     """(bytes, packed) of the file an index entry points at; (None, False) if there is none.
 
     OSError when the file is there and cannot be read: a packed one whose md5 or size is wrong too."""
+    data = _cat.read_path(root, _rel_of(value))     # the catalog wins over a loose copy
+    if data is not None:
+        return data, True
     p = resolve_path(root, value)
-    if p.is_file():
-        return p.read_bytes(), False
-    data = _cat.read_path(root, _rel_of(value))
-    return data, data is not None
+    return (p.read_bytes() if p.is_file() else None), False
 
 
 def read_indexed(index: dict[str, tuple[Path, str]], name: str) -> Located | None:

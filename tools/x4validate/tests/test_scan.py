@@ -60,19 +60,19 @@ def test_unparseable_packed_file_is_recorded(tmp_path):
     assert len(bad) == 1 and bad[0].packed
 
 
-def test_a_malformed_loose_file_shadows_its_packed_twin(tmp_path):
-    """The engine does not fall through to the packed copy, so neither do we.
+def test_a_malformed_packed_file_shadows_its_loose_twin(tmp_path):
+    """The engine does not fall through to the loose copy, so neither do we.
 
-    Silently using the packed twin would model a file the game never reads —
+    Silently using the loose twin would model a file the game never reads —
     a wrong answer that looks like a clean one.
     """
     mod = tmp_path / "both"
-    _write_cat(mod, "ext_01.cat", [("md/x.xml", b"<mdscript name='packed'/>")])
+    _write_cat(mod, "ext_01.cat", [("md/x.xml", b"<mdscript")])
     (mod / "md").mkdir(parents=True, exist_ok=True)
-    (mod / "md" / "x.xml").write_text("<mdscript", encoding="utf-8")
+    (mod / "md" / "x.xml").write_text("<mdscript name='loose'/>", encoding="utf-8")
     bad: list = []
     assert [v for v, _ in _scan.iter_mod_xml(mod, unreadable=bad)] == []
-    assert len(bad) == 1 and not bad[0].packed
+    assert len(bad) == 1 and bad[0].packed
 
 
 def test_predicate_narrows_the_walk_without_losing_files(tmp_path):
@@ -165,14 +165,14 @@ def test_iter_mod_text_reads_lua_inside_the_catalog(tmp_path):
     assert got["ui/lua_loader.lua"][1] is True          # reported as packed
 
 
-def test_iter_mod_text_loose_file_shadows_its_packed_twin(tmp_path):
-    """Same ordering contract as iter_mod_xml — the engine prefers loose."""
+def test_iter_mod_text_packed_file_shadows_its_loose_twin(tmp_path):
+    """Same ordering contract as iter_mod_xml — the engine prefers the catalog."""
     mod = tmp_path / "mod"
     _write_cat(mod, "ext_01.cat", [("ui/x.lua", b"PACKED\n")])
     (mod / "ui").mkdir(parents=True, exist_ok=True)
     (mod / "ui/x.lua").write_text("LOOSE\n", encoding="utf-8")
     got = [(v, t.strip(), p) for v, t, p in _scan.iter_mod_text(mod, (".lua",))]
-    assert got == [("ui/x.lua", "LOOSE", False)]
+    assert got == [("ui/x.lua", "PACKED", True)]
 
 
 def test_migration_scan_sees_a_packed_mod(tmp_path):

@@ -40,3 +40,4 @@ __pycache__/
 # defect the path-resolution fix in this same commit removes from the scripts.
 _eff/effective-manifest.json
 stage-manifest.json
+stage-delete-loose.txt

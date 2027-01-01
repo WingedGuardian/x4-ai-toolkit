@@ -1730,6 +1730,8 @@ function Recycle-BeforeCopy($dest) {
     Write-Host '  No toolkit file has been copied, so this folder is still the old version. A changed CLAUDE.md, AGENTS.md or' -ForegroundColor Red
     Write-Host '  KNOWLEDGEBASE.md may already be kept under the name given above. Another program may have a file open: close' -ForegroundColor Red
     Write-Host '  editors, terminals and agents that use this folder, then run the same command again. That is safe.' -ForegroundColor Red
+    Write-Host '  If the reason names a .venv: uv shares libraries between Python environments, so a Python program from ANOTHER' -ForegroundColor Red
+    Write-Host '  folder can hold them too. Close every running Python tool, then run it again.' -ForegroundColor Red
     Write-Host '  Only if the reason says the Recycle Bin is full or could not be checked: empty it or raise its maximum size first.' -ForegroundColor Red
     exit 1
   }

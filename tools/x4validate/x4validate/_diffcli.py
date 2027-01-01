@@ -82,6 +82,15 @@ def _print_uncompared(dirs: list[Path]) -> None:
               + "); whether they differ is not known here")
 
 
+def _print_overridden(dirs: list[Path]) -> None:
+    """Loose files the comparison did not use, because the same mod's catalog holds another copy."""
+    for d in dirs:
+        loose = [v for v in _scan.overridden_loose(d) if v.lower().endswith(".xml")]      # all that is compared here
+        if loose:
+            print(f"  not used in {d.name}: {len(loose)} loose file(s), e.g. {loose[0]} -- the mod's catalog holds another "
+                  "copy, which the game reads, so the catalog's was compared")
+
+
 def _fmt_summary(md: ModDiff) -> str:
     ch, ad, rm = md.changed(), md.added(), md.removed()
     lines = [f"# diff  {Path(md.old).name}  ->  {Path(md.new).name}",
@@ -155,6 +164,7 @@ def main(argv: list[str] | None = None) -> int:
     md = diff_mods(baseline, Path(args.new))
     print(_fmt_summary(md))
     _print_uncompared([*baseline, Path(args.new)])
+    _print_overridden([*baseline, Path(args.new)])
 
     if args.file and _names_manifest(args.file):
         return _print_manifest_file(md.manifest)
@@ -279,6 +289,7 @@ def _three_way(args) -> int:
     print(f"  manifest {MANIFEST} base -> current: {_manifest_text(r.manifest_current)}")
     print("    (the manifest is reported here and never classified above)")
     _print_uncompared([*base, Path(args.old), Path(args.new)])
+    _print_overridden([*base, Path(args.old), Path(args.new)])
 
     # A rewritten vpath is a transforming step and says so. Reported BEFORE the
     # exclusions, because it is what moves a document out of them.

@@ -21,6 +21,8 @@ Then, for any mod the log names:
   against the ops x4validate predicted would fail. Three buckets, never two totals: agreed,
   predicted-only (a stale prediction, or an op that never ran), and **observed-only**, which is a
   blind spot in the validator and should be reported as one.
+- `uv run --python 3.13 x4debug crash [dump]` — after a crash to desktop: reads the newest `X4_*.dmp` in the game folder
+  and says where the game stopped and which mods had DLLs loaded. It gives a lead to test, never the cause.
 - `uv run --python 3.13 x4debug baseline` — archive the log with a content fingerprint, so the NEXT launch can be
   diffed against this one instead of against a remembered number.
 

@@ -3,16 +3,18 @@
 # `x4debug`
 
 ```text
-usage: x4debug [-h] [--version] {triage,crosscheck,baseline} ...
+usage: x4debug [-h] [--version] {triage,crosscheck,baseline,crash} ...
 
-Triage the engine's debug.txt, and compare it to what we predicted.
+Triage the engine's debug.txt, compare it to what we predicted, and read crash dumps.
 
 positional arguments:
-  {triage,crosscheck,baseline}
+  {triage,crosscheck,baseline,crash}
     triage              bucket every [=ERROR=] line by mod, script or subsystem, and name the
                         entities the engine named
     crosscheck          per-item diff of engine-skipped ops vs x4validate's prediction
     baseline            archive this log with a content fingerprint
+    crash               read X4's crash dumps: where the game stopped, and which mods had DLLs
+                        loaded
 
 options:
   -h, --help            show this help message and exit
@@ -57,4 +59,17 @@ positional arguments:
 options:
   -h, --help   show this help message and exit
   --dest DEST  archive dir (default: dev\_reports\debug)
+```
+
+## `x4debug crash`
+
+```text
+usage: x4debug crash [-h] [--all] [dump ...]
+
+positional arguments:
+  dump        dump file(s) (default: the newest X4_*.dmp in the game folder)
+
+options:
+  -h, --help  show this help message and exit
+  --all       every dump in the game folder, oldest first
 ```
