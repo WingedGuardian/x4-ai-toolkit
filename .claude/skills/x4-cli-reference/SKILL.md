@@ -11,16 +11,17 @@ The exact surface of every toolkit CLI, generated from its own argparse help so 
 
 Run a CLI from `$CLAUDE_PROJECT_DIR/tools/x4validate` as `uv run <cli> ...`. The full `--help` of a CLI and of each of its subcommands is in `reference/<cli>.md` -- read it before composing a command line.
 
-13 CLIs, 73 subcommands.
+13 CLIs, 74 subcommands.
 
 | CLI | subcommand | what it does |
 |---|---|---|
 | **`x4compat`** | | Detect how the ENABLED (active) X4 mods collide over the effective XML tree -- the set the engine loads: on disk in any configured extensions root and enabled (the profile entry decides; the manifest's enabled= is only the default when the profile has none), with every required dependency loading. |
 | | `check` | analyze collisions across the enabled (active) modlist |
-| **`x4debug`** | | Triage the engine's debug.txt, and compare it to what we predicted. |
+| **`x4debug`** | | Triage the engine's debug.txt, compare it to what we predicted, and read crash dumps. |
 | | `triage` | bucket every [=ERROR=] line by mod, script or subsystem, and name the entities the engine named |
 | | `crosscheck` | per-item diff of engine-skipped ops vs x4validate's prediction |
 | | `baseline` | archive this log with a content fingerprint |
+| | `crash` | read X4's crash dumps: where the game stopped, and which mods had DLLs loaded |
 | **`x4diff`** | | Semantic XML diff between two mod versions. |
 | **`x4effective`** | | Browse the effective merged values of every X4 entity, with provenance. |
 | | `build` | (re)build the effective store |
