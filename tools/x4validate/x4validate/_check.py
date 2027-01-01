@@ -13,7 +13,8 @@ from typing import NamedTuple
 from lxml import etree
 
 from . import (_cat, _compat, _debuglog, _effective, _exprlint, _loadorder, _merge,
-               _manifestcheck, _migration, _refs, _registry, _resolve, _scan, _xref, _xsd, _modfiles)
+               _manifestcheck, _migration, _refs, _registry, _resolve, _scan, _xref, _xsd, _modfiles,
+               _siblings)
 
 # A ship variant macro file: <base>_<a|b|c|...>_macro.xml
 VARIANT_RE = re.compile(r"^(?P<base>.+)_(?P<v>[a-z0-9])_macro\.xml$")
@@ -949,7 +950,8 @@ def check_readability(mod_dir: Path, config: _merge.Config, report: Report) -> N
                        u.vpath)
 
 
-def _check_ops(diff_root, tree, vpath: str, report: Report) -> None:
+def _check_ops(diff_root, tree, vpath: str, report: Report,
+               config: _merge.Config | None = None) -> None:
     """Report every diff op the ENGINE would not apply, deriving from `apply_diff`.
 
     **One implementation.** This used to re-evaluate each op's `sel=` itself, in
@@ -989,9 +991,25 @@ def _check_ops(diff_root, tree, vpath: str, report: Report) -> None:
                     degraded=True)
         return
 
+    # A document the game ships in several files (`_siblings`): asked only when an op
+    # found nothing here, so every other file costs nothing.
+    sibling = {}
+    if config is not None and any(a.skipped_if or a.detail == "sel matched nothing"
+                                  for a in applied):
+        sibling = _siblings.applied_in_sibling(diff_root, vpath, config)
+
     for i, (op, a) in enumerate(zip(ops, applied)):
         if a.ok and not a.skipped_if:
             continue
+        if i in sibling and (a.skipped_if or a.detail == "sel matched nothing"):
+            other, verdict = sibling[i]
+            if not verdict.ambiguous:
+                report.add("info", "sel",
+                           f"<{op.tag}> applies to a node of {other}, which the engine "
+                           f"reads together with this file (MEASURED 2026-12-21): {a.sel}",
+                           vpath, a.line, sel=a.sel)
+                continue
+            a = verdict  # several matches there: the engine skips the op
         cond = op.get("if")
         if a.skipped_if:
             # A guarded op whose guard is false is a DESIGNED no-op — the idiom for
@@ -1674,7 +1692,7 @@ def _sel_check_file(vpath: str, diff_root, config: _merge.Config, report: Report
         return False
     if _index_load_verdict(vpath, merged, mod_dir, config, report):
         return False
-    _check_ops(diff_root, merged.tree, vpath, report)
+    _check_ops(diff_root, merged.tree, vpath, report, config)
     return True
 
 

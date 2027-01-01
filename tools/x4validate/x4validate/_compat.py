@@ -44,7 +44,7 @@ from pathlib import Path
 from lxml import etree
 
 from x4validate import (_closedpipe, _paths, _cat, _merge, _registry, _scan, _xpath, _input,
-                        _loadorder, _modfiles, _compat_state)
+                        _loadorder, _modfiles, _compat_state, _siblings)
 from x4validate import __version__
 
 #: `{page,text}` localized reference - display text, never a registry identity.
@@ -817,8 +817,16 @@ def _analyze_vpath(
                             (r, i) < (rank[folder], idx) and (cid == removed or cid.startswith(removed + "/"))
                             for r, i, removed in removals)]
                 if not tracked.applied and state != _G_UNEVAL and report is not None and cand_folder in (None, folder):
+                    detail = tracked.detail
+                    diff_root = op.getparent()
+                    if detail == "sel matched nothing" and diff_root is not None:
+                        at = [o for o in diff_root if isinstance(o.tag, str)].index(op)
+                        hit = _siblings.applied_in_sibling(diff_root, vpath, config).get(at)
+                        if hit is not None and not hit[1].ambiguous:
+                            detail = (f"its node is in {hit[0]}; the engine DOES apply it, but "
+                                      "collisions on that node were NOT compared here")
                     report.unapplied.append(f"{folder}/{vpath}:{op.sourceline or 0}: sel={sel!r} "
-                                            f"was not applied: {tracked.detail}" +
+                                            f"was not applied: {detail}" +
                                             (f" ({_guard(op)})" if _guard(op) else ""))
                 for cid in cids:
                     node_map[cid].append(op.tag)
