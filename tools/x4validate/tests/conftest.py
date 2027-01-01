@@ -48,6 +48,12 @@ import pytest
 #: in-process case only.
 sys.dont_write_bytecode = True
 os.environ["X4_HOUSEKEEP_SWEEP"] = "off"  # every subprocess test inherits safe session-start behavior
+# The shared core's prompt hook names unread agent-mailbox mail from the machine's store; a hook run inside a real agent
+# session with mail would print it into a test's output. Tests read a store that does not exist unless they name one
+# (reading never creates it).
+if not os.environ.get("MODDING_HARNESS_MAILBOX_DIR"):
+    import tempfile
+    os.environ["MODDING_HARNESS_MAILBOX_DIR"] = os.path.join(tempfile.gettempdir(), "x4-tests-no-mailbox-%d" % os.getpid())
 
 GATES = Path(__file__).resolve().parent.parent / "gates"
 _TOOLKIT = Path(__file__).resolve().parents[3]

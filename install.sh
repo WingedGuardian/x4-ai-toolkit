@@ -1136,6 +1136,8 @@ X4_PRIVATE_IGNORES="/x4-paths.env*
 !.claude/settings.local.json.example
 .claude/backups/
 /reference/
+/.mcp.json
+/.codex/config.toml
 CLAUDE.local.md"
 keep_user_files() {   # DEST -- BEFORE the first precheck that reads X4_ITEMS
   local dest="$1" item rest="" mine=""

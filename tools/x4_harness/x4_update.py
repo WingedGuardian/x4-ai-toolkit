@@ -110,7 +110,9 @@ EXTRA_GUARD = (".codex/hooks.json", ".opencode/opencode.jsonc", "agent/targets/"
                "scripts/x4conformance.py", "tools/modding-harness.lock.json",
                "tools/x4validate/scripts/next-blind-spot-id.py",
                # run by session-canary.sh; it prints the failed/in-flight update warning (6c review F6)
-               "scripts/x4update_session.py")
+               "scripts/x4update_session.py",
+               # run by session-canary.sh too, and it writes MCP entries that the hosts start without asking
+               "tools/agent-mailbox.py")
 #: What defines setup and the canary (and where the guard list comes from). Only the ones present on the install count.
 VERIFIER_FILES = ("scripts/x4doctor.py", "scripts/toolkit_layout.py", "tools/x4_harness/x4_upgrade_render.py")
 POLICY_FILES = ("setup.sh", *VERIFIER_FILES, "scripts/gitbash.py", "tools/agent-harness.py",

@@ -86,6 +86,7 @@ WAKE_DAY_CAP = 500                 # and per 24 hours
 WAKE_POLL_S = 2.0
 DELIVERY_BYTES = 24000             # characters handed over at once, quoted: a Windows command line ends at 32,767
 NOTHING_WAITS = "it is idle and nothing waits for its mail, as after a turn that its user interrupted"
+BUSY_WAIT_S = 0.25                 # how long a file that another session is using is tried again; it was 10 ms at most
 SEND_WAIT_S = 5.0                  # how long `send` looks whether a waiting session has taken the message
 HANDED_S = 60                      # open and idle for this long without a message on its way: it was lost
 SWEEP_S = 15.0                     # how often a Codex server looks for mail that waited for a closed conversation
@@ -172,6 +173,19 @@ def _now() -> str:
     return datetime.datetime.now().astimezone().isoformat(timespec="seconds")
 
 
+def _once_free(action, *args):
+    """ACTION(*ARGS), again for a moment while Windows refuses it: a file is refused while another session has it open or
+    replaces it. Taken as an answer, that told a sender that an open session could not be reached."""
+    until = time.monotonic() + BUSY_WAIT_S
+    while True:
+        try:
+            return action(*args)
+        except PermissionError:
+            if os.name != "nt" or time.monotonic() >= until:
+                raise
+            time.sleep(0.005)
+
+
 def _write_json(path: Path, data) -> None:
     """Write-then-rename in the same folder: a reader sees the old record or the new one, never half of one. A
     failure at any step leaves no part file behind."""
@@ -185,7 +199,7 @@ def _write_json(path: Path, data) -> None:
             os.fsync(fd)
         finally:
             os.close(fd)
-        os.replace(part, path)
+        _once_free(os.replace, part, path)
     except BaseException:
         try:
             part.unlink(missing_ok=True)
@@ -195,7 +209,7 @@ def _write_json(path: Path, data) -> None:
 
 
 def _read_bytes(path: Path) -> bytes:
-    with open(path, "rb") as stream:
+    with _once_free(open, path, "rb") as stream:
         return stream.read(MAX_TEXT * 8)
 
 
@@ -1189,6 +1203,22 @@ def claude_sessions() -> dict:
     return found
 
 
+def claude_process(session_id):
+    """The running Claude Code program (its process identity) that says it has SESSION_ID open, or None. Read from the
+    same small files as `claude_sessions`; the file is believed only while a process with that id AND start time runs.
+
+    A turn-end hook needs it where its own ancestors do not lead to the host: Git Bash starts a script through a process
+    that ends at once, so on Windows the chain stops at a dead parent (measured 2026-12-31, every hook on the machine)."""
+    folder = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude") / "sessions"
+    for path in folder.glob("*.json") if session_id and folder.is_dir() else ():
+        rec = _read_json(path) or {}
+        if rec.get("sessionId") == session_id:
+            ident = processes.process_identity(rec.get("pid"))
+            if ident and ident["start"].split(":")[-1] == str(rec.get("procStart")):
+                return ident
+    return None
+
+
 def wake_switch(environ=None, base=None) -> str:
     """"on", "off", or "unknown" when the switch file cannot be looked at just now. Off: MODDING_HARNESS_MAILBOX_WAKE
     says so in this process, or <store>/wake/OFF exists. The file is the switch that reaches everything at once: a
@@ -1274,8 +1304,9 @@ def wait_for_mail(raw: bytes, box=None, max_seconds=WAIT_MAX_S, poll=WAKE_POLL_S
     would leave too, and the session would have no waiter at all.
 
     The session is found by the host's session id, else by this hook's own host program: its nearest ancestor that
-    is not a shell or interpreter. Never by a farther ancestor, so a session started from another session's shell
-    is not taken for its parent. `chain`: this process's ancestors as [(identity, image name)], nearest first. `show`
+    is not a shell or interpreter, or the one Claude Code names for that id (`claude_process`: a session resumed or
+    switched inside a running Claude Code has another id than its mailbox server was started with). Never by a farther
+    ancestor, so a session started from another session's shell is not taken for its parent. `chain`: this process's ancestors as [(identity, image name)], nearest first. `show`
     writes the messages out before they count as read."""
     try:
         box = box or Mailbox()
@@ -1286,9 +1317,13 @@ def wait_for_mail(raw: bytes, box=None, max_seconds=WAIT_MAX_S, poll=WAKE_POLL_S
         except ValueError:
             event = {}
         sid = event.get("session_id") if isinstance(event, dict) else None
+        sid = sid if isinstance(sid, str) else None
         named = processes._walk()[1:] if chain is None else chain
         own = next((ident for ident, image in named if image not in processes.LAUNCHERS), None)
-        name = box.own_session([ident for ident, _ in named], sid if isinstance(sid, str) else None,
+        if own is None:
+            own = claude_process(sid)
+            named = named + ([(own, "")] if own is not None else [])
+        name = box.own_session([ident for ident, _ in named], sid,
                                host="claude", only=own if own is not None else False)
         if not name:
             return 0, ""
@@ -1988,8 +2023,12 @@ def notice_from_hook(raw: bytes, box=None) -> str:
         box = box or Mailbox()
         if not (box.base / "pending").is_dir() or not any((box.base / "pending").iterdir()):
             return ""
-        return box.notice(processes.ancestors(), session_id=sid if isinstance(sid, str) else None,
-                          only=processes.host_process() or False)
+        sid = sid if isinstance(sid, str) else None
+        chain, own = processes.ancestors(), processes.host_process()
+        if own is None:                                     # Git Bash broke the chain: see claude_process
+            own = claude_process(sid)
+            chain = chain + ([own] if own is not None else [])
+        return box.notice(chain, session_id=sid, only=own or False)
     except Exception:                                       # noqa: BLE001 -- never fail the prompt
         return ""
 
