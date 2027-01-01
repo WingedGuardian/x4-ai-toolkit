@@ -235,18 +235,22 @@ def find_dangling(
 # (`$offer.ware.name`, `event.param.ware`), variables (`$ware`), `warebasket.` (another
 # keyword: the char after `ware` is not `.`), and splits off the null-tolerant `@ware.x`,
 # whose author asked for "null if absent" -- not judged, but COUNTED by the caller.
-MD_WARE_LOOKUP = re.compile(r"(?<![\w.$@])(@?)ware\.(\{|[A-Za-z_][A-Za-z0-9_]*)")
+MD_WARE_LOOKUP = re.compile(r"(?<![\w.$@])(@?)ware\.(\{|[A-Za-z_][A-Za-z0-9_]*(?![A-Za-z0-9_]))(\?(?!\?))?")
 
 #: Diff-operation attributes that hold an XPath, not a script expression
 #: (same set as `_exprlint._SKIP_ATTRS`).
 _MD_SKIP_ATTRS = frozenset({"sel", "if"})
+
+#: A quoted string inside an expression (`'removed %s (ware.scrap)'.[$w]`) is text, and so is a `comment` attribute.
+#: Vanilla writes ware names in both.
+_MD_STRING = re.compile(r"'(?:\\.|[^'\\])*'")
 
 
 @dataclass
 class MdWareLookup:
     ware: str        # the id, or "{" for a dynamic lookup
     line: int
-    tolerant: bool   # written as `@ware.x`
+    tolerant: bool   # written as `@ware.x` or asked with `ware.x?`
     dynamic: bool    # written as `ware.{...}`
     op: int | None = None  # position among a diff's ops (the key of `Report.guarded_off`)
 
@@ -271,9 +275,9 @@ def md_ware_lookups(root: etree._Element | None) -> list[MdWareLookup]:
         return out
 
     def scan(value: str, line: int, op: int | None) -> None:
-        for m in MD_WARE_LOOKUP.finditer(value):
+        for m in MD_WARE_LOOKUP.finditer(_MD_STRING.sub("''", value)):
             wid = m.group(2)
-            out.append(MdWareLookup(wid, line, tolerant=bool(m.group(1)),
+            out.append(MdWareLookup(wid, line, tolerant=bool(m.group(1) or m.group(3)),
                                     dynamic=(wid == "{"), op=op))
 
     def walk(top, op: int | None) -> None:
@@ -281,7 +285,7 @@ def md_ware_lookups(root: etree._Element | None) -> list[MdWareLookup]:
             if not isinstance(el.tag, str):
                 continue
             for name, value in el.attrib.items():
-                if name in _MD_SKIP_ATTRS or "ware." not in value:
+                if name in _MD_SKIP_ATTRS or name == "comment" or "ware." not in value:
                     continue
                 scan(value, el.sourceline or 0, op)
 

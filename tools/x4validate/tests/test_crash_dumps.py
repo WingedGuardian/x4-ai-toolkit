@@ -86,6 +86,16 @@ def test_a_damaged_dump_is_named_and_never_reported_as_read(tmp_path, capsys, da
     assert code == 1 and "NOT READ" in out and "X4.exe" in out
 
 
+def test_a_dump_named_by_a_relative_path_or_twice_is_one_dump(tmp_path, capsys, monkeypatch):
+    monkeypatch.setattr(_debugcli._paths, "game_root", lambda: tmp_path)
+    monkeypatch.chdir(tmp_path)
+    dump(tmp_path / "X4_900_a.dmp")
+    code, out = run(capsys, "X4_900_a.dmp", tmp_path / "X4_900_a.dmp")
+    assert code == 0 and out.count("happened in") == 1 and "same place: 0 other" in out
+    (tmp_path / "X4_900_a.dmp").write_bytes(b"")
+    assert run(capsys, "X4_900_a.dmp", "X4_900_a.dmp")[0] == 2
+
+
 def test_no_dump_at_all_is_a_non_answer(tmp_path, capsys, monkeypatch):
     monkeypatch.setattr(_debugcli._paths, "game_root", lambda: tmp_path)
     assert _debugcli.main(["crash"]) == 2

@@ -58,6 +58,17 @@ def test_scanner_marks_tolerant_and_dynamic_forms_instead_of_dropping_them():
                                                                ("{", False, True)]
 
 
+def test_scanner_reads_no_ware_out_of_text_or_a_comment_attribute():
+    """Vanilla names wares in both; a removed one there is no error."""
+    got = _lookups(b"""<a comment="was ware.old" text="'removed %s (ware.gone), it\\'s ware.gone2'.[ware.real]"/>""")
+    assert [g.ware for g in got] == ["real"]
+
+
+def test_scanner_marks_a_question_about_a_ware_as_tolerant():
+    got = _lookups(b'<a x="ware.maybe?" y="if ware.sure then 1 else 2"/>')
+    assert [(g.ware, g.tolerant) for g in got] == [("maybe", True), ("sure", False)]
+
+
 def test_scanner_skips_comments_and_diff_selectors():
     got = _lookups(b'<diff><!-- ware.commented_out --><add sel="//x[@a=\'ware.sel\']" '
                    b'if="ware.cond"><b exact="ware.real"/></add></diff>')
@@ -152,7 +163,7 @@ def test_the_note_announces_what_was_checked_and_what_was_not_judged(tmp_path):
     _check.check_references(mod, _merge.Config(reference=ref), report)
     note = next(n for n in report.notes if n.startswith("reference defs:"))
     assert "script ware lookups: 1 checked in 1 md/aiscript file(s)" in note, note
-    assert "1 null-tolerant @ware.x" in note and "1 dynamic ware.{...}" in note, note
+    assert "1 that allow a missing ware (@ware.x, ware.x?)" in note and "1 dynamic ware.{...}" in note, note
     assert not [f for f in report.findings if "opt" in f.message]
 
 

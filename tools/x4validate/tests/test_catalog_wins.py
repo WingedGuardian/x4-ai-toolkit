@@ -87,3 +87,17 @@ def test_an_unreadable_member_never_falls_through_to_the_loose_copy(twin):
     bad: list = []
     assert "md/x.xml" not in dict(_scan.iter_mod_xml(twin, unreadable=bad))
     assert "md/x.xml" in {u.vpath for u in bad if u.packed}
+
+
+def test_checking_one_edited_loose_file_says_that_it_has_no_effect(twin):
+    """The check after an edit reads only that file, and said OK while the game goes on using the catalog's copy."""
+    from x4validate import _check
+    report = _check.Report()
+    _check.check_sel_resolution_one(twin / "md" / "x.xml", twin, _merge.Config(reference=twin.parent / "none"), report)
+    assert [f.vpath for f in report.findings if f.message == _check.OVERRIDDEN_LOOSE] == ["md/x.xml"]
+
+
+def test_x4diff_names_the_loose_files_it_did_not_use(twin, tmp_path, capsys):
+    from x4validate import _diffcli
+    _diffcli._print_overridden([twin])
+    assert "1 loose file(s), e.g. md/x.xml" in capsys.readouterr().out

@@ -131,6 +131,12 @@ def _safe_target(base: Path, vpath: str) -> Path | None:
     return target
 
 
+def delete_script(paths: list[str]) -> str:
+    """The BaseX commands that take PATHS out of the database. Quoted: unquoted, a space in a folder name ends the
+    command early and BaseX runs nothing of the whole script (MEASURED)."""
+    return "".join(f'DELETE "{path}"\n' for path in paths)
+
+
 def stage_source(src_dir: Path, out_root: Path, name: str, root_label: str) -> SourceCoverage:
     cov = SourceCoverage(name=name, root=root_label)
     try:
@@ -296,7 +302,7 @@ def main(argv=None) -> int:
     print(f"  {shadowed} packed members identical to a loose file (not staged twice)")
     # build-corpus.sh runs this between the loose and the staged ADD. Beside the manifest, not
     # in the staging dir: its disposal refuses any file it does not know.
-    (manifest_path.parent / "stage-delete-loose.txt").write_text("".join(f"DELETE {r}\n" for r in replaced), encoding="utf-8", newline="\n")
+    (manifest_path.parent / "stage-delete-loose.txt").write_text(delete_script(replaced), encoding="utf-8", newline="\n")
     if replaced:
         print(f"  {len(replaced)} loose file(s) replaced by the catalog's differing copy, which the engine uses:")
         for r in replaced:

@@ -319,6 +319,8 @@ class MergeResult:
     # Without this channel a malformed overlay is indistinguishable from an absent
     # one, and the resulting tree looks complete when it is not.
     skipped: list[str] = field(default_factory=list)
+    #: Ops of a file that WAS read which this model refuses, because nobody knows what the game does with them.
+    unmodelled_ops: list[str] = field(default_factory=list)
     # Merge steps whose ENGINE behaviour is UNMEASURED (issue #17): a complete
     # (non-diff) file that met an existing document and was modelled as a
     # replacement (or, at a nested path, as a keyed union). The tree is the model's
@@ -1996,13 +1998,14 @@ def build_language(config: Config | None = None, extra_overlays: list[Path] | No
     game_dirs = {d.resolve() for d in dlc_layers}
     sources: list[str] = ["synthetic:language"]
     skipped: list[str] = []
+    refused: list[str] = []
     tree = etree.Element("language")
 
     def apply(root: etree._Element, where: str, source: str) -> str | None:
         nonlocal tree
         if root.tag == "diff":
             # Only what WE do not model is named: a selector that finds nothing changes nothing in the game either.
-            skipped.extend(f"{source}/{where}:{a.line}: {a.sel!r} was not applied: {a.detail}"
+            refused.extend(f"{source}/{where}:{a.line}: {a.sel!r} was not applied: {a.detail}"
                            for a in apply_diff(tree, root, recorder=recorder, source=source) if a.unmodelled)
             return "diff"
         if root.tag == "language":
@@ -2058,5 +2061,5 @@ def build_language(config: Config | None = None, extra_overlays: list[Path] | No
                 if owner.lower() != odir.name.lower():
                     nested(odir, owner, v)
 
-    return MergeResult(tree=tree, sources=sources, base_found=True, base_from_game=True,
+    return MergeResult(tree=tree, unmodelled_ops=refused, sources=sources, base_found=True, base_from_game=True,
                        skipped=skipped)

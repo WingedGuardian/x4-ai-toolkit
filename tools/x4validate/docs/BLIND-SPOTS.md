@@ -896,7 +896,7 @@ reference tree (8.9s → 2.5s), and `vro` end-to-end **26.6s → 16.3s** with by
 (14 errors, 3 info). Affordable per-name because the tier is rarely reached: 7 distinct references
 across 114 mods, at most 2 for any one mod, and answers are cached both ways.
 
-`_scan.iter_mod_xml_bytes` shares `iter_mod_xml`'s enumeration and its loose-shadows-packed rule, so
+`_scan.iter_mod_xml_bytes` shares `iter_mod_xml`'s enumeration and its rule for a path that exists both ways (the catalog wins since 4.5, #79), so
 the speedup cannot reintroduce the packed-mod blindness that this register exists to track.
 
 ## F15 — `TEXT_FILES` was a hardcoded two-entry list · **DEFECT** · confidence 97%
@@ -1585,8 +1585,8 @@ seventh."* It guaranteed correctly.
 Two candidate fixes were killed by checking before building:
 
 1. **"Build a shared packed+loose helper."** It already exists and is correct:
-   `_scan.iter_mod_xml` / `iter_mod_xml_bytes`, loose THEN packed with the engine's
-   loose-shadows-packed rule. `tests/test_dlc_enumeration.py` says so outright. The failure was
+   `_scan.iter_mod_xml` / `iter_mod_xml_bytes`, packed and loose with the engine's
+   rule for a path that exists both ways (the catalog wins since 4.5, #79). `tests/test_dlc_enumeration.py` says so outright. The failure was
    **not routing to it**, not a missing abstraction.
 2. **"AST-guard the package."** It would **not** have caught this: the bug lived in a throwaway
    script, which no linter sees. The existing `# silent-ok:` guard walks the package only.

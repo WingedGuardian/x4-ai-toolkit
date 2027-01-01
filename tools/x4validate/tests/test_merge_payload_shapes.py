@@ -76,7 +76,9 @@ def test_the_text_table_applies_a_text_replace_and_names_a_refused_one(tmp_path)
 <remove sel="/language/page[@id='1']/t[@id='2']/text()"/><replace sel="//t[@id='9']/text()">no such entry</replace></diff>""")
     res = _merge.build_language(_merge.Config(reference=ref, overlays=(mod,)))
     assert [t.text for t in res.tree.iter("t")] == ["Cruiser", "Old"]
-    assert len(res.skipped) == 1 and "mymod/t/0001.xml:2" in res.skipped[0] and "text node" in res.skipped[0]
+    assert res.skipped == []                                          # the file itself was read
+    assert len(res.unmodelled_ops) == 1
+    assert "mymod/t/0001.xml:2" in res.unmodelled_ops[0] and "text node" in res.unmodelled_ops[0]
 
 
 def test_a_comment_target_still_applies():

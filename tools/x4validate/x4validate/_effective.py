@@ -1014,6 +1014,7 @@ def _build_from(config, db_path, snap, kinds, progress) -> None:
     # here and VRO's in the game. Raw strings, resolved at query time by _text.Resolver -- the store
     # holds what the files say, not an interpretation of it.
     texts: dict[tuple[str, str], str] = {}
+    refused_ops: list[str] = []
     _touching = {p for v in TEXT_VPATHS for p in touchers_for(v, touch, folder_to_path)}
     try:
         lang = _merge.build_language(config, [p for p in overlay_paths if p in _touching],
@@ -1023,6 +1024,7 @@ def _build_from(config, db_path, snap, kinds, progress) -> None:
         lang = None
     if lang is not None:
         skipped.add_overlay("t/", lang.skipped)
+        refused_ops = lang.unmodelled_ops
         for page in lang.tree.iter("page"):
             for t in page.iter("t"):
                 if page.get("id") is not None and t.get("id") is not None:
@@ -1040,6 +1042,10 @@ def _build_from(config, db_path, snap, kinds, progress) -> None:
                  f"override is recorded as origin='base' -- i.e. 'no override, "
                  f"still vanilla' -- which is NOT what was measured; "
                  f"e.g. {skipped.dropped_samples[0]}")
+    if refused_ops:
+        progress(f"WARNING: {len(refused_ops)} text patch(es) were not applied, because what the game does with them is "
+                 f"not known; the text they would change is stored unchanged; e.g. {refused_ops[0]}")
+        skipped.keys.update(f"refused {r.split(': ', 1)[0]}" for r in refused_ops)
     if truncated_props:
         # Never silent: a truncated property subtree is exactly the "narrowed the
         # data and reported success" shape this build was fixed to stop doing.
@@ -1051,7 +1057,7 @@ def _build_from(config, db_path, snap, kinds, progress) -> None:
               dropped_overlays=skipped.dropped,
               dropped_samples=skipped.dropped_samples, texts=texts,
               skipped_files=skipped.n, skipped_samples=skipped.samples, loss_keys=skipped.keys,
-              stamp=stamp, truncated=truncated_props, input_snapshot=snap.manifest_sha)
+              stamp=stamp, truncated=truncated_props, input_snapshot=snap.manifest_sha, refused_ops=refused_ops)
     progress(f"wrote {len(entities)} entities to {db_path}")
 
 
@@ -1060,7 +1066,8 @@ def _write_db(db_path, config, mods, ordered, order_rank, entities, removed,
               texts: dict[tuple[str, str], str] | None = None,
               skipped_files: int = 0, skipped_samples: list[str] | None = None,
               loss_keys: set[str] | None = None, stamp: dict | None = None,
-              truncated: list[str] | None = None, input_snapshot: str | None = None):
+              truncated: list[str] | None = None, input_snapshot: str | None = None,
+              refused_ops: list[str] | None = None):
     # PID-qualified: two concurrent builds used to pick the SAME `<db>.tmp`, so
     # they raced on os.replace and BOTH died with a raw PermissionError
     # (WinError 32). Build-then-atomically-replace already keeps the store safe
@@ -1121,6 +1128,8 @@ def _write_db(db_path, config, mods, ordered, order_rank, entities, removed,
                 # The third loss, persisted since 4.1.0: subtrees past MAX_PROP_DEPTH are simply absent.
                 ("truncated_props", str(len(truncated or []))),
                 ("truncated_prop_samples", json.dumps((truncated or [])[:10])),
+                ("refused_ops", str(len(refused_ops or []))),
+                ("refused_op_samples", json.dumps((refused_ops or [])[:10])),
                 ("loss_keys", json.dumps(sorted(loss_keys or []))),
             ] + ([] if input_snapshot is None else [
                 # sha256 of the `<db>.inputs/MANIFEST.json` this store was built from

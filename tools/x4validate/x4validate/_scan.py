@@ -227,7 +227,10 @@ _DOC_SUFFIXES = (".md", ".txt", ".pdf", ".bak")
 def overridden_loose(mod_dir: Path) -> list[str]:
     """Loose files of *mod_dir* with NO effect: its catalog holds the same path with other
     bytes, and the engine uses the catalog's (`_cat.read_owned`). Sorted vpaths. Compares
-    size, then the MD5 the catalog index states; no member is extracted."""
+    size, then the MD5 the catalog index states; no member is extracted. Documents are left out
+    (`_DOC_SUFFIXES`, and names without an extension): the game reads neither copy.
+
+    MEASURED for `ext_NN.cat`; that a `subst_NN.cat` wins the same way is assumed."""
     out = []
     for vpath, member in sorted(_cat.mod_vfs(mod_dir, xml_only=False, packed_only=True).items()):
         low = vpath.lower()

@@ -146,6 +146,7 @@ def describe(crash: Crash, others: list[Crash]) -> list[str]:
 def report(paths: list[Path], compare: list[Path]) -> tuple[list[str], int]:
     """(lines, exit code) for PATHS. COMPARE: further dumps, only counted under "same place". Exit 0: all were read,
     1: some were not, 2: none was."""
+    paths, compare = [list(dict.fromkeys(p.resolve() for p in group)) for group in (paths, compare)]   # one file, one dump
     read_ok, lines, bad = {}, [], 0
     for path in dict.fromkeys([*paths, *compare]):
         try:

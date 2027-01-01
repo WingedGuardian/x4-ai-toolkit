@@ -894,6 +894,10 @@ def iter_mod_xml_roots(mod_dir: Path, predicate=None):
 SCRATCH_DIRS = frozenset({"tmp", "backup", "backups", "old", "unused", "md_debug", ".git"})
 
 
+OVERRIDDEN_LOOSE = ("this loose file differs from the copy in the mod's own catalog, and the engine uses the "
+                    "catalog's: the loose file has no effect (repack the catalog, or remove the path from it)")
+
+
 def check_readability(mod_dir: Path, config: _merge.Config, report: Report) -> None:
     """Report every XML file in the mod that will not parse.
 
@@ -922,13 +926,10 @@ def check_readability(mod_dir: Path, config: _merge.Config, report: Report) -> N
     unreadable: list[_scan.Unreadable] = []
     for _ in _scan.iter_mod_xml(mod_dir, unreadable=unreadable):
         pass
+    # The checks below read the catalog's copy, so an edit to the loose one would be
+    # validated by nobody and used by nobody. Say so, or an OK here misleads.
     for vpath in _scan.overridden_loose(mod_dir):
-        # The checks below read the catalog's copy, so an edit to the loose one would be
-        # validated by nobody and used by nobody. Say so, or an OK here misleads.
-        report.add("warn", "parse",
-                   "this loose file differs from the copy in the mod's own catalog, and the "
-                   "engine uses the catalog's: the loose file has no effect (repack the "
-                   "catalog, or remove the path from it)", vpath)
+        report.add("warn", "parse", OVERRIDDEN_LOOSE, vpath)
     for u in unreadable:
         if u.folder:
             # A folder that could not be LISTED: nothing in it was examined, and no file
@@ -1987,6 +1988,8 @@ def check_sel_resolution_one(file_path: Path, mod_dir: Path,
                     "path (vpath) is unknown and its selectors were not resolved",
                     degraded=True)
         return
+    if vpath.lower() in {v.lower() for v in _scan.overridden_loose(mod_dir)}:
+        report.add("warn", "parse", OVERRIDDEN_LOOSE, vpath)
     check_nested_diff(vpath, root, report)
     if root.tag != "diff":
         # NOT a silent return. This function only knows how to check a <diff>, and
@@ -2232,7 +2235,7 @@ def check_references(mod_dir: Path, config: _merge.Config, report: Report) -> No
         + f"; scanned {diff_files} diff + {full_files} full file(s)"
         + (f"; skipped {len(expressions)} script expression(s) in @ware" if expressions else "")
         + (f"; script ware lookups: {md_checked} checked in {md_scripts} md/aiscript file(s)"
-           + (f", NOT judged: {md_tolerant} null-tolerant @ware.x" if md_tolerant else "")
+           + (f", NOT judged: {md_tolerant} that allow a missing ware (@ware.x, ware.x?)" if md_tolerant else "")
            + (f", {md_dynamic} dynamic ware.{{...}}" if md_dynamic else "")
            if md_scripts else "")
         + f"; {len(dead_macros)} macro(s) have only deprecated suppliers"

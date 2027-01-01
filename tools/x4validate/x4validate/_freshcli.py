@@ -240,6 +240,8 @@ def _status_effective() -> Status:
              "overlay(s) could not be read and are NOT in the store; values they would set read as base"),
             ("skipped_files", "skipped_file_samples",
              "file(s) could not be merged at all and contribute NO rows"),
+            ("refused_ops", "refused_op_samples",
+             "text patch(es) were refused, because what the game does with them is not known; that text is unchanged"),
             ("truncated_props", "truncated_prop_samples",
              "property subtree(s) were deeper than the build's depth guard and are NOT indexed")):
         raw = meta.get(count_key)

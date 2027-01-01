@@ -32,6 +32,11 @@ def test_only_a_DIFFERING_loose_twin_is_replaced(tmp_path):
     assert not (tmp_path / "out/m/md/same.xml").exists()
 
 
+def test_a_folder_name_with_a_space_stays_one_path_in_the_delete_script():
+    assert _stage().delete_script(["mods/my mod/md/x.xml", "mods/b/t/1.xml"]) == (
+        'DELETE "mods/my mod/md/x.xml"\nDELETE "mods/b/t/1.xml"\n')
+
+
 def test_the_delete_list_is_NOT_written_into_the_staging_dir():
     """x4basex_artifacts refuses to dispose of a staging dir holding a file it does not know
     (MEASURED 2026-12-24: the build then ended rc 2 after a good swap)."""
