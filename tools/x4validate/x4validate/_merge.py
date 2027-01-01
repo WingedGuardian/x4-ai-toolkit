@@ -298,6 +298,8 @@ class AppliedOp:
     #: `<replace sel="//ware[@id='ore']/@price_average">` to the ware `ore`, which no
     #: amount of reading the op PAYLOAD can do -- there is no <ware> element in it.
     target_keys: tuple = ()
+    #: Refused because this model does not know what the game does, not because the game does nothing.
+    unmodelled: bool = False
 
 
 @dataclass
@@ -612,16 +614,23 @@ def apply_diff(tree: etree._Element, diff_root: etree._Element,
         # A TEXT NODE target (`.../text()`). lxml returns it as a smart string that is
         # neither an element nor an attribute, and every helper below assumed one or the
         # other -- replace raised AttributeError, remove and add raised TypeError, as a
-        # raw traceback at rc 1 (AUDIT-2026-09-24 MG-1). RFC 5261 allows text targets, but
-        # how X4 applies them is unmeasured (0 of ~7.1k installed selectors use one), so
-        # this REFUSES with a reason rather than guessing a result. Comments and
-        # processing instructions are elements to lxml and are handled as before.
+        # raw traceback at rc 1 (AUDIT-2026-09-24 MG-1). One form is applied: <replace> with a
+        # text, on the text of an element that holds nothing else. Four installed mods of a
+        # reporter use it (#89) and the game logs no error for it, while it logs a selector that
+        # finds nothing; that it sets the element's text is READ (X4Kit's notes on X4 9.00).
+        # Anything else on a text node is REFUSED with a reason rather than guessed. Comments
+        # and processing instructions are elements to lxml and are handled as before.
         tgt = targets[0]
         if not isinstance(tgt, etree._Element) and not _is_attr(tgt):
+            owner = tgt.getparent()
+            if (op.tag == "replace" and tgt.is_text and not len(owner)
+                    and not any(isinstance(c.tag, str) for c in op)):
+                targets = [owner]
+        if not isinstance(targets[0], etree._Element) and not _is_attr(targets[0]):
             applied.append(AppliedOp(
                 op.tag, sel, line, False,
-                "sel selects a text node (text()); how the engine applies a patch to a "
-                "text node is not modelled, so the result is not predicted", silent))
+                "sel selects a text node (text()); how the engine applies this patch to a "
+                "text node is not modelled, so the result is not predicted", silent, unmodelled=True))
             continue
 
         # An <add type=...> we do not implement must not be reported as applied.
@@ -631,7 +640,7 @@ def apply_diff(tree: etree._Element, diff_root: etree._Element,
         if op.tag == "add" and typ and not typ.startswith("@"):
             applied.append(AppliedOp(op.tag, sel, line, False,
                                      f"unsupported add type={typ!r} — only RFC 5261 "
-                                     "type=\"@attr\" is modelled", silent))
+                                     "type=\"@attr\" is modelled", silent, unmodelled=True))
             continue
 
         # BEFORE the helpers run, because `_do_remove` detaches its target and a
@@ -1992,7 +2001,9 @@ def build_language(config: Config | None = None, extra_overlays: list[Path] | No
     def apply(root: etree._Element, where: str, source: str) -> str | None:
         nonlocal tree
         if root.tag == "diff":
-            apply_diff(tree, root, recorder=recorder, source=source)
+            # Only what WE do not model is named: a selector that finds nothing changes nothing in the game either.
+            skipped.extend(f"{source}/{where}:{a.line}: {a.sel!r} was not applied: {a.detail}"
+                           for a in apply_diff(tree, root, recorder=recorder, source=source) if a.unmodelled)
             return "diff"
         if root.tag == "language":
             _union_text(tree, root, recorder=recorder, source=source)
