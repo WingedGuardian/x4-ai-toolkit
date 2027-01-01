@@ -1203,6 +1203,22 @@ def claude_sessions() -> dict:
     return found
 
 
+def claude_process(session_id):
+    """The running Claude Code program (its process identity) that says it has SESSION_ID open, or None. Read from the
+    same small files as `claude_sessions`; the file is believed only while a process with that id AND start time runs.
+
+    A turn-end hook needs it where its own ancestors do not lead to the host: Git Bash starts a script through a process
+    that ends at once, so on Windows the chain stops at a dead parent (measured 2026-12-31, every hook on the machine)."""
+    folder = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude") / "sessions"
+    for path in folder.glob("*.json") if session_id and folder.is_dir() else ():
+        rec = _read_json(path) or {}
+        if rec.get("sessionId") == session_id:
+            ident = processes.process_identity(rec.get("pid"))
+            if ident and ident["start"].split(":")[-1] == str(rec.get("procStart")):
+                return ident
+    return None
+
+
 def wake_switch(environ=None, base=None) -> str:
     """"on", "off", or "unknown" when the switch file cannot be looked at just now. Off: MODDING_HARNESS_MAILBOX_WAKE
     says so in this process, or <store>/wake/OFF exists. The file is the switch that reaches everything at once: a
@@ -1288,8 +1304,9 @@ def wait_for_mail(raw: bytes, box=None, max_seconds=WAIT_MAX_S, poll=WAKE_POLL_S
     would leave too, and the session would have no waiter at all.
 
     The session is found by the host's session id, else by this hook's own host program: its nearest ancestor that
-    is not a shell or interpreter. Never by a farther ancestor, so a session started from another session's shell
-    is not taken for its parent. `chain`: this process's ancestors as [(identity, image name)], nearest first. `show`
+    is not a shell or interpreter, or the one Claude Code names for that id (`claude_process`: a session resumed or
+    switched inside a running Claude Code has another id than its mailbox server was started with). Never by a farther
+    ancestor, so a session started from another session's shell is not taken for its parent. `chain`: this process's ancestors as [(identity, image name)], nearest first. `show`
     writes the messages out before they count as read."""
     try:
         box = box or Mailbox()
@@ -1300,9 +1317,13 @@ def wait_for_mail(raw: bytes, box=None, max_seconds=WAIT_MAX_S, poll=WAKE_POLL_S
         except ValueError:
             event = {}
         sid = event.get("session_id") if isinstance(event, dict) else None
+        sid = sid if isinstance(sid, str) else None
         named = processes._walk()[1:] if chain is None else chain
         own = next((ident for ident, image in named if image not in processes.LAUNCHERS), None)
-        name = box.own_session([ident for ident, _ in named], sid if isinstance(sid, str) else None,
+        if own is None:
+            own = claude_process(sid)
+            named = named + ([(own, "")] if own is not None else [])
+        name = box.own_session([ident for ident, _ in named], sid,
                                host="claude", only=own if own is not None else False)
         if not name:
             return 0, ""
@@ -2002,8 +2023,12 @@ def notice_from_hook(raw: bytes, box=None) -> str:
         box = box or Mailbox()
         if not (box.base / "pending").is_dir() or not any((box.base / "pending").iterdir()):
             return ""
-        return box.notice(processes.ancestors(), session_id=sid if isinstance(sid, str) else None,
-                          only=processes.host_process() or False)
+        sid = sid if isinstance(sid, str) else None
+        chain, own = processes.ancestors(), processes.host_process()
+        if own is None:                                     # Git Bash broke the chain: see claude_process
+            own = claude_process(sid)
+            chain = chain + ([own] if own is not None else [])
+        return box.notice(chain, session_id=sid, only=own or False)
     except Exception:                                       # noqa: BLE001 -- never fail the prompt
         return ""
 
